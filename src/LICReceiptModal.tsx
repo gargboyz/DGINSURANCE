@@ -1,0 +1,179 @@
+import { Printer, X } from 'lucide-react';
+import type { Customer, Policy, Transaction } from '@/appTypes';
+
+type Props = {
+  customer: Customer;
+  policy: Policy;
+  transaction: Transaction;
+  onClose: () => void;
+};
+
+const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
+const currency = (value: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+
+function dateParts(value: string) {
+  const [year, month, day] = value.slice(0, 10).split('-');
+  return year && month && day ? { year, month, day } : null;
+}
+
+function dateDisplay(value: string) {
+  const parts = dateParts(value);
+  return parts ? `${parts.day}/${parts.month}/${parts.year}` : '—';
+}
+
+function monthYear(value: string) {
+  const parts = dateParts(value);
+  return parts ? `${parts.month}/${parts.year.slice(-2)}` : '—';
+}
+
+function paymentStamp(transaction: Transaction) {
+  const value = transaction.paymentDateTime || transaction.createdAt || `${transaction.date}T00:00:00`;
+  const parts = dateParts(value);
+  const time = value.includes('T') ? value.split('T')[1].slice(0, 8).padEnd(8, '0') : '00:00:00';
+  return `${parts ? `${parts.day}/${parts.month}/${parts.year}` : dateDisplay(transaction.date)} (${time})`;
+}
+
+function numberWordsUnderThousand(value: number): string {
+  const ones = ['ZERO', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN', 'ELEVEN', 'TWELVE', 'THIRTEEN', 'FOURTEEN', 'FIFTEEN', 'SIXTEEN', 'SEVENTEEN', 'EIGHTEEN', 'NINETEEN'];
+  const tens = ['', '', 'TWENTY', 'THIRTY', 'FORTY', 'FIFTY', 'SIXTY', 'SEVENTY', 'EIGHTY', 'NINETY'];
+  if (value < 20) return ones[value];
+  if (value < 100) return `${tens[Math.floor(value / 10)]}${value % 10 ? ` ${ones[value % 10]}` : ''}`;
+  return `${ones[Math.floor(value / 100)]} HUNDRED${value % 100 ? ` ${numberWordsUnderThousand(value % 100)}` : ''}`;
+}
+
+function amountInWords(value: number) {
+  const amount = Math.max(0, value);
+  const minorUnits = Math.round(amount * 100);
+  let rupees = Math.floor(minorUnits / 100);
+  const paise = minorUnits % 100;
+  const groups: [number, string][] = [[10000000, 'CRORE'], [100000, 'LAKH'], [1000, 'THOUSAND'], [1, '']];
+  const parts: string[] = [];
+  groups.forEach(([unit, label]) => {
+    if (rupees < unit) return;
+    const count = Math.floor(rupees / unit);
+    rupees %= unit;
+    parts.push(`${numberWordsUnderThousand(count)}${label ? ` ${label}` : ''}`);
+  });
+  return `${parts.join(' ') || 'ZERO'} RUPEES AND ${numberWordsUnderThousand(paise)} PAISE`;
+}
+
+function relationLabel(relation?: string) {
+  const value = relation?.trim().toUpperCase();
+  if (value === 'W/O' || value === 'WO' || value === 'WIFE OF') return 'W/O';
+  if (value === 'D/O' || value === 'DO' || value === 'DAUGHTER OF') return 'D/O';
+  if (value === 'S/O' || value === 'SO' || value === 'SON OF') return 'S/O';
+  return relation?.trim() || '—';
+}
+
+function maskMobile(phone: string) {
+  const allDigits = phone.replace(/\D/g, '');
+  const digits = allDigits.length > 10 ? allDigits.slice(-10) : allDigits;
+  if (digits.length < 5) return phone || '—';
+  return `${digits.slice(0, 2)}${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
+}
+
+export function LICReceiptModal({ customer, policy, transaction, onClose }: Props) {
+  const holder = policy.holderName || customer.name;
+  const total = transaction.amount;
+  const basic = transaction.premiumAmount ?? 0;
+  const installments = transaction.installments ?? 1;
+  const plan = policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '---';
+  const paymentTime = paymentStamp(transaction);
+  const acknowledgementDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(new Date(paymentTime.slice(0, 10).split('/').reverse().join('-')));
+  const acknowledgementTime = paymentTime.match(/\(([^)]+)\)/)?.[1] || '00:00:00';
+  const address = customer.address || customer.city || '—';
+  const addressLines = address.split(',');
+
+  const printReceipt = () => window.print();
+
+  return <div className="lic-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6">
+    <div className="lic-modal-dialog flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-100 shadow-2xl">
+      <div className="lic-modal-actions flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
+        <div><p className="text-sm font-black text-[#003399]">LIC Renewal Premium Receipt</p><p className="text-xs text-slate-500">Choose “Save as PDF” in the print dialog to download a PDF copy.</p></div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button onClick={printReceipt} className="inline-flex items-center gap-2 rounded-lg bg-[#003399] px-3 py-2 text-xs font-black text-white hover:bg-blue-800"><Printer size={15} /><span className="hidden sm:inline">Download PDF</span><span className="sm:hidden">PDF</span></button>
+          <button onClick={printReceipt} className="inline-flex items-center gap-2 rounded-lg border border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={15} /><span className="hidden sm:inline">Print Receipt</span><span className="sm:hidden">Print</span></button>
+          <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+        </div>
+      </div>
+      <div className="lic-receipt-scroll overflow-auto p-3 sm:p-6">
+        <article className="lic-receipt-print mx-auto max-w-[210mm] bg-white p-5 text-[10px] leading-[1.35] text-slate-900 shadow-lg sm:p-8">
+          <header className="relative min-h-[72px] border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
+            <div className="absolute right-0 top-0 grid h-[62px] w-[100px] place-items-center border-2 border-[#003399] bg-[#fff9d6] px-1 text-center text-[8px] font-bold leading-tight text-[#003399]"><span><b className="block text-lg">LIC -</b>भारतीय जीवन बीमा निगम<br />LIFE INSURANCE CORPORATION OF INDIA</span></div>
+            <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
+            <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
+            <p className="mt-2 text-xs font-black">Agency Code : 04877172</p>
+          </header>
+
+          <section className="grid grid-cols-2 gap-3 border-b border-slate-400 py-3 text-[9px]">
+            <div className="space-y-1">
+              <p><b>Collecting Branch :</b> CBK3</p>
+              <p><b>Transaction No :</b> {transaction.transactionId || '—'}</p>
+              <p><b>Date (Time) :</b> {paymentTime}</p>
+            </div>
+            <div className="space-y-0.5 text-right">
+              <p><b>Servicing Branch :</b> 172</p>
+              <p>LIC of India, Sangrur Branch Office</p>
+              <p>JEEVAN JYOTI BUILDING</p>
+              <p>RAILWAY ROAD, SANGRUR</p>
+              <p>SANGRUR, 148001, BO_172@LICINDIA.COM</p>
+            </div>
+          </section>
+
+          <section className="py-3 text-center">
+            <h2 className="text-sm font-black tracking-wide text-[#003399]">RENEWAL PREMIUM RECEIPT</h2>
+            <p className="mt-2 text-left">Received with thanks ₹ {currency(total)} through Payment Gateway over the internet from :</p>
+            <p className="mt-1 text-left font-black">Smt./Ms./Shri : {holder}</p>
+            <p className="mt-1 text-left">towards the following :</p>
+          </section>
+
+          <table className="w-full table-fixed border-collapse text-[8px] leading-[1.25] sm:text-[9px]">
+            <thead><tr className="bg-blue-50 text-left font-black text-[#003399]">
+              <th className="w-[16%] border border-slate-700 p-1">Policy No / Name</th>
+              <th className="w-[17%] border border-slate-700 p-1">Plan / Term / D.O.C. / Agency Code</th>
+              <th className="w-[15%] border border-slate-700 p-1">Inst. Premium / Mode / Sum Assured (₹)</th>
+              <th className="w-[12%] border border-slate-700 p-1">No of Inst / Due From / Due To</th>
+              <th className="w-[15%] border border-slate-700 p-1">Total Premium / Late Fee / Extra Charges (₹)</th>
+              <th className="w-[13%] border border-slate-700 p-1">CGST / SGST / Total Amt (₹)</th>
+              <th className="w-[12%] border border-slate-700 p-1">Branch / Next Due</th>
+            </tr></thead>
+            <tbody><tr className="align-top">
+              <td className="border border-slate-700 p-1"><b>{policy.number}</b><br />{holder}</td>
+              <td className="border border-slate-700 p-1">{plan} / {policy.term || '---'}<br />{dateDisplay(policy.doc)}<br />04877172</td>
+              <td className="border border-slate-700 p-1">{currency(basic)}<br />{modeCodes[policy.mode] || policy.mode || '---'}<br />{policy.sumAssured === undefined ? '---' : currency(policy.sumAssured)}</td>
+              <td className="border border-slate-700 p-1">{installments}<br />{monthYear(transaction.dueFrom || policy.nextDue)}<br />{monthYear(transaction.dueTo || transaction.updatedFup || policy.nextDue)}</td>
+              <td className="border border-slate-700 p-1">{currency(basic * installments)}<br />{currency(transaction.lateFee ?? 0)}<br />{currency((transaction.extraCharges ?? 0) + (transaction.taxGst ?? 0))}</td>
+              <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(total)}</b></td>
+              <td className="border border-slate-700 p-1">172<br />{monthYear(transaction.updatedFup || policy.nextDue)}</td>
+            </tr><tr><td colSpan={5} className="border border-slate-700 p-1 text-right font-black">Total Amount</td><td className="border border-slate-700 p-1 font-black">{currency(total)}</td><td className="border border-slate-700 p-1" /></tr></tbody>
+          </table>
+
+          <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
+          <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
+
+          <section className="mt-4 grid grid-cols-2 gap-5 border-t border-slate-300 pt-3 text-[9px]">
+            <div className="space-y-1 break-words">
+              <p className="font-black">{customer.name}</p>
+              <p>{relationLabel(customer.relation)}</p>
+              <p>{addressLines.map((line, index) => <span key={`${line}-${index}`}>{line.trim()}{index < addressLines.length - 1 && <br />}</span>)}</p>
+              {customer.pinCode && <p>Pin Code : {customer.pinCode}</p>}
+              <p>Mobile : {maskMobile(customer.phone)}</p>
+              <p>Email : {customer.email || 'dginsurance0@gmail.com'}</p>
+            </div>
+            <div className="space-y-1 text-right">
+              <p>Payment Acknowledgement generated through Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
+              <p className="mt-4 font-black">By Deepak Garg (04877172)</p>
+            </div>
+          </section>
+
+          <p className="mt-4 rounded bg-yellow-100 px-2 py-2 text-center text-[10px] font-black text-[#003399]">ਹੋਰ ਜਾਣਕਾਰੀ ਲਈ ਸੰਪਰਕ ਕਰੋ: ਦੀਪਕ LIC ਲੌਂਗੋਵਾਲ 94646 30345</p>
+          <footer className="mt-4 border-t border-slate-500 pt-2 text-center text-[9px]">
+            <p>This receipt is electronically generated and no signature is required.</p>
+            <p className="mt-1 font-black text-[#003399]">Har Pal Aapke Saath!</p>
+            <p className="mt-2 text-right">Page 1 of 1</p>
+          </footer>
+        </article>
+      </div>
+    </div>
+  </div>;
+}

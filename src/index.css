@@ -1,0 +1,237 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #0f172a;
+  background: #f8fafc;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: #f8fafc;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.field {
+  display: block;
+  height: 3rem;
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  padding: 0 0.75rem;
+  color: #0f172a;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.field:focus {
+  border-color: #003399;
+  box-shadow: 0 0 0 4px rgb(219 234 254);
+}
+
+.splash-screen {
+  isolation: isolate;
+  background: linear-gradient(135deg, #002266 0%, #003399 58%, #071c4a 100%);
+  animation: splash-in 500ms ease-out both;
+}
+
+.splash-glow {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(42px);
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.splash-glow-one {
+  width: 22rem;
+  height: 22rem;
+  top: 8%;
+  left: -5rem;
+  background: #facc15;
+}
+
+.splash-glow-two {
+  width: 28rem;
+  height: 28rem;
+  right: -8rem;
+  bottom: -5rem;
+  background: #facc15;
+  opacity: 0.18;
+}
+
+.splash-frame {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.splash-frame span {
+  display: block;
+  flex: 1;
+}
+
+.splash-frame-top,
+.splash-frame-bottom {
+  left: 0;
+  right: 0;
+  height: 22px;
+}
+
+.splash-frame-top {
+  top: 0;
+}
+
+.splash-frame-bottom {
+  bottom: 0;
+}
+
+.splash-frame-left,
+.splash-frame-right {
+  top: 0;
+  bottom: 0;
+  width: 22px;
+  flex-direction: column;
+}
+
+.splash-frame-left {
+  left: 0;
+}
+
+.splash-frame-right {
+  right: 0;
+}
+
+.splash-logo-wrap {
+  width: min(58vw, 250px);
+  overflow: hidden;
+  border-radius: 9999px;
+  box-shadow: 0 25px 60px rgb(0 51 153 / 18%);
+  animation: logo-float 3.8s ease-in-out infinite;
+}
+
+.splash-loader {
+  animation: load-bar 2.2s ease-in-out infinite;
+}
+
+@keyframes splash-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes logo-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes load-bar {
+  0% { transform: translateX(-110%); }
+  55%, 100% { transform: translateX(220%); }
+}
+
+@media (max-width: 640px) {
+  .splash-frame-top,
+  .splash-frame-bottom {
+    height: 20px;
+  }
+
+  .splash-frame-left,
+  .splash-frame-right {
+    width: 20px;
+  }
+}
+
+@page {
+  size: A4;
+  margin: 7mm;
+}
+
+@media print {
+  html,
+  body {
+    min-width: 0;
+    background: #fff;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .lic-receipt-print,
+  .lic-receipt-print * {
+    visibility: visible !important;
+  }
+
+  .lic-modal-backdrop {
+    position: static !important;
+    display: block !important;
+    padding: 0 !important;
+    background: #fff !important;
+    backdrop-filter: none !important;
+  }
+
+  .lic-modal-dialog {
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  .lic-modal-actions {
+    display: none !important;
+  }
+
+  .lic-receipt-scroll {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  .lic-receipt-print {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 196mm !important;
+    max-width: 196mm !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .lic-receipt-print table,
+  .lic-receipt-print footer,
+  .lic-receipt-print section {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

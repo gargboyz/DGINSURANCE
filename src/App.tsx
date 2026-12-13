@@ -1,0 +1,542 @@
+import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
+import { advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
+import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
+import { LICReceiptModal } from '@/LICReceiptModal';
+import {
+  Activity,
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowUpFromLine,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  CircleDollarSign,
+  Clock3,
+  FileCheck2,
+  FileText,
+  Home as HomeIcon,
+  List,
+  MapPin,
+  Phone,
+  Plus,
+  Printer,
+  Search,
+  SlidersHorizontal,
+  UploadCloud,
+  UserRound,
+  UsersRound,
+  WalletCards,
+  X,
+} from 'lucide-react';
+
+type AppTab = 'home' | 'policies' | 'list' | 'print';
+type DatePeriod = 'all' | 'today' | 'yesterday' | 'weekly' | 'monthly' | 'custom';
+type FilterState = { financialYear: string; period: DatePeriod; from: string; to: string };
+type FormState = {
+  amount: string;
+  date: string;
+  paymentTime: string;
+  remarks: string;
+  policyNumber: string;
+  transactionId: string;
+  receiptType: string;
+  paymentMethod: string;
+  installments: string;
+  premiumAmount: string;
+  lateFee: string;
+  extraCharges: string;
+  taxGst: string;
+  referenceNote: string;
+};
+type ReceiptField = keyof Pick<FormState, 'transactionId' | 'date' | 'premiumAmount' | 'lateFee' | 'taxGst' | 'installments'>;
+
+type ExtractedReceipt = Record<ReceiptField, string>;
+
+const STORAGE_KEY = 'dg-insurance-customers';
+const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
+const ledgerMonths = ['All Months', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const today = new Date().toISOString().slice(0, 10);
+const localTime = () => {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+};
+
+const seedCustomers: Customer[] = [
+  {
+    id: 'cust-1', name: 'Sandeep Kaur', phone: '+91 98765 43210', city: 'Amritsar',
+    policies: [
+      { number: '399218745', plan: 'Jeevan Anand (915)', mode: 'Yearly', doc: '2021-08-14', premium: 48600, nextDue: '2027-08-14' },
+      { number: '512846390', plan: 'New Endowment (914)', mode: 'Monthly', doc: '2024-02-07', premium: 4200, nextDue: '2027-02-07' },
+    ],
+    transactions: [
+      { id: 'tx-101', type: 'payin', amount: 52000, date: '2026-04-03', remarks: 'UPI · Annual premium collection', policyNumber: '399218745', paymentMethod: 'UPI / GPay', referenceNote: 'For Policy No. 399218745' },
+      { id: 'tx-102', type: 'payout', amount: 48600, date: '2026-04-04', remarks: 'LIC renewal premium', policyNumber: '399218745', transactionId: 'LIC-26-10482', receiptType: 'Renewal Premium', installments: 1, premiumAmount: 47000, lateFee: 500, extraCharges: 0, taxGst: 1100 },
+      { id: 'tx-103', type: 'payin', amount: 8400, date: '2026-05-06', remarks: 'Cash · Two monthly premiums', policyNumber: '512846390', paymentMethod: 'Cash', referenceNote: 'For Policy No. 512846390' },
+    ],
+  },
+  {
+    id: 'cust-2', name: 'Amandeep Singh', phone: '+91 98152 71409', city: 'Jalandhar',
+    policies: [{ number: '708451263', plan: 'Jeevan Lakshya (933)', mode: 'Half-yearly', doc: '2023-11-21', premium: 27800, nextDue: '2027-05-21' }],
+    transactions: [
+      { id: 'tx-201', type: 'payin', amount: 30000, date: '2026-04-18', remarks: 'Bank · Half-yearly premium', policyNumber: '708451263', paymentMethod: 'Cheque / Bank', referenceNote: 'For Policy No. 708451263' },
+      { id: 'tx-202', type: 'payout', amount: 27800, date: '2026-04-19', remarks: 'LIC renewal premium', policyNumber: '708451263', transactionId: 'LIC-26-10977', receiptType: 'Renewal Premium', installments: 1, premiumAmount: 27000, lateFee: 0, extraCharges: 0, taxGst: 800 },
+    ],
+  },
+  {
+    id: 'cust-3', name: 'Amandeep Kaur', phone: '+91 98721 88412', city: 'Ludhiana',
+    policies: [
+      { number: '623901487', plan: 'Jeevan Umang (945)', mode: 'Yearly', doc: '2025-01-09', premium: 33600, nextDue: '2027-01-09' },
+      { number: '441387206', plan: 'Bima Jyoti (860)', mode: 'Monthly', doc: '2022-06-30', premium: 1900, nextDue: '2027-06-30' },
+    ],
+    transactions: [
+      { id: 'tx-301', type: 'payin', amount: 36000, date: '2026-06-30', remarks: 'UPI · Annual premium collection', policyNumber: '623901487', paymentMethod: 'UPI / GPay', referenceNote: 'For Policy No. 623901487' },
+      { id: 'tx-302', type: 'payout', amount: 33600, date: '2026-07-01', remarks: 'LIC renewal premium', policyNumber: '623901487', transactionId: 'LIC-26-18301', receiptType: 'Renewal Premium', installments: 1, premiumAmount: 32000, lateFee: 400, extraCharges: 0, taxGst: 1200 },
+      { id: 'tx-303', type: 'payin', amount: 3800, date: '2026-08-03', remarks: 'Cash · Two monthly premiums', policyNumber: '441387206', paymentMethod: 'Cash', referenceNote: 'For Policy No. 441387206' },
+    ],
+  },
+  {
+    id: 'cust-4', name: 'Gurpreet Singh', phone: '+91 98140 32578', city: 'Patiala',
+    policies: [{ number: '856204731', plan: 'Jeevan Labh (936)', mode: 'Yearly', doc: '2020-12-18', premium: 52400, nextDue: '2027-12-18' }],
+    transactions: [
+      { id: 'tx-401', type: 'payin', amount: 55000, date: '2026-09-12', remarks: 'Bank · Annual premium collection', policyNumber: '856204731', paymentMethod: 'Cheque / Bank', referenceNote: 'For Policy No. 856204731' },
+      { id: 'tx-402', type: 'payout', amount: 52400, date: '2026-09-13', remarks: 'LIC renewal premium', policyNumber: '856204731', transactionId: 'LIC-26-22814', receiptType: 'Renewal Premium', installments: 1, premiumAmount: 50000, lateFee: 800, extraCharges: 0, taxGst: 1600 },
+    ],
+  },
+  {
+    id: 'cust-5', name: 'Harpreet Kaur', phone: '+91 98785 61023', city: 'Bathinda',
+    policies: [{ number: '934671825', plan: 'Jeevan Tarun (934)', mode: 'Quarterly', doc: '2024-07-25', premium: 11200, nextDue: '2027-01-25' }],
+    transactions: [
+      { id: 'tx-501', type: 'payin', amount: 12000, date: '2026-10-01', remarks: 'UPI · Quarterly premium collection', policyNumber: '934671825', paymentMethod: 'UPI / GPay', referenceNote: 'For Policy No. 934671825' },
+      { id: 'tx-502', type: 'payout', amount: 11200, date: '2026-10-02', remarks: 'LIC renewal premium', policyNumber: '934671825', transactionId: 'LIC-26-27109', receiptType: 'Renewal Premium', installments: 1, premiumAmount: 10800, lateFee: 0, extraCharges: 0, taxGst: 400 },
+    ],
+  },
+];
+
+const emptyForm = (): FormState => ({
+  amount: '', date: today, paymentTime: localTime(), remarks: 'Payment received', policyNumber: '', transactionId: '', receiptType: 'Renewal Premium', paymentMethod: 'UPI / GPay', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '',
+});
+
+const formatCurrency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+const formatCurrencyPrecise = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+const formatDate = (value: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`));
+const startOfYear = (financialYear: string) => `${Number(financialYear.slice(0, 4))}-04-01`;
+const endOfYear = (financialYear: string) => `${Number(financialYear.slice(0, 4)) + 1}-03-31`;
+
+function sampleDocuments(): CustomerDocument[] {
+  const pdf = 'data:application/pdf;base64,JVBERi0xLjQKJcTl8uXrp/Og0MTGjCBTYW1wbGUgUG9saWN5IEJvbmQgZG9jdW1lbnQgZm9yIGRlbW8gcHVycG9zZXMu';
+  const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  return [
+    { id: 'demo-doc-bond', label: 'Policy Bond', fileName: 'policy-bond-sample.pdf', mimeType: 'application/pdf', dataUrl: pdf, createdAt: new Date().toISOString() },
+    { id: 'demo-doc-aadhaar', label: 'Aadhaar Card', fileName: 'aadhaar-sample.png', mimeType: 'image/png', dataUrl: image, createdAt: new Date().toISOString() },
+  ];
+}
+
+function normalizeCustomers(savedCustomers: Customer[]) {
+  return savedCustomers.map((customer) => ({
+    ...customer,
+    relation: customer.relation || '',
+    address: customer.address && customer.address !== customer.city ? customer.address : '',
+    pinCode: customer.pinCode || '',
+    email: customer.email || '',
+    policies: customer.policies.map((policy) => {
+      const term = policy.term ?? 25;
+      const ppt = policy.ppt ?? 25;
+      const mode = policy.mode || 'Yearly';
+      const schedule = calculatePolicyDates(policy.doc, term, ppt, mode);
+      return {
+        ...policy,
+        mode,
+        holderName: policy.holderName || customer.name,
+        planNumber: policy.planNumber || policy.plan.match(/\\d{3,}/)?.[0] || '',
+        term,
+        ppt,
+        dom: policy.dom || schedule.dom,
+        lpd: policy.lpd || schedule.lpd,
+        totalInstallments: policy.totalInstallments || schedule.totalInstallments,
+        nextDue: policy.nextDue || schedule.lpd,
+      };
+    }),
+  }));
+}
+
+function getPeriodDates(filter: FilterState) {
+  const yearStart = startOfYear(filter.financialYear);
+  const yearEnd = endOfYear(filter.financialYear);
+  if (filter.period === 'custom') return { from: filter.from || yearStart, to: filter.to || yearEnd };
+  if (filter.period === 'all') return { from: yearStart, to: yearEnd };
+  const base = new Date(`${today}T00:00:00`);
+  const from = new Date(base);
+  const to = new Date(base);
+  if (filter.period === 'yesterday') { from.setDate(from.getDate() - 1); to.setDate(to.getDate() - 1); }
+  if (filter.period === 'weekly') from.setDate(from.getDate() - 6);
+  if (filter.period === 'monthly') from.setDate(from.getDate() - 29);
+  return { from: from.toISOString().slice(0, 10) < yearStart ? yearStart : from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) > yearEnd ? yearEnd : to.toISOString().slice(0, 10) };
+}
+
+function parseReceiptText(text: string): ExtractedReceipt {
+  const clean = text.replace(/[^ -~]+/g, ' ').replace(/\s+/g, ' ');
+  const find = (labels: string[]) => {
+    const label = labels.join('|');
+    const match = clean.match(new RegExp(`(?:${label})\\s*[:=-]?\\s*(?:₹|Rs\\.?|INR)?\\s*([A-Za-z0-9./ -]{1,32})`, 'i'));
+    return match?.[1]?.trim().split(/\s{2,}/)[0] ?? '';
+  };
+  return {
+    transactionId: find(['Transaction ID', 'Transaction No', 'Receipt No']),
+    date: find(['Payment Date', 'Date of Payment', 'Paid On']),
+    premiumAmount: find(['Premium Amount', 'Premium']),
+    lateFee: find(['Late Fee', 'Late Fine']),
+    taxGst: find(['Tax / GST', 'Tax', 'GST']),
+    installments: find(['No. of Installments', 'Installments', 'No of Installments']),
+  };
+}
+
+function App() {
+  const [isSplashVisible, setIsSplashVisible] = useState(true);
+  const [customers, setCustomers] = useState<Customer[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return normalizeCustomers((saved ? JSON.parse(saved) as Customer[] : seedCustomers).map((customer, index) => index === 0 ? { ...customer, documents: customer.documents?.length ? customer.documents : sampleDocuments() } : customer));
+    } catch {
+      return normalizeCustomers(seedCustomers.map((customer, index) => index === 0 ? { ...customer, documents: sampleDocuments() } : customer));
+    }
+  });
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
+  const [ledgerCustomerId, setLedgerCustomerId] = useState<string | null>(null);
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [filter, setFilter] = useState<FilterState>({ financialYear: '2026-27', period: 'all', from: '', to: '' });
+  const [transactionType, setTransactionType] = useState<TransactionType | null>(null);
+  const [transactionQuery, setTransactionQuery] = useState('');
+  const [selectedTransactionCustomerId, setSelectedTransactionCustomerId] = useState<string | null>(null);
+  const [form, setForm] = useState<FormState>(emptyForm);
+  const [receiptFile, setReceiptFile] = useState<string>('');
+  const [extractedReceipt, setExtractedReceipt] = useState<ExtractedReceipt | null>(null);
+  const [checkedFields, setCheckedFields] = useState<Record<ReceiptField, boolean>>({ transactionId: true, date: true, premiumAmount: true, lateFee: true, taxGst: true, installments: true });
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setIsSplashVisible(false), 2500);
+    return () => window.clearTimeout(timeout);
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(customers));
+  }, [customers]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timeout = window.setTimeout(() => setToast(null), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [toast]);
+
+  const searchedResults = useMemo<SearchResult[]>(() => {
+    const term = searchQuery.trim().toLowerCase();
+    if (!term) return [];
+    return customers.flatMap((customer) => {
+      const matchingPolicies = customer.policies.filter((policy) => policy.number.includes(term));
+      if (customer.name.toLowerCase().includes(term) || customer.phone.includes(term)) return [{ customer }];
+      return matchingPolicies.map((policy) => ({ customer, policy }));
+    }).slice(0, 6);
+  }, [customers, searchQuery]);
+
+  const periodDates = getPeriodDates(filter);
+  const allTransactions = useMemo(() => customers.flatMap((customer) => customer.transactions.map((transaction) => ({ ...transaction, customer }))), [customers]);
+  const visibleTransactions = useMemo(() => allTransactions.filter(({ date }) => date >= periodDates.from && date <= periodDates.to), [allTransactions, periodDates.from, periodDates.to]);
+  const totals = useMemo(() => ({
+    payin: visibleTransactions.filter(({ type }) => type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0),
+    payout: visibleTransactions.filter(({ type }) => type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0),
+  }), [visibleTransactions]);
+  const netBalance = totals.payin - totals.payout;
+  const profileCustomer = customers.find((customer) => customer.id === profileCustomerId) ?? null;
+  const ledgerCustomer = customers.find((customer) => customer.id === ledgerCustomerId) ?? null;
+  const transactionCustomer = customers.find((customer) => customer.id === selectedTransactionCustomerId) ?? null;
+  const transactionResults = useMemo<SearchResult[]>(() => {
+    const term = transactionQuery.trim().toLowerCase();
+    if (term.length < 3) return [];
+    return customers.flatMap((customer) => {
+      const matchingPolicies = customer.policies.filter((policy) => policy.number.includes(term));
+      if (customer.name.toLowerCase().includes(term) || customer.phone.includes(term)) return [{ customer }];
+      return matchingPolicies.map((policy) => ({ customer, policy }));
+    }).slice(0, 6);
+  }, [customers, transactionQuery]);
+
+  const updateForm = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }));
+
+  const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
+    setTransactionType(type);
+    setTransactionQuery('');
+    setSelectedTransactionCustomerId(customerId ?? null);
+    const policy = customers.find((customer) => customer.id === customerId)?.policies.find((item) => item.number === policyNumber);
+    setForm({ ...emptyForm(), policyNumber: policyNumber ?? '', premiumAmount: type === 'payout' && policy?.premium ? String(policy.premium) : '' });
+    setReceiptFile('');
+    setExtractedReceipt(null);
+  };
+
+  const chooseTransactionResult = (result: SearchResult) => {
+    setSelectedTransactionCustomerId(result.customer.id);
+    const policy = result.policy ?? result.customer.policies[0];
+    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', premiumAmount: transactionType === 'payout' && policy?.premium ? String(policy.premium) : current.premiumAmount }));
+    setTransactionQuery('');
+  };
+
+  const saveTransaction = () => {
+    if (!transactionType || !transactionCustomer || !form.policyNumber) return;
+    const installments = Math.max(1, Number(form.installments) || 1);
+    const amount = transactionType === 'payin'
+      ? Number(form.amount)
+      : Number(form.premiumAmount || 0) * installments + Number(form.lateFee || 0) + Number(form.extraCharges || 0);
+    if (!amount || amount <= 0) {
+      setToast('Enter an amount before saving the transaction.');
+      return;
+    }
+    const selectedPolicy = transactionCustomer.policies.find((policy) => policy.number === form.policyNumber);
+    const previousFup = selectedPolicy?.nextDue || selectedPolicy?.lpd || selectedPolicy?.doc || '';
+    const updatedFup = selectedPolicy ? advancePolicyDueDate(previousFup, selectedPolicy.mode, installments) : '';
+    const dueTo = selectedPolicy ? advancePolicyDueDate(previousFup, selectedPolicy.mode, installments - 1) : '';
+    let transactionId = form.transactionId.trim();
+    if (transactionType === 'payout' && !transactionId) {
+      do {
+        transactionId = String(Math.floor(10000000 + Math.random() * 90000000));
+      } while (customers.some((customer) => customer.transactions.some((transaction) => transaction.transactionId === transactionId)));
+    }
+    const newTransaction: Transaction = transactionType === 'payin'
+      ? { id: `tx-${Date.now()}`, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
+      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, transactionId, receiptType: form.receiptType, installments, premiumAmount: Number(form.premiumAmount) || 0, lateFee: Number(form.lateFee) || 0, extraCharges: Number(form.extraCharges) || 0, taxGst: 0, paymentDateTime: `${form.date}T${form.paymentTime}:00`, dueFrom: previousFup, dueTo, updatedFup, createdAt: new Date().toISOString() };
+    setCustomers((current) => current.map((customer) => {
+      if (customer.id !== transactionCustomer.id) return customer;
+      const policies = transactionType === 'payout'
+        ? customer.policies.map((policy) => policy.number === form.policyNumber ? { ...policy, nextDue: updatedFup } : policy)
+        : customer.policies;
+      return { ...customer, policies, transactions: [newTransaction, ...customer.transactions] };
+    }));
+    setTransactionType(null);
+    setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
+  };
+
+  const handleReceiptUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setReceiptFile(file.name);
+    const buffer = await file.arrayBuffer();
+    const text = new TextDecoder().decode(buffer);
+    const parsed = parseReceiptText(text);
+    setExtractedReceipt(parsed);
+    setCheckedFields({ transactionId: Boolean(parsed.transactionId), date: Boolean(parsed.date), premiumAmount: Boolean(parsed.premiumAmount), lateFee: Boolean(parsed.lateFee), taxGst: Boolean(parsed.taxGst), installments: Boolean(parsed.installments) });
+    setForm((current) => ({
+      ...current,
+      transactionId: parsed.transactionId || current.transactionId,
+      date: /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : current.date,
+      premiumAmount: parsed.premiumAmount.replace(/[^\d.]/g, '') || current.premiumAmount,
+      lateFee: parsed.lateFee.replace(/[^\d.]/g, '') || current.lateFee,
+      extraCharges: parsed.taxGst.replace(/[^\d.]/g, '') || current.extraCharges,
+      installments: parsed.installments.replace(/[^\d]/g, '') || current.installments,
+    }));
+  };
+
+  const toggleReceiptField = (field: ReceiptField) => {
+    if (!extractedReceipt) return;
+    const nextChecked = !checkedFields[field];
+    setCheckedFields((current) => ({ ...current, [field]: nextChecked }));
+    if (nextChecked) {
+      const value = extractedReceipt[field];
+      if (field === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+      if (field === 'taxGst') {
+        updateForm('extraCharges', value.replace(/[^\d.]/g, ''));
+        return;
+      }
+      updateForm(field, field === 'premiumAmount' || field === 'lateFee' ? value.replace(/[^\d.]/g, '') : field === 'installments' ? value.replace(/[^\d]/g, '') : value);
+    }
+  };
+
+  if (isSplashVisible) return <SplashScreen />;
+
+  const pageTitle = activeTab === 'home' ? 'DG Insurance Policy Manage Data' : activeTab === 'policies' ? 'Family Accounts' : activeTab === 'list' ? 'Policy List' : 'Receipt Print Center';
+  const openCustomerProfile = (customerId: string) => { setProfileCustomerId(customerId); setActiveTab('home'); };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
+      <header className="sticky top-0 z-30 bg-[#003399] text-white shadow-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-center px-4 sm:px-6 lg:px-8"><h1 className="truncate text-center text-sm font-black tracking-tight sm:text-base">{pageTitle}</h1></div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
+        {activeTab === 'home' && (
+          profileCustomer ? <ProfileView customer={profileCustomer} onBack={() => setProfileCustomerId(null)} /> : <>
+            <section className="mb-6">
+              <div className="mb-4 flex items-end justify-between gap-4"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Good morning</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Your business at a glance.</h2></div><div className="hidden rounded-2xl bg-amber-50 p-3 text-amber-700 sm:block"><Activity size={22} /></div></div>
+              <div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search by customer name or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
+                {searchQuery && <button onClick={() => setSearchQuery('')} className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100" aria-label="Clear search"><X size={17} /></button>}
+                {searchQuery && <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-20 overflow-hidden rounded-2xl border-2 border-[#003399] bg-white p-2 shadow-xl">{searchedResults.length ? searchedResults.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => { setProfileCustomerId(result.customer.id); setSearchQuery(''); }} className="flex w-full items-center justify-between gap-4 rounded-xl px-3 py-3 text-left transition hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{result.customer.name}</span><span className="block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.length} linked policies`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>) : <div className="px-4 py-5 text-center text-sm text-slate-500">No customers or policies found.</div>}</div>}
+              </div>
+            </section>
+
+            <section className="mb-6 overflow-hidden rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7">
+              <div className="mb-7 flex items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="text-sm text-blue-100">{filter.period === 'all' ? `Financial year ${filter.financialYear}` : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)} view`} · {visibleTransactions.length} transactions</p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Filter</button></div>
+              {isFilterOpen && <div className="mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-slate-900 sm:grid-cols-2 lg:grid-cols-4"><label className="text-xs font-bold text-slate-500">Financial year<select value={filter.financialYear} onChange={(event) => setFilter((current) => ({ ...current, financialYear: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option>{FINANCIAL_YEARS[0]}</option>{FINANCIAL_YEARS.slice(1).map((year) => <option key={year}>{year}</option>)}</select></label><label className="text-xs font-bold text-slate-500">Time period<select value={filter.period} onChange={(event) => setFilter((current) => ({ ...current, period: event.target.value as DatePeriod }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="all">All (FY)</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="custom">Custom date</option></select></label>{filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">From date<input type="date" value={filter.from} onChange={(event) => setFilter((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">To date<input type="date" value={filter.to} onChange={(event) => setFilter((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}</div>}
+              <div className="grid gap-3 sm:grid-cols-3"><Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" /><Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" /><div className="rounded-2xl border-2 border-[#FFD700] shadow-[0_0_12px_rgba(250,204,21,0.35)] bg-white/10 p-4 ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">Net balance</span><CircleDollarSign size={18} className={netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'} /></div><p className={`text-xl font-black ${netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{netBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(netBalance))}</p><p className="mt-1 text-[11px] text-blue-100">{netBalance >= 0 ? 'Available with advisor' : 'Customer amount due'}</p></div></div>
+            </section>
+
+            <section className="mb-7 grid gap-3 sm:grid-cols-2"><ActionButton label="Pay-In" helper="Record customer collection" icon={<ArrowDownToLine size={19} />} onClick={() => openTransaction('payin')} /><ActionButton label="Pay-Out" helper="Record LIC payment" icon={<ArrowUpFromLine size={19} />} onClick={() => openTransaction('payout')} /></section>
+
+            <section className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr]"><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Portfolio</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Customer accounts</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customers.length} active</span></div><div className="space-y-2">{customers.map((customer) => <button key={customer.id} onClick={() => setProfileCustomerId(customer.id)} className="group flex w-full items-center justify-between gap-3 rounded-2xl border border-transparent p-3 text-left transition hover:border-blue-100 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-sm font-black text-[#003399]">{customer.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span><span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{customer.name}</span><span className="block truncate text-xs text-slate-500">{customer.policies.length} policies · {customer.city}</span></span></span><span className="flex items-center gap-2"><span className="hidden text-xs font-bold text-slate-500 sm:block">{formatCurrency(customer.transactions.filter((transaction) => transaction.type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0))}</span><ChevronRight size={17} className="text-slate-300 transition group-hover:translate-x-1 group-hover:text-[#003399]" /></span></button>)}</div></div><div className="rounded-3xl border-2 border-[#003399] bg-amber-50/70 p-5 sm:p-6"><div className="mb-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#EAB308] text-[#003399]"><Clock3 size={19} /></div><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Latest activity</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Recent transactions</h3></div></div><div className="space-y-4">{allTransactions.slice(0, 4).map((transaction) => <div key={transaction.id} className="flex items-start gap-3"><div className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg ${transaction.type === 'payin' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}</div><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><p className="truncate text-sm font-bold text-slate-900">{transaction.customer.name}</p><p className={`shrink-0 text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '-'}{formatCurrency(transaction.amount)}</p></div><p className="mt-0.5 truncate text-xs text-slate-500">{transaction.remarks} · {formatDate(transaction.date)}</p></div></div>)}</div></div></section>
+          </>
+        )}
+        {activeTab === 'policies' && <FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => { setProfileCustomerId(null); setLedgerCustomerId(customerId); }} />}
+        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} />}
+        {activeTab === 'print' && <PlaceholderView tab="print" />}
+      </main>
+
+      <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setProfileCustomerId(null); setLedgerCustomerId(null); }} />
+      {transactionType && <TransactionModal type={transactionType} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName={receiptFile} onUpload={handleReceiptUpload} extracted={extractedReceipt} checkedFields={checkedFields} onToggleField={toggleReceiptField} />}
+      {ledgerCustomer && activeTab === 'policies' && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => setLedgerCustomerId(null)} onStartTransaction={openTransaction} />}
+      {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
+    </div>
+  );
+}
+
+function FamilyLedgerPage({ customer, onBack, onStartTransaction }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void }) {
+  const [month, setMonth] = useState('All Months');
+  const [year, setYear] = useState('All Years');
+  const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
+  const sorted = useMemo(() => [...customer.transactions].sort((first, second) => {
+    const firstKey = `${first.date}T${first.createdAt ?? '00:00:00.000Z'}`;
+    const secondKey = `${second.date}T${second.createdAt ?? '00:00:00.000Z'}`;
+    return firstKey < secondKey ? -1 : firstKey > secondKey ? 1 : 0;
+  }), [customer.transactions]);
+  const ledgerYears = useMemo(() => [...new Set(['All Years', ...sorted.map((transaction) => transaction.date.slice(0, 4))])].sort().reverse(), [sorted]);
+  const filtered = useMemo(() => sorted.filter((transaction) => (month === 'All Months' || Number(transaction.date.slice(5, 7)) === ledgerMonths.indexOf(month)) && (year === 'All Years' || transaction.date.startsWith(year))), [sorted, month, year]);
+  let running = 0;
+  const computed = sorted.map((transaction) => {
+    running += transaction.type === 'payin' ? transaction.amount : -transaction.amount;
+    return { transaction, net: running };
+  });
+  const firstFiltered = sorted.find((transaction) => filtered.includes(transaction));
+  const firstEntry = firstFiltered ? computed.find(({ transaction }) => transaction === firstFiltered) : undefined;
+  const openingBalance = firstEntry ? firstEntry.net - (firstEntry.transaction.type === 'payin' ? firstEntry.transaction.amount : -firstEntry.transaction.amount) : 0;
+  const rows = [...computed].reverse().filter(({ transaction }) => filtered.includes(transaction));
+  const periodPayin = filtered.filter((transaction) => transaction.type === 'payin').reduce((total, transaction) => total + transaction.amount, 0);
+  const periodPayout = filtered.filter((transaction) => transaction.type === 'payout').reduce((total, transaction) => total + transaction.amount, 0);
+  const payinTotal = periodPayin;
+  const payoutTotal = periodPayout;
+  const closingBalance = rows.length ? rows[0].net : openingBalance;
+  const isFiltered = month !== 'All Months' || year !== 'All Years';
+  const formatStamp = (transaction: Transaction) => {
+    if (!transaction.createdAt) return formatDate(transaction.date);
+    const stamp = new Date(transaction.createdAt);
+    if (Number.isNaN(stamp.getTime())) return formatDate(transaction.date);
+    return `${formatDate(transaction.date)} · ${stamp.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+  };
+  return <section>
+    <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to {customer.name}</button>
+    <div className="mb-5 rounded-3xl bg-[#003399] p-5 text-white shadow-md sm:p-6">
+      <p className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-100">Accounting ledger statement</p>
+      <h2 className="mt-1 text-2xl font-black tracking-tight">{customer.name}</h2>
+      <p className="mt-1 text-xs text-blue-100">{customer.phone || 'No mobile added'} · {customer.policies.length} linked policies</p>
+    </div>
+    <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Opening Balance</p><p className={`mt-1 text-sm font-black sm:text-lg ${openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</p></div>
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Pay-In</p><p className="mt-1 text-sm font-black text-emerald-700 sm:text-lg">{formatCurrency(payinTotal)}</p></div>
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Pay-Out</p><p className="mt-1 text-sm font-black text-[#003399] sm:text-lg">{formatCurrency(payoutTotal)}</p></div>
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Closing Net Balance</p><p className={`mt-1 text-sm font-black sm:text-lg ${closingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{closingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(closingBalance))}</p></div>
+    </div>
+    <div className="mb-5 flex flex-col gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="grid flex-1 gap-3 sm:grid-cols-2">
+        <label className="text-xs font-bold text-slate-500">Month<select value={month} onChange={(event) => setMonth(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">{ledgerMonths.map((item) => <option key={item}>{item}</option>)}</select></label>
+        <label className="text-xs font-bold text-slate-500">Year<select value={year} onChange={(event) => setYear(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">{ledgerYears.map((item) => <option key={item}>{item}</option>)}</select></label>
+      </div>
+      {isFiltered && <button onClick={() => { setMonth('All Months'); setYear('All Years'); }} className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><X size={14} />Clear Filter</button>}
+    </div>
+    <div className="mb-5 grid gap-3 sm:grid-cols-2">
+      <button onClick={() => onStartTransaction('payin', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowDownToLine size={18} />Record Pay-In</button>
+      <button onClick={() => onStartTransaction('payout', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><ArrowUpFromLine size={18} />Record Pay-Out</button>
+    </div>
+    <div className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
+      <div className="grid grid-cols-[1fr_88px_88px_104px] gap-2 border-b-2 border-[#003399] bg-blue-50 px-3 py-3 text-[10px] font-black uppercase tracking-wider text-[#003399] sm:grid-cols-[1fr_110px_110px_130px] sm:px-5">
+        <span>Description</span><span className="text-right">Pay-In (₹)</span><span className="text-right">Pay-Out (₹)</span><span className="text-right">Net Balance (₹)</span>
+      </div>
+      {rows.map(({ transaction, net }) => <div key={transaction.id} className="grid grid-cols-[1fr_88px_88px_104px] gap-2 border-b border-slate-100 px-3 py-4 text-xs last:border-b-0 sm:grid-cols-[1fr_110px_110px_130px] sm:px-5">
+        <span className="min-w-0">
+          <span className="block text-sm font-black text-slate-900">{transaction.type === 'payin' ? `Pay-In${customer.name ? ` — ${customer.name}` : ''}` : `LIC Renewal Premium - Policy No. ${transaction.policyNumber}`}</span>
+          <span className="mt-1 block text-[11px] leading-4 text-slate-500">{formatStamp(transaction)}{transaction.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}{transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}</span>
+          {transaction.type === 'payout' && <button onClick={() => setReceiptTransaction(transaction)} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}
+        </span>
+        <span className="text-right text-sm font-black text-emerald-700">{transaction.type === 'payin' ? formatCurrency(transaction.amount) : '—'}</span>
+        <span className="text-right text-sm font-black text-red-600">{transaction.type === 'payout' ? formatCurrency(transaction.amount) : '—'}</span>
+        <span className={`text-right text-sm font-black ${net >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{net < 0 ? '-' : ''}{formatCurrency(Math.abs(net))}</span>
+      </div>)}
+      {rows.length ? isFiltered && <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-3 text-xs font-black text-slate-500 sm:px-5"><span>Opening balance carried forward</span><span className={openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</span></div> : null}
+      {!rows.length && <p className="px-5 py-10 text-center text-sm text-slate-500">No transactions recorded for this period yet. Pick another month or clear the filter.</p>}
+    </div>
+    {receiptTransaction && <LICReceiptModal customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} />}
+  </section>;
+}
+
+function SplashScreen() {
+  return <div className="splash-screen relative grid min-h-screen place-items-center overflow-hidden px-8 text-center"><div className="splash-glow splash-glow-one" /><div className="splash-glow splash-glow-two" /><div className="splash-frame splash-frame-top"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="splash-frame splash-frame-bottom"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-left"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-right"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="relative z-10 flex w-full max-w-sm flex-col items-center"><div className="splash-logo-wrap"><img src="/1796789055856.png" alt="DG Insurance and Financial Benefactor" className="h-auto w-full" /></div><p className="mt-8 text-sm font-black uppercase tracking-[0.24em] text-[#FACC15]">Welcome to DG Insurance</p><h1 className="mt-2 text-xl font-black tracking-tight text-white sm:text-2xl">DG Insurance Policy Manage Data</h1><div className="mt-7 h-1.5 w-40 overflow-hidden rounded-full bg-white/20"><div className="splash-loader h-full w-1/2 rounded-full bg-[#FACC15]" /></div></div></div>;
+}
+
+function Metric({ label, value, icon, color }: { label: string; value: string; icon: ReactNode; color: string }) {
+  return <div className="rounded-2xl border-2 border-[#FFD700] shadow-[0_0_12px_rgba(250,204,21,0.35)] bg-white/10 p-4 ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">{label}</span><span className={color}>{icon}</span></div><p className="text-xl font-black text-white">{value}</p><p className="mt-1 text-[11px] text-blue-100">Updated instantly</p></div>;
+}
+
+function ActionButton({ label, helper, icon, onClick }: { label: string; helper: string; icon: ReactNode; onClick: () => void }) {
+  return <button onClick={onClick} className="group flex items-center justify-between rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm ring-1 ring-slate-200 transition hover:-translate-y-0.5 hover:shadow-lg hover:ring-blue-200"><span className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-[#003399] text-white transition group-hover:bg-[#1E3A8A]">{icon}</span><span><span className="block text-sm font-black text-slate-950">{label}</span><span className="mt-0.5 block text-xs text-slate-500">{helper}</span></span></span><Plus size={18} className="text-slate-300 transition group-hover:rotate-90 group-hover:text-[#003399]" /></button>;
+}
+
+function ProfileView({ customer, onBack }: { customer: Customer; onBack: () => void }) {
+  const payin = customer.transactions.filter((transaction) => transaction.type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0);
+  const payout = customer.transactions.filter((transaction) => transaction.type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0);
+  return <section><button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-bold text-[#003399] hover:underline"><ArrowLeft size={17} />Back to dashboard</button><div className="mb-6 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7"><div className="flex items-start justify-between gap-4"><div className="flex items-center gap-4"><div className="grid h-14 w-14 place-items-center rounded-2xl bg-[#EAB308] text-lg font-black text-[#003399]">{customer.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</div><div><h2 className="text-2xl font-black tracking-tight">{customer.name}</h2><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-blue-100"><span className="inline-flex items-center gap-1"><Phone size={12} />{customer.phone}</span><span className="inline-flex items-center gap-1"><MapPin size={12} />{customer.city}</span></div></div></div><UserRound className="hidden text-blue-200 sm:block" size={24} /></div><div className="mt-7 grid grid-cols-3 gap-2 sm:gap-4"><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Paid in</p><p className="mt-1 text-base font-black text-emerald-300 sm:text-xl">{formatCurrency(payin)}</p></div><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Paid out</p><p className="mt-1 text-base font-black text-amber-300 sm:text-xl">{formatCurrency(payout)}</p></div><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Net balance</p><p className={`mt-1 text-base font-black sm:text-xl ${payin - payout >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{payin - payout < 0 ? '-' : ''}{formatCurrency(Math.abs(payin - payout))}</p></div></div></div><div className="mb-6 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Policy register</p><h3 className="mt-1 text-lg font-extrabold">Linked policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div><div className="grid gap-3 md:grid-cols-2">{customer.policies.map((policy) => <div key={policy.number} className="rounded-2xl border border-slate-100 bg-slate-50 p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-mono text-sm font-black tracking-wider text-[#003399]">{policy.number}</p><p className="mt-1 text-sm font-bold text-slate-900">{policy.plan}</p></div><span className="rounded-lg bg-white px-2 py-1 text-[10px] font-bold text-slate-500">{policy.mode}</span></div><div className="mt-4 grid grid-cols-2 gap-3 text-xs"><div><p className="text-slate-400">DOC</p><p className="mt-1 font-bold text-slate-700">{formatDate(policy.doc)}</p></div><div><p className="text-slate-400">Annual premium</p><p className="mt-1 font-bold text-slate-700">{formatCurrency(policy.premium)}</p></div></div></div>)}</div></div><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={19} /></div><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Account history</p><h3 className="mt-1 text-lg font-extrabold">Policy ledger</h3></div></div><div className="divide-y divide-slate-100">{customer.transactions.map((transaction) => <div key={transaction.id} className="flex items-start gap-3 py-4 first:pt-0 last:pb-0"><div className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl ${transaction.type === 'payin' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={16} /> : <ArrowUpFromLine size={16} />}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-bold text-slate-900">{transaction.remarks}</p><p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '-'}{formatCurrency(transaction.amount)}</p></div><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Policy {transaction.policyNumber}{transaction.transactionId ? ` · ${transaction.transactionId}` : ''}</p></div></div>)}</div></div></section>;
+}
+
+function TransactionModal({ type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField }: { type: TransactionType; query: string; setQuery: (value: string) => void; results: SearchResult[]; customer: Customer | null; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSelect: (result: SearchResult) => void; onClose: () => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void }) {
+  const isPayin = type === 'payin';
+  return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">{isPayin ? 'Record customer Pay-In' : 'Record LIC Pay-Out'}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{!customer ? <div><div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search before entering payment details</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number to continue.</p></div><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search customer or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>{query.length > 0 && query.length < 3 && <p className="mt-3 text-xs font-semibold text-amber-700">Keep typing {3 - query.length} more character{3 - query.length === 1 ? '' : 's'}.</p>}<div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:border-blue-200 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.map((policy) => policy.number).join(' · ')}`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div></div> : <TransactionForm type={type} customer={customer} form={form} updateForm={updateForm} onSave={onSave} fileName={fileName} onUpload={onUpload} extracted={extracted} checkedFields={checkedFields} onToggleField={onToggleField} />}</div></div></div>;
+}
+
+function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void }) {
+  const isPayin = type === 'payin';
+  return <div>
+    <div className="mb-5 flex items-center gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#003399] text-white"><UserRound size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black">{customer.name}</p><p className="mt-1 truncate text-xs text-slate-500">{customer.phone} · {customer.city}</p></div><span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Selected</span></div>
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label="Policy number"><select value={form.policyNumber} onChange={(event) => { const selected = customer.policies.find((policy) => policy.number === event.target.value); updateForm('policyNumber', event.target.value); if (!isPayin) updateForm('premiumAmount', selected?.premium ? String(selected.premium) : ''); }} className="field"><option value="">Choose policy</option>{customer.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.plan}</option>)}</select></Field>
+      {isPayin ? <Field label="Amount (₹)"><input type="number" min="1" value={form.amount} onChange={(event) => updateForm('amount', event.target.value)} placeholder="e.g. 12000" className="field" /></Field> : <Field label="Transaction ID (optional)"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Auto-generated 8-digit ID if blank" className="field" /></Field>}
+      <Field label={isPayin ? 'Date' : 'Payment date'}><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
+      {!isPayin && <Field label="Payment time"><input type="time" step="1" value={form.paymentTime} onChange={(event) => updateForm('paymentTime', event.target.value)} className="field" /></Field>}
+      {isPayin ? <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)} className="field"><option>Cash</option><option>UPI / GPay</option><option>Cheque / Bank</option><option>Credit Card</option></select></Field> : <Field label="Receipt type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option></select></Field>}
+      {isPayin && <Field label="For Policy No. (Reference Note)" wide><select value={form.referenceNote} onChange={(event) => updateForm('referenceNote', event.target.value)} className="field"><option value="">No reference note (optional)</option>{customer.policies.map((policy) => <option key={policy.number} value={`For Policy No. ${policy.number}`}>For Policy No. {policy.number} · {policy.planNumber || policy.plan}</option>)}{customer.policies.length > 1 && <option value={`For Policy Nos. ${customer.policies.map((policy) => policy.number).join(' & ')}`}>All policies · {customer.policies.map((policy) => policy.number).join(' & ')}</option>}</select><span className="mt-2 block text-[11px] font-medium text-slate-400">Note only — shown in the ledger; does not change policy-level tracking.</span></Field>}
+      {!isPayin && <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)} className="field"><option>Cash</option><option>UPI / GPay</option><option>Cheque / Bank</option><option>Credit Card</option></select></Field>}
+    </div>
+    {!isPayin && <>
+      <div className="my-6 border-t border-slate-200 pt-6">
+        <div className="mb-3 flex items-center justify-between"><div><p className="text-sm font-black text-slate-950">Import & audit receipt</p><p className="mt-1 text-xs text-slate-500">Upload a LIC PDF or text receipt to prefill fields.</p></div><FileCheck2 size={21} className="text-[#003399]" /></div>
+        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-blue-200 bg-blue-50/60 px-4 py-5 text-sm font-bold text-[#003399] transition hover:bg-blue-50"><UploadCloud size={20} />{fileName || 'Choose receipt file'}<input type="file" accept=".pdf,.txt,application/pdf,text/plain" onChange={onUpload} className="hidden" /></label>
+        {extracted && <div className="mt-4 rounded-2xl border border-slate-200 bg-white p-4"><div className="mb-3 flex items-center justify-between"><p className="text-xs font-black uppercase tracking-wider text-slate-500">Audit checklist</p><span className="text-[10px] font-bold text-emerald-700">Review before import</span></div><div className="grid gap-2 sm:grid-cols-2">{([['transactionId', 'Transaction ID'], ['date', 'Payment Date'], ['premiumAmount', 'Premium Amount'], ['lateFee', 'Late Fee'], ['taxGst', 'Extra Charges / GST'], ['installments', 'No. of Installments']] as [ReceiptField, string][]).map(([field, label]) => <button key={field} onClick={() => onToggleField(field)} className="flex items-center gap-3 rounded-xl bg-slate-50 p-3 text-left"><span className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border ${checkedFields[field] ? 'border-[#003399] bg-[#003399] text-white' : 'border-slate-300 bg-white text-transparent'}`}><Check size={13} strokeWidth={3} /></span><span className="min-w-0"><span className="block text-xs font-bold text-slate-600">{label}</span><span className="mt-0.5 block truncate text-xs font-black text-slate-900">{extracted[field] || 'Not found'}</span></span></button>)}</div></div>}
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Number of installments"><input type="number" min="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
+        <Field label="Basic premium (₹)"><input type="number" min="0" value={form.premiumAmount} onChange={(event) => updateForm('premiumAmount', event.target.value)} placeholder="0.00" className="field" /></Field>
+        <Field label="Late fee (₹)"><input type="number" min="0" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} className="field" /></Field>
+        <Field label="Extra charges / GST (₹)"><input type="number" min="0" value={form.extraCharges} onChange={(event) => updateForm('extraCharges', event.target.value)} className="field" /></Field>
+      </div>
+    </>}
+    {isPayin && <p className="mt-4 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-500">This collection will be added to {customer.name}'s Pay-In immediately.</p>}
+    {!isPayin && <p className="mt-4 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-500">Total Paid Amount: <span className="font-black text-slate-900">{formatCurrencyPrecise(Number(form.premiumAmount || 0) * Math.max(1, Number(form.installments) || 1) + Number(form.lateFee || 0) + Number(form.extraCharges || 0))}</span></p>}
+    <button onClick={onSave} className="mt-6 flex h-13 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3.5 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]">{isPayin ? <ArrowDownToLine size={18} /> : <CheckCircle2 size={18} />}{isPayin ? 'Save Pay-In' : 'Save LIC Pay-Out'}</button>
+  </div>;
+}
+
+function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) { return <label className={`block text-xs font-bold text-slate-500 ${wide ? 'sm:col-span-2' : ''}`}>{label}<span className="mt-2 block">{children}</span></label>; }
+
+function PlaceholderView({ tab }: { tab: AppTab }) {
+  const data = { policies: { icon: <UsersRound size={28} />, eyebrow: 'Step 2', title: 'Policies & Family Accounts', text: 'Family-linked policy management is ready to be built in the next step.' }, list: { icon: <List size={28} />, eyebrow: 'Step 3', title: 'FUP Policy List', text: 'Your upcoming FUP policy list will appear here in the next step.' }, print: { icon: <Printer size={28} />, eyebrow: 'Step 4', title: 'Receipt Print Center', text: 'Receipt printing and sharing tools are coming in the next step.' } }[tab as 'policies' | 'list' | 'print'];
+  return <section className="grid min-h-[55vh] place-items-center"><div className="max-w-md rounded-3xl border-2 border-[#003399] bg-white p-8 text-center shadow-sm"><div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-blue-50 text-[#003399]">{data.icon}</div><p className="mt-6 text-xs font-black uppercase tracking-[0.2em] text-[#003399]">{data.eyebrow}</p><h2 className="mt-2 text-2xl font-black tracking-tight text-slate-950">{data.title}</h2><p className="mt-3 text-sm leading-6 text-slate-500">{data.text}</p><div className="mx-auto mt-6 h-1 w-12 rounded-full bg-[#EAB308]" /></div></section>;
+}
+
+function BottomNav({ activeTab, onChange }: { activeTab: AppTab; onChange: (tab: AppTab) => void }) {
+  const items: { id: AppTab; label: string; icon: ReactNode }[] = [{ id: 'home', label: 'Home', icon: <HomeIcon size={19} /> }, { id: 'policies', label: 'Family Accounts', icon: <UsersRound size={19} /> }, { id: 'list', label: 'Policy List', icon: <List size={19} /> }, { id: 'print', label: 'Print', icon: <Printer size={19} /> }];
+  return <nav className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 shadow-[0_-8px_24px_rgba(15,23,42,0.06)] backdrop-blur"><div className="mx-auto grid max-w-lg grid-cols-4 gap-1">{items.map((item) => <button key={item.id} onClick={() => onChange(item.id)} className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] font-bold transition ${activeTab === item.id ? 'bg-blue-50 text-[#003399]' : 'text-slate-400 hover:bg-slate-50 hover:text-slate-700'}`}>{item.icon}<span>{item.label}</span></button>)}</div></nav>;
+}
+
+export default App;
