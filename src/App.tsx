@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
-import { advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import {
@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowUpFromLine,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 
 type AppTab = 'home' | 'policies' | 'list' | 'print';
+type HomeView = 'dashboard' | 'due-list' | 'transactions';
 type DatePeriod = 'all' | 'today' | 'yesterday' | 'weekly' | 'monthly' | 'custom';
 type FilterState = { financialYear: string; period: DatePeriod; from: string; to: string };
 type FormState = {
@@ -120,6 +122,14 @@ const emptyForm = (): FormState => ({
 const formatCurrency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
 const formatCurrencyPrecise = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 const formatDate = (value: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`));
+const toLocalDateString = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const getMonthRange = (month: string) => {
+  const [year, monthNumber] = month.split('-').map(Number);
+  const lastDay = new Date(year, monthNumber, 0).getDate();
+  return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, '0')}` };
+};
+const paymentModeCode: Record<string, string> = { Monthly: 'MLY', Quarterly: 'QLY', 'Half-yearly': 'HLY', Yearly: 'YLY' };
+const getGreeting = (hour: number) => hour >= 5 && hour < 12 ? 'Good Morning' : hour >= 12 && hour < 17 ? 'Good Afternoon' : hour >= 17 && hour < 21 ? 'Good Evening' : 'Good Night';
 const startOfYear = (financialYear: string) => `${Number(financialYear.slice(0, 4))}-04-01`;
 const endOfYear = (financialYear: string) => `${Number(financialYear.slice(0, 4)) + 1}-03-31`;
 
@@ -193,6 +203,7 @@ function parseReceiptText(text: string): ExtractedReceipt {
 
 function App() {
   const [isSplashVisible, setIsSplashVisible] = useState(true);
+  const [currentDate, setCurrentDate] = useState(() => new Date());
   const [customers, setCustomers] = useState<Customer[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -202,6 +213,7 @@ function App() {
     }
   });
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [homeView, setHomeView] = useState<HomeView>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
   const [ledgerCustomerId, setLedgerCustomerId] = useState<string | null>(null);
@@ -219,6 +231,11 @@ function App() {
   useEffect(() => {
     const timeout = window.setTimeout(() => setIsSplashVisible(false), 2500);
     return () => window.clearTimeout(timeout);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrentDate(new Date()), 60_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -242,13 +259,20 @@ function App() {
   }, [customers, searchQuery]);
 
   const periodDates = getPeriodDates(filter);
+  const localToday = toLocalDateString(currentDate);
+  const currentMonth = localToday.slice(0, 7);
   const allTransactions = useMemo(() => customers.flatMap((customer) => customer.transactions.map((transaction) => ({ ...transaction, customer }))), [customers]);
+  const monthTransactions = useMemo(() => allTransactions.filter((transaction) => transaction.date.startsWith(currentMonth)), [allTransactions, currentMonth]);
+  const duePolicies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy, dueDate: policy.nextDue || policy.lpd || policy.doc }))), [customers]);
+  const monthDuePolicies = useMemo(() => duePolicies.filter(({ dueDate }) => dueDate.startsWith(currentMonth)), [duePolicies, currentMonth]);
   const visibleTransactions = useMemo(() => allTransactions.filter(({ date }) => date >= periodDates.from && date <= periodDates.to), [allTransactions, periodDates.from, periodDates.to]);
   const totals = useMemo(() => ({
     payin: visibleTransactions.filter(({ type }) => type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0),
     payout: visibleTransactions.filter(({ type }) => type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0),
   }), [visibleTransactions]);
   const netBalance = totals.payin - totals.payout;
+  const monthDuePremium = monthDuePolicies.reduce((sum, { policy }) => sum + policy.premium, 0);
+  const monthTransactionTotal = monthTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
   const profileCustomer = customers.find((customer) => customer.id === profileCustomerId) ?? null;
   const ledgerCustomer = customers.find((customer) => customer.id === ledgerCustomerId) ?? null;
   const transactionCustomer = customers.find((customer) => customer.id === selectedTransactionCustomerId) ?? null;
@@ -315,6 +339,21 @@ function App() {
     setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
   };
 
+  const markPolicyPaid = (customerId: string, policyNumber: string) => {
+    setCustomers((current) => current.map((customer) => {
+      if (customer.id !== customerId) return customer;
+      return {
+        ...customer,
+        policies: customer.policies.map((policy) => {
+          if (policy.number !== policyNumber) return policy;
+          const currentFup = policy.nextDue || policy.lpd || policy.doc;
+          return { ...policy, nextDue: advancePolicyDueDate(currentFup, policy.mode) };
+        }),
+      };
+    }));
+    setToast('Policy marked paid and FUP advanced.');
+  };
+
   const handleReceiptUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -352,8 +391,8 @@ function App() {
 
   if (isSplashVisible) return <SplashScreen />;
 
-  const pageTitle = activeTab === 'home' ? 'DG Insurance Policy Manage Data' : activeTab === 'policies' ? 'Family Accounts' : activeTab === 'list' ? 'Policy List' : 'Receipt Print Center';
-  const openCustomerProfile = (customerId: string) => { setProfileCustomerId(customerId); setActiveTab('home'); };
+  const pageTitle = activeTab === 'home' ? homeView === 'due-list' ? 'Due List' : homeView === 'transactions' ? 'Transaction History' : 'DG Insurance Policy Manage Data' : activeTab === 'policies' ? 'Family Accounts' : activeTab === 'list' ? 'Policy List' : 'Receipt Print Center';
+  const openCustomerProfile = (customerId: string) => { setProfileCustomerId(customerId); setHomeView('dashboard'); setActiveTab('home'); };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
@@ -363,9 +402,9 @@ function App() {
 
       <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
         {activeTab === 'home' && (
-          profileCustomer ? <ProfileView customer={profileCustomer} onBack={() => setProfileCustomerId(null)} /> : <>
+          profileCustomer ? <ProfileView customer={profileCustomer} onBack={() => setProfileCustomerId(null)} /> : homeView === 'dashboard' ? <>
             <section className="mb-6">
-              <div className="mb-4 flex items-end justify-between gap-4"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Good morning</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Your business at a glance.</h2></div><div className="hidden rounded-2xl bg-amber-50 p-3 text-amber-700 sm:block"><Activity size={22} /></div></div>
+              <div className="mb-4 flex items-end justify-between gap-4"><div><p className="mb-1 text-xs font-bold tracking-[0.18em] text-[#003399]">{getGreeting(currentDate.getHours())}</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Your Business At A Glance</h2></div><div className="hidden rounded-2xl bg-amber-50 p-3 text-amber-700 sm:block"><Activity size={22} /></div></div>
               <div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search by customer name or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
                 {searchQuery && <button onClick={() => setSearchQuery('')} className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-100" aria-label="Clear search"><X size={17} /></button>}
                 {searchQuery && <div className="absolute left-0 right-0 top-[calc(100%+8px)] z-20 overflow-hidden rounded-2xl border-2 border-[#003399] bg-white p-2 shadow-xl">{searchedResults.length ? searchedResults.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => { setProfileCustomerId(result.customer.id); setSearchQuery(''); }} className="flex w-full items-center justify-between gap-4 rounded-xl px-3 py-3 text-left transition hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{result.customer.name}</span><span className="block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.length} linked policies`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>) : <div className="px-4 py-5 text-center text-sm text-slate-500">No customers or policies found.</div>}</div>}
@@ -380,20 +419,136 @@ function App() {
 
             <section className="mb-7 grid gap-3 sm:grid-cols-2"><ActionButton label="Pay-In" helper="Record customer collection" icon={<ArrowDownToLine size={19} />} onClick={() => openTransaction('payin')} /><ActionButton label="Pay-Out" helper="Record LIC payment" icon={<ArrowUpFromLine size={19} />} onClick={() => openTransaction('payout')} /></section>
 
-            <section className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr]"><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Portfolio</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Customer accounts</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customers.length} active</span></div><div className="space-y-2">{customers.map((customer) => <button key={customer.id} onClick={() => setProfileCustomerId(customer.id)} className="group flex w-full items-center justify-between gap-3 rounded-2xl border border-transparent p-3 text-left transition hover:border-blue-100 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-sm font-black text-[#003399]">{customer.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span><span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900">{customer.name}</span><span className="block truncate text-xs text-slate-500">{customer.policies.length} policies · {customer.city}</span></span></span><span className="flex items-center gap-2"><span className="hidden text-xs font-bold text-slate-500 sm:block">{formatCurrency(customer.transactions.filter((transaction) => transaction.type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0))}</span><ChevronRight size={17} className="text-slate-300 transition group-hover:translate-x-1 group-hover:text-[#003399]" /></span></button>)}</div></div><div className="rounded-3xl border-2 border-[#003399] bg-amber-50/70 p-5 sm:p-6"><div className="mb-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#EAB308] text-[#003399]"><Clock3 size={19} /></div><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-amber-700">Latest activity</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Recent transactions</h3></div></div><div className="space-y-4">{allTransactions.slice(0, 4).map((transaction) => <div key={transaction.id} className="flex items-start gap-3"><div className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg ${transaction.type === 'payin' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={15} /> : <ArrowUpFromLine size={15} />}</div><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><p className="truncate text-sm font-bold text-slate-900">{transaction.customer.name}</p><p className={`shrink-0 text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '-'}{formatCurrency(transaction.amount)}</p></div><p className="mt-0.5 truncate text-xs text-slate-500">{transaction.remarks} · {formatDate(transaction.date)}</p></div></div>)}</div></div></section>
-          </>
+            <section className="grid gap-4 sm:grid-cols-2">
+              <button onClick={() => setHomeView('due-list')} className="rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:bg-blue-50">
+                <h3 className="text-sm font-black text-slate-900">Current Month &amp; Upcoming Due List</h3>
+                <p className="mt-2 text-lg font-black text-[#003399]">{monthDuePolicies.length} {monthDuePolicies.length === 1 ? 'Policy Due' : 'Policies Due'}</p>
+                <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(monthDuePremium)}</p>
+              </button>
+              <button onClick={() => setHomeView('transactions')} className="rounded-2xl border-2 border-[#FFD700] bg-white p-4 text-left shadow-sm transition hover:bg-amber-50">
+                <h3 className="text-sm font-black text-slate-900">Recent Transactions &amp; Last Activity</h3>
+                <p className="mt-2 text-lg font-black text-[#003399]">{monthTransactions.length} {monthTransactions.length === 1 ? 'Transaction' : 'Transactions'}</p>
+                <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(monthTransactionTotal)}</p>
+              </button>
+            </section>
+          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} />
         )}
         {activeTab === 'policies' && <FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => { setProfileCustomerId(null); setLedgerCustomerId(customerId); }} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} />}
         {activeTab === 'print' && <PlaceholderView tab="print" />}
       </main>
 
-      <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setProfileCustomerId(null); setLedgerCustomerId(null); }} />
+      <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
       {transactionType && <TransactionModal type={transactionType} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName={receiptFile} onUpload={handleReceiptUpload} extracted={extractedReceipt} checkedFields={checkedFields} onToggleField={toggleReceiptField} />}
       {ledgerCustomer && activeTab === 'policies' && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => setLedgerCustomerId(null)} onStartTransaction={openTransaction} />}
       {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
     </div>
   );
+}
+
+type DateFilterState = { financialYear: string; from: string; to: string };
+type JoinedTransaction = Transaction & { customer: Customer };
+
+function currentDateFilter(): DateFilterState {
+  const month = toLocalDateString(new Date()).slice(0, 7);
+  return { financialYear: 'current-month', ...getMonthRange(month) };
+}
+
+function getFinancialYears(date: Date) {
+  const currentStart = date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
+  const lastStart = Math.max(2022, currentStart + 1);
+  return Array.from({ length: lastStart - 2022 + 1 }, (_, index) => {
+    const start = 2022 + index;
+    return { value: String(start), label: `FY ${start}-${String(start + 1).slice(-2)}` };
+  });
+}
+
+function DateRangeFilter({ value, onChange }: { value: DateFilterState; onChange: (value: DateFilterState) => void }) {
+  const financialYears = getFinancialYears(new Date());
+  return <div className="mb-5 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
+    <label className="text-xs font-bold text-slate-500">Financial Year (FY)<select value={value.financialYear} onChange={(event) => { const financialYear = event.target.value; if (financialYear === 'current-month') { const month = toLocalDateString(new Date()).slice(0, 7); onChange({ financialYear, ...getMonthRange(month) }); } else if (financialYear === 'custom') onChange({ ...value, financialYear }); else { const start = Number(financialYear); onChange({ financialYear, from: `${start}-04-01`, to: `${start + 1}-03-31` }); } }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="current-month">Current Month</option><option value="custom">Custom Range</option>{financialYears.map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
+    <label className="text-xs font-bold text-slate-500">From Date<input type="date" value={value.from} onChange={(event) => onChange({ ...value, financialYear: 'custom', from: event.target.value })} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]" /></label>
+    <label className="text-xs font-bold text-slate-500">To Date<input type="date" value={value.to} onChange={(event) => onChange({ ...value, financialYear: 'custom', to: event.target.value })} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]" /></label>
+  </div>;
+}
+
+function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Customer[]; today: string; onBack: () => void; onMarkPaid: (customerId: string, policyNumber: string) => void }) {
+  const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
+  const policies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({
+    customer,
+    policy,
+    dueDate: policy.nextDue || policy.lpd || policy.doc,
+  }))).filter(({ dueDate }) => dueDate >= period.from && dueDate <= period.to).sort((first, second) => first.dueDate.localeCompare(second.dueDate)), [customers, period.from, period.to]);
+  const dueTotal = policies.reduce((sum, { policy }) => sum + policy.premium, 0);
+
+  return <section>
+    <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Home</button>
+    <div className="mb-5 flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-[#003399]"><CalendarDays size={21} /></span><div><h2 className="text-2xl font-black text-slate-950">Due List</h2><p className="mt-1 text-sm text-slate-500">Upcoming and overdue policy installments</p></div></div>
+    <DateRangeFilter value={period} onChange={setPeriod} />
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-white"><span className="text-sm font-bold">{policies.length} {policies.length === 1 ? 'Policy' : 'Policies'} Due</span><span className="text-sm font-black">{formatCurrency(dueTotal)}</span></div>
+    <div className="space-y-3">
+      {policies.map(({ customer, policy, dueDate }) => {
+        const lapsedAfter = addMonthsPreservingDay(dueDate, 6);
+        const isLapsed = /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && today > lapsedAfter;
+        return <article key={`${customer.id}-${policy.number}`} className="rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-black text-[#003399]">{policy.number}</h3><span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${isLapsed ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{isLapsed ? 'Lapsed' : 'Inforce'}</span></div>
+              <p className="mt-1 text-sm font-bold text-slate-900">{policy.holderName || customer.name}</p>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-800">
+              <input type="checkbox" aria-label={`Mark policy ${policy.number} paid`} onChange={(event) => { if (event.currentTarget.checked) onMarkPaid(customer.id, policy.number); }} className="h-4 w-4 accent-emerald-700" />
+              Mark Paid ✓
+            </label>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4">
+            <div><p className="text-slate-400">Payment Mode</p><p className="mt-1 font-black text-slate-800">{paymentModeCode[policy.mode] || policy.mode || '—'}</p></div>
+            <div><p className="text-slate-400">Installment Premium</p><p className="mt-1 font-black text-slate-800">{formatCurrency(policy.premium)}</p></div>
+            <div className="col-span-2 sm:col-span-1"><p className="text-slate-400">FUP Due Date</p><p className="mt-1 font-black text-slate-800">{formatDate(dueDate)}</p></div>
+          </div>
+        </article>;
+      })}
+      {!policies.length && <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">No policies are due in this date range.</div>}
+    </div>
+  </section>;
+}
+
+function TransactionHistoryView({ transactions, customers, onBack }: { transactions: JoinedTransaction[]; customers: Customer[]; onBack: () => void }) {
+  const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
+  const [receiptSelection, setReceiptSelection] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
+  const filteredTransactions = useMemo(() => transactions.filter(({ date }) => date >= period.from && date <= period.to).sort((first, second) => second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')), [transactions, period.from, period.to]);
+  const total = filteredTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
+  const receiptPolicy = receiptSelection
+    ? customers.find((customer) => customer.id === receiptSelection.customer.id)?.policies.find((policy) => policy.number === receiptSelection.transaction.policyNumber) ?? {
+      number: receiptSelection.transaction.policyNumber,
+      plan: 'LIC Policy',
+      mode: '',
+      doc: '',
+      premium: receiptSelection.transaction.premiumAmount ?? 0,
+      nextDue: '',
+    }
+    : null;
+
+  return <section>
+    <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Home</button>
+    <div className="mb-5 flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-[#003399]"><Clock3 size={21} /></span><div><h2 className="text-2xl font-black text-slate-950">Transaction History</h2><p className="mt-1 text-sm text-slate-500">Pay-In and Pay-Out activity</p></div></div>
+    <DateRangeFilter value={period} onChange={setPeriod} />
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-white"><span className="text-sm font-bold">{filteredTransactions.length} {filteredTransactions.length === 1 ? 'Transaction' : 'Transactions'}</span><span className="text-sm font-black">{formatCurrency(total)}</span></div>
+    <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
+      {filteredTransactions.map((transaction) => <article key={`${transaction.customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl ${transaction.type === 'payin' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={17} /> : <ArrowUpFromLine size={17} />}</span>
+          <div className="min-w-0"><p className="truncate text-sm font-black text-slate-900">{transaction.customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Policy {transaction.policyNumber}</p><p className="mt-1 text-xs text-slate-600">{transaction.remarks}</p>{transaction.transactionId && <p className="mt-1 text-xs font-semibold text-slate-500">Transaction ID: {transaction.transactionId}</p>}</div>
+        </div>
+        <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
+          <p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '−'}{formatCurrency(transaction.amount)}</p>
+          {transaction.type === 'payout' && <button onClick={() => setReceiptSelection({ customer: transaction.customer, transaction })} className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white transition hover:bg-[#1E3A8A]">View Receipt</button>}
+        </div>
+      </article>)}
+      {!filteredTransactions.length && <div className="py-10 text-center text-sm font-semibold text-slate-500">No transactions in this date range.</div>}
+    </div>
+    {receiptSelection && receiptPolicy && <LICReceiptModal customer={receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} />}
+  </section>;
 }
 
 function FamilyLedgerPage({ customer, onBack, onStartTransaction }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void }) {
