@@ -8,6 +8,7 @@ export type Transaction = {
   remarks: string;
   policyNumber: string;
   transactionId?: string;
+  collectingBranchCode?: string;
   paymentMethod?: string;
   receiptType?: string;
   installments?: number;
@@ -32,6 +33,7 @@ export type Policy = {
   nextDue: string;
   holderName?: string;
   planNumber?: string;
+  servicingBranchCode?: string;
   term?: number;
   ppt?: number;
   dom?: string;

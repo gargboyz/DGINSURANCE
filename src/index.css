@@ -193,6 +193,17 @@ button {
   padding-right: 24px;
 }
 
+.lic-customer-name {
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+.lic-customer-details {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
 .lic-receipt-title-section {
   margin-top: 36px;
 }
@@ -200,6 +211,9 @@ button {
 .lic-branch-row {
   padding-left: 24px;
   padding-right: 24px;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 .lic-receipt-table th {
@@ -235,6 +249,13 @@ button {
     margin: 6mm;
   }
 
+  #printable-lic-receipt,
+  #lic-print-portal,
+  #printable-lic-receipt .lic-contact-banner {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   html,
   body {
     width: 100% !important;
@@ -242,28 +263,33 @@ button {
     min-width: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
-    overflow: hidden !important;
-    background: #fff;
-  }
-
-  body * {
-    display: none !important;
+    background: #fff !important;
   }
 
   #root {
-    display: block !important;
-    width: 100% !important;
-    height: 100% !important;
-    overflow: hidden !important;
+    display: none !important;
   }
 
-  .lic-modal-backdrop,
-  .lic-modal-dialog,
-  .lic-receipt-scroll {
-    display: block !important;
+  #lic-print-portal {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    min-height: 96vh !important;
+    max-height: 98vh !important;
+    margin: 0 !important;
+    padding: 8mm 10mm !important;
+    box-sizing: border-box !important;
+  }
+
+  #lic-print-portal > .lic-modal-backdrop,
+  #lic-print-portal .lic-modal-dialog,
+  #lic-print-portal .lic-receipt-scroll {
+    display: flex !important;
+    flex: 1 1 auto !important;
+    flex-direction: column !important;
+    min-height: 0 !important;
     position: static !important;
     width: 100% !important;
-    height: 100% !important;
     max-width: none !important;
     max-height: none !important;
     overflow: visible !important;
@@ -275,22 +301,24 @@ button {
     backdrop-filter: none !important;
   }
 
-  #printable-lic-receipt,
-  #printable-lic-receipt * {
-    display: revert !important;
+  #lic-print-portal .lic-modal-dialog {
+    height: auto !important;
+  }
+
+  #lic-print-portal .lic-receipt-scroll {
+    height: auto !important;
   }
 
   #printable-lic-receipt {
-    position: absolute !important;
-    top: 0 !important;
-    left: 0 !important;
+    position: static !important;
+    flex: 1 1 auto !important;
     width: 100% !important;
     max-width: 100% !important;
-    height: 96vh !important;
-    min-height: 96vh !important;
-    max-height: 98vh !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     margin: 0 !important;
-    padding: 8mm 10mm !important;
+    padding: 0 !important;
     box-shadow: none !important;
     box-sizing: border-box !important;
     display: flex !important;
@@ -327,6 +355,11 @@ button {
   #printable-lic-receipt .lic-receipt-table th,
   #printable-lic-receipt .lic-receipt-table td {
     display: table-cell !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-main,
+  #printable-lic-receipt .lic-receipt-bottom {
+    flex: 0 0 auto !important;
   }
 
   .lic-modal-actions {
@@ -368,6 +401,10 @@ button {
     padding-right: 8px;
   }
 
+  #printable-lic-receipt .lic-branch-row {
+    font-size: 14px;
+  }
+
   #printable-lic-receipt .lic-acknowledgement {
     margin-top: 12px;
   }
@@ -382,5 +419,13 @@ button {
     font-size: 11px;
     letter-spacing: 0.3px;
     word-spacing: 1px;
+  }
+
+  #printable-lic-receipt .lic-customer-name {
+    font-size: 13px;
+  }
+
+  #printable-lic-receipt .lic-customer-details {
+    font-size: 12px;
   }
 }

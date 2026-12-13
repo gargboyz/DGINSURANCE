@@ -39,6 +39,7 @@ type FormState = {
   remarks: string;
   policyNumber: string;
   transactionId: string;
+  collectingBranchCode: string;
   receiptType: string;
   paymentMethod: string;
   installments: string;
@@ -113,7 +114,7 @@ const seedCustomers: Customer[] = [
 ];
 
 const emptyForm = (): FormState => ({
-  amount: '', date: today, paymentTime: localTime(), remarks: 'Payment received', policyNumber: '', transactionId: '', receiptType: 'Renewal Premium', paymentMethod: 'UPI / GPay', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '',
+  amount: '', date: today, paymentTime: localTime(), remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: '164', receiptType: 'Renewal Premium', paymentMethod: 'UPI / GPay', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '',
 });
 
 const formatCurrency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
@@ -268,7 +269,7 @@ function App() {
     setTransactionQuery('');
     setSelectedTransactionCustomerId(customerId ?? null);
     const policy = customers.find((customer) => customer.id === customerId)?.policies.find((item) => item.number === policyNumber);
-    setForm({ ...emptyForm(), policyNumber: policyNumber ?? '', premiumAmount: type === 'payout' && policy?.premium ? String(policy.premium) : '' });
+    setForm({ ...emptyForm(), policyNumber: policyNumber ?? '', collectingBranchCode: policy?.servicingBranchCode || '164', premiumAmount: type === 'payout' && policy?.premium ? String(policy.premium) : '' });
     setReceiptFile('');
     setExtractedReceipt(null);
   };
@@ -276,7 +277,7 @@ function App() {
   const chooseTransactionResult = (result: SearchResult) => {
     setSelectedTransactionCustomerId(result.customer.id);
     const policy = result.policy ?? result.customer.policies[0];
-    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', premiumAmount: transactionType === 'payout' && policy?.premium ? String(policy.premium) : current.premiumAmount }));
+    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', collectingBranchCode: policy?.servicingBranchCode || '164', premiumAmount: transactionType === 'payout' && policy?.premium ? String(policy.premium) : current.premiumAmount }));
     setTransactionQuery('');
   };
 
@@ -302,7 +303,7 @@ function App() {
     }
     const newTransaction: Transaction = transactionType === 'payin'
       ? { id: `tx-${Date.now()}`, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
-      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, transactionId, receiptType: form.receiptType, installments, premiumAmount: Number(form.premiumAmount) || 0, lateFee: Number(form.lateFee) || 0, extraCharges: Number(form.extraCharges) || 0, taxGst: 0, paymentDateTime: `${form.date}T${form.paymentTime}:00`, dueFrom: previousFup, dueTo, updatedFup, createdAt: new Date().toISOString() };
+      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || '164', receiptType: form.receiptType, installments, premiumAmount: Number(form.premiumAmount) || 0, lateFee: Number(form.lateFee) || 0, extraCharges: Number(form.extraCharges) || 0, taxGst: 0, paymentDateTime: `${form.date}T${form.paymentTime}:00`, dueFrom: previousFup, dueTo, updatedFup, createdAt: new Date().toISOString() };
     setCustomers((current) => current.map((customer) => {
       if (customer.id !== transactionCustomer.id) return customer;
       const policies = transactionType === 'payout'
@@ -500,8 +501,9 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
   return <div>
     <div className="mb-5 flex items-center gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#003399] text-white"><UserRound size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black">{customer.name}</p><p className="mt-1 truncate text-xs text-slate-500">{customer.phone} · {customer.city}</p></div><span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Selected</span></div>
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Policy number"><select value={form.policyNumber} onChange={(event) => { const selected = customer.policies.find((policy) => policy.number === event.target.value); updateForm('policyNumber', event.target.value); if (!isPayin) updateForm('premiumAmount', selected?.premium ? String(selected.premium) : ''); }} className="field"><option value="">Choose policy</option>{customer.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.plan}</option>)}</select></Field>
+      <Field label="Policy number"><select value={form.policyNumber} onChange={(event) => { const selected = customer.policies.find((policy) => policy.number === event.target.value); updateForm('policyNumber', event.target.value); if (!isPayin) { updateForm('collectingBranchCode', selected?.servicingBranchCode || '164'); updateForm('premiumAmount', selected?.premium ? String(selected.premium) : ''); } }} className="field"><option value="">Choose policy</option>{customer.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.plan}</option>)}</select></Field>
       {isPayin ? <Field label="Amount (₹)"><input type="number" min="1" value={form.amount} onChange={(event) => updateForm('amount', event.target.value)} placeholder="e.g. 12000" className="field" /></Field> : <Field label="Transaction ID (optional)"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Auto-generated 8-digit ID if blank" className="field" /></Field>}
+      {!isPayin && <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder="164" className="field" /></Field>}
       <Field label={isPayin ? 'Date' : 'Payment date'}><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       {!isPayin && <Field label="Payment time"><input type="time" step="1" value={form.paymentTime} onChange={(event) => updateForm('paymentTime', event.target.value)} className="field" /></Field>}
       {isPayin ? <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)} className="field"><option>Cash</option><option>UPI / GPay</option><option>Cheque / Bank</option><option>Credit Card</option></select></Field> : <Field label="Receipt type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option></select></Field>}

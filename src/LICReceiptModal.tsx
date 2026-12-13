@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
 import type { Customer, Policy, Transaction } from '@/appTypes';
 
@@ -119,7 +120,8 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
     }
   };
 
-  return <div className="lic-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6">
+  return createPortal(<div id="lic-print-portal">
+    <div className="lic-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6">
     <div className="lic-modal-dialog flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-100 shadow-2xl">
       <div className="lic-modal-actions flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
         <div><p className="text-sm font-black text-[#003399]">LIC Renewal Premium Receipt</p><p className="text-xs text-slate-500">Download the receipt PDF directly or open the print dialog.</p></div>
@@ -142,7 +144,7 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
 
             <section className="lic-branch-row grid grid-cols-2 gap-3 py-3 text-[9px]">
               <div className="space-y-1">
-                <p><b>Collecting Branch :</b> CBK3</p>
+                <p><b>Collecting Branch :</b> {transaction.collectingBranchCode || 'CBK3'}</p>
                 <p><b>Transaction No :</b> {transaction.transactionId || '—'}</p>
                 <p><b>Date (Time) :</b> {paymentTime}</p>
               </div>
@@ -188,12 +190,12 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
 
             <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
             <div className="space-y-1 break-words">
-              <p className="font-black">{customer.name}</p>
-              <p>{relationLabel(customer.relation)}</p>
-              <p>{addressLines.map((line, index) => <span key={`${line}-${index}`}>{line.trim()}{index < addressLines.length - 1 && <br />}</span>)}</p>
-              {customer.pinCode && <p>Pin Code : {customer.pinCode}</p>}
-              <p>Mobile : {maskMobile(customer.phone)}</p>
-              <p>Email : {customer.email || 'dginsurance0@gmail.com'}</p>
+              <p className="lic-customer-name">{customer.name}</p>
+              <p className="lic-customer-details">{relationLabel(customer.relation)}</p>
+              <p className="lic-customer-details">{addressLines.map((line, index) => <span key={`${line}-${index}`}>{line.trim()}{index < addressLines.length - 1 && <br />}</span>)}</p>
+              {customer.pinCode && <p className="lic-customer-details">Pin Code : {customer.pinCode}</p>}
+              <p className="lic-customer-details">Mobile : {maskMobile(customer.phone)}</p>
+              <p className="lic-customer-details">Email : {customer.email || 'dginsurance0@gmail.com'}</p>
             </div>
             <div className="space-y-1 text-right">
               <p>Payment Acknowledgement generated through</p>
@@ -214,5 +216,6 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
         </article>
       </div>
     </div>
-  </div>;
+    </div>
+  </div>, document.body);
 }
