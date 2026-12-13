@@ -3,7 +3,6 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowUpFromLine,
-  BookOpen,
   Camera,
   ChevronRight,
   Download,
@@ -14,6 +13,8 @@ import {
   Pencil,
   Phone,
   Plus,
+  Printer,
+  ReceiptText,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -26,7 +27,7 @@ import { jsPDF } from 'jspdf';
 import { calculatePolicyDates, type Customer, type CustomerDocument, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 
 type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
-type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void };
+type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string };
 type FamilyForm = { name: string; address: string; pinCode: string; phone: string; email: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; doc: string; mode: string; basicPremium: string };
@@ -78,7 +79,7 @@ function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string):
   return next;
 }
 
-export function FamilyAccountsView({ customers, onUpdate, onToast, onStartTransaction }: ViewProps) {
+export function FamilyAccountsView({ customers, onUpdate, onToast, onStartTransaction, onOpenLedger }: ViewProps) {
   const [query, setQuery] = useState('');
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -105,7 +106,7 @@ export function FamilyAccountsView({ customers, onUpdate, onToast, onStartTransa
 
   const profileCustomer = customers.find((customer) => customer.id === profileId) ?? null;
   useEffect(() => { if (profileId && !customers.some((customer) => customer.id === profileId)) setProfileId(null); }, [customers, profileId]);
-  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} onBack={() => setProfileId(null)} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onStartTransaction={onStartTransaction} />;
+  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} onBack={() => setProfileId(null)} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} />;
   return <section>
     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div>
     <div className="relative mb-6"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-14 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
@@ -123,7 +124,7 @@ function FamilyCard({ customer, onOpen, onPhoto }: { customer: Customer; onOpen:
   return <article onClick={onOpen} className="cursor-pointer rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"><div className="flex items-center gap-4"><Avatar customer={customer} size="sm" onPhoto={onPhoto} /><div className="min-w-0 flex-1"><h3 className="truncate text-base font-black text-slate-950">{customer.name}</h3><p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={12} className="mt-0.5 shrink-0" /><span className="line-clamp-2">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></p></div><ChevronRight size={18} className="shrink-0 text-slate-300" /></div></article>;
 }
 
-function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction }: { customer: Customer; customers: Customer[]; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void }) {
+function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction, onOpenLedger }: { customer: Customer; customers: Customer[]; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void }) {
   const [showVault, setShowVault] = useState(false);
   const [showGallery, setShowGallery] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -148,8 +149,8 @@ function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onS
       <div className="mb-4 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Linked policies</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Family policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div>
       <div className="space-y-3">{customer.policies.map((policy) => <button key={policy.number} onClick={() => setOpenPolicy(policy)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="min-w-0"><span className="block font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className="mt-1 block truncate text-xs font-bold text-slate-800">{policy.holderName || customer.name} · {policy.planNumber || policy.plan}</span></span><span className="text-right"><span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">FUP</span><span className="mt-0.5 block text-xs font-black text-[#003399]">{formatShortDate(policy.nextDue)}</span></span></button>)}{!customer.policies.length && <p className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-xs text-slate-500">No policies linked yet. Use Edit / Merge Policies to add one.</p>}</div>
     </div>
-    <button onClick={() => onStartTransaction('payin', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><BookOpen size={18} />Open Ledger</button>
-    <p className="mt-2 text-center text-xs text-slate-500">Record Pay-In / Pay-Out from the ledger and view the full transaction history.</p>
+    <button onClick={() => onOpenLedger(customer.id)} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ReceiptText size={18} />Open Ledger</button>
+    <p className="mt-2 text-center text-xs text-slate-500">View the full accounting statement with Pay-In, Pay-Out, and running Net Balance.</p>
     {showVault && <DocumentVaultModal onClose={() => setShowVault(false)} onSave={saveDocument} />}
     {showGallery && <DocumentsGalleryModal documents={customer.documents ?? []} onClose={() => setShowGallery(false)} onDelete={deleteDocument} />}
     {selectedRecord && <PolicyDetailView record={selectedRecord} onBack={() => setOpenPolicy(null)} onToast={onToast} onStartTransaction={onStartTransaction} hideFamilyLink />}
@@ -166,7 +167,7 @@ function DocumentsGalleryModal({ documents, onClose, onDelete }: { documents: Cu
   return <ModalShell title="All Documents" eyebrow="Documents vault" onClose={onClose}><div className="space-y-3">{documents.map((document) => <div key={document.id} className="rounded-2xl border-2 border-[#003399] bg-white p-3"><div className="flex items-center gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black text-slate-900">{document.label}</p><p className="truncate text-xs text-slate-500">{document.fileName}</p></div></div><div className="mt-3 grid grid-cols-3 gap-2"><a href={document.dataUrl} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-[#003399] text-xs font-black text-[#003399] transition hover:bg-blue-50"><Eye size={14} />View</a><a href={document.dataUrl} download={document.fileName || document.label} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-[#003399] text-xs font-black text-[#003399] transition hover:bg-blue-50"><Download size={14} />Download</a><button onClick={() => onDelete(document.id)} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-red-500 text-xs font-black text-red-600 transition hover:bg-red-50"><Trash2 size={14} />Delete</button></div></div>)}{!documents.length && <p className="py-8 text-center text-sm text-slate-500">No documents saved for this family yet.</p>}</div></ModalShell>;
 }
 
-function downloadPolicyReceipt(customer: Customer, policy: Policy) {
+function buildLICReceiptDocument(customer: Customer, policy: Policy, transaction: Transaction) {
   const holder = policy.holderName || customer.name;
   const document = new jsPDF();
   document.setFont('helvetica', 'bold');
@@ -174,7 +175,7 @@ function downloadPolicyReceipt(customer: Customer, policy: Policy) {
   document.text('DG Insurance & Financial Benefactor', 105, 20, { align: 'center' });
   document.setFont('helvetica', 'normal');
   document.setFontSize(10);
-  document.text('Premium Receipt Summary', 105, 27, { align: 'center' });
+  document.text('LIC Premium Payment Receipt', 105, 27, { align: 'center' });
   document.line(15, 32, 195, 32);
   document.setFont('helvetica', 'bold');
   document.setFontSize(11);
@@ -182,19 +183,25 @@ function downloadPolicyReceipt(customer: Customer, policy: Policy) {
   document.setFont('helvetica', 'normal');
   document.setFontSize(9);
   const rows: [string, string][] = [
+    ['Receipt / Transaction ID', transaction.transactionId || 'Not recorded'],
+    ['Receipt Type', transaction.receiptType || 'Renewal Premium'],
     ['Policy Number', policy.number],
     ['Policy Holder', holder],
     ['Plan', policy.planNumber || policy.plan],
-    ['Payment Mode', `${policy.mode} (${modeCodes[policy.mode] || policy.mode})`],
-    ['Date of Commencement', formatDate(policy.doc)],
-    ['Date of Maturity', formatDate(policy.dom || '')],
-    ['Last Premium Date (LPD)', formatDate(policy.lpd || '')],
-    ['Next Due (FUP)', formatDate(policy.nextDue)],
-    ['Basic Premium', formatCurrency(policy.premium)],
+    ['Payment Date', formatDate(transaction.date)],
+    ['Payment Mode', transaction.paymentMethod || 'Not recorded'],
+    ['No. of Installments', String(transaction.installments ?? 1)],
+    ['Premium Amount', formatCurrency(transaction.premiumAmount ?? 0)],
+    ['Late Fee', formatCurrency(transaction.lateFee ?? 0)],
+    ['Extra Charges', formatCurrency(transaction.extraCharges ?? 0)],
+    ['Tax / GST', formatCurrency(transaction.taxGst ?? 0)],
   ];
   let y = 52;
-  rows.forEach(([label, value]) => { document.text(`${label}:`, 15, y); document.text(value, 70, y); y += 7; });
-  y += 4;
+  rows.forEach(([label, value]) => { document.text(`${label}:`, 15, y); document.text(value, 75, y); y += 7; });
+  document.setFont('helvetica', 'bold');
+  document.text('Total Paid', 15, y + 2);
+  document.text(formatCurrency(transaction.amount), 75, y + 2);
+  y += 12;
   document.line(15, y, 195, y);
   y += 10;
   document.setFont('helvetica', 'bold');
@@ -204,7 +211,17 @@ function downloadPolicyReceipt(customer: Customer, policy: Policy) {
   document.text('S/o, W/o, D/o', 15, y);
   y += 16;
   document.text(`${addressOf(customer)}${customer.pinCode ? `, ${customer.pinCode}` : ''}`, 15, y, { maxWidth: 180 });
-  document.save(`receipt-${policy.number}.pdf`);
+  return document;
+}
+
+function downloadPolicyReceipt(customer: Customer, policy: Policy, transaction: Transaction) {
+  buildLICReceiptDocument(customer, policy, transaction).save(`receipt-${policy.number}-${transaction.id}.pdf`);
+}
+
+function printPolicyReceipt(customer: Customer, policy: Policy, transaction: Transaction) {
+  const document = buildLICReceiptDocument(customer, policy, transaction);
+  document.autoPrint();
+  document.output('dataurlnewwindow');
 }
 
 function FamilyAccountModal({ customers, customer, onClose, onSave, inline }: { customers: Customer[]; customer: Customer | null; onClose: () => void; onSave: (form: FamilyForm, mergeNumbers: string[]) => void; inline?: boolean }) {
@@ -248,11 +265,17 @@ function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => vo
 function PolicyDetailView({ record, onBack, onToast, onStartTransaction, hideFamilyLink }: { record: PolicyRecord; onBack: () => void; onToast?: (message: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; hideFamilyLink?: boolean }) {
   const { customer, policy } = record;
   const transactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
-  const balance = transactions.reduce((total, transaction) => total + (transaction.type === 'payin' ? transaction.amount : -transaction.amount), 0);
-  return <section><button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button><div className="mb-6 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-7"><div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Policy detail</p><h2 className="mt-2 font-mono text-2xl font-black tracking-wide text-slate-950">{policy.number}</h2><p className="mt-2 text-sm font-bold text-slate-700">{policy.holderName || customer.name}</p>{!hideFamilyLink && <p className="mt-1 text-xs text-slate-500">Family account: {customer.name}</p>}<div className="mt-4 flex flex-wrap gap-2"><button onClick={() => onStartTransaction('payin', customer.id, policy.number)} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-3 py-2 text-xs font-black text-[#003399] transition hover:bg-blue-50"><ArrowDownToLine size={14} />Record Pay-In</button><button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-3 py-2 text-xs font-black text-[#003399] transition hover:bg-blue-50"><ArrowUpFromLine size={14} />Record Pay-Out</button><button onClick={() => { downloadPolicyReceipt(customer, policy); onToast?.('Premium receipt PDF downloaded.'); }} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Download size={14} />Download PDF Receipt</button></div></div><div className="rounded-2xl bg-blue-50 p-4"><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">Next Due (FUP)</p><p className="mt-1 text-lg font-black text-[#003399]">{formatDate(policy.nextDue)}</p></div></div><div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-4"><DetailItem label="Plan" value={policy.planNumber || policy.plan} /><DetailItem label="Mode" value={`${policy.mode} (${modeCodes[policy.mode] || policy.mode})`} /><DetailItem label="DOC / DOM" value={`${formatDate(policy.doc)} / ${formatDate(policy.dom || '')}`} /><DetailItem label="LPD" value={formatDate(policy.lpd || '')} /></div></div><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-7"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-black uppercase tracking-[0.18em] text-slate-400">Pay-In / Pay-Out</p><h3 className="mt-1 text-lg font-black text-slate-950">Policy ledger</h3></div><div className="flex items-center gap-4"><div className={`text-right ${balance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}><p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Net balance</p><p className="mt-1 text-lg font-black">{balance < 0 ? '-' : ''}{formatCurrency(Math.abs(balance))}</p></div><button onClick={() => { downloadPolicyReceipt(customer, policy); onToast?.('Premium receipt PDF downloaded.'); }} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Download size={14} />PDF Receipt</button></div></div><div className="divide-y divide-slate-100">{transactions.map((transaction) => <LedgerRow key={transaction.id} transaction={transaction} />)}{!transactions.length && <p className="py-8 text-center text-sm text-slate-500">No transactions recorded for this policy yet.</p>}</div></div></section>;
+  const payoutTotal = transactions.filter((transaction) => transaction.type === 'payout').reduce((total, transaction) => total + transaction.amount, 0);
+  const familyBalance = netBalance(customer);
+  const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
+  return <section><button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button><div className="mb-6 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-7"><div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Policy detail</p><h2 className="mt-2 font-mono text-2xl font-black tracking-wide text-slate-950">{policy.number}</h2><p className="mt-2 text-sm font-bold text-slate-700">{policy.holderName || customer.name}</p>{!hideFamilyLink && <p className="mt-1 text-xs text-slate-500">Family account: {customer.name}</p>}<div className="mt-4 flex flex-wrap gap-2"><button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowUpFromLine size={15} />Record Pay-Out</button></div><p className="mt-3 max-w-sm text-xs leading-5 text-slate-500">Pay-In is recorded on the Family Account ledger. Recording a Pay-Out here deducts it from the family's Net Balance and credits this policy's paid total.</p></div><div className="rounded-2xl bg-blue-50 p-4"><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">Next Due (FUP)</p><p className="mt-1 text-lg font-black text-[#003399]">{formatDate(policy.nextDue)}</p></div></div><div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-4"><DetailItem label="Plan" value={policy.planNumber || policy.plan} /><DetailItem label="Mode" value={`${policy.mode} (${modeCodes[policy.mode] || policy.mode})`} /><DetailItem label="DOC / DOM" value={`${formatDate(policy.doc)} / ${formatDate(policy.dom || '')}`} /><DetailItem label="LPD" value={formatDate(policy.lpd || '')} /></div></div><div className="mb-6 grid gap-4 sm:grid-cols-3"><div className="rounded-2xl border-2 border-[#003399] bg-white p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Policy paid total</p><p className="mt-1 text-xl font-black text-[#003399]">{formatCurrency(payoutTotal)}</p></div><div className="rounded-2xl border-2 border-[#003399] bg-white p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Family net balance</p><p className={`mt-1 text-xl font-black ${familyBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{familyBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(familyBalance))}</p></div><div className="rounded-2xl border-2 border-[#003399] bg-white p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Pay-Out entries</p><p className="mt-1 text-xl font-black text-slate-900">{transactions.filter((transaction) => transaction.type === 'payout').length}</p></div></div><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-7"><div className="mb-5"><p className="text-xs font-black uppercase tracking-[0.18em] text-slate-400">Pay-Out history</p><h3 className="mt-1 text-lg font-black text-slate-950">Policy payments</h3></div><div className="divide-y divide-slate-100">{transactions.map((transaction) => transaction.type === 'payout' ? <div key={transaction.id} className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"><div><p className="text-sm font-bold text-slate-900">{transaction.remarks}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)}{transaction.transactionId ? ` · ${transaction.transactionId}` : ''}</p></div><div className="flex items-center gap-3"><p className="text-sm font-black text-[#003399]">-{formatCurrency(transaction.amount)}</p><button onClick={() => setReceiptTransaction(transaction)} className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ReceiptText size={13} />View Receipt</button></div></div> : <div key={transaction.id} className="flex items-start justify-between gap-3 py-4 first:pt-0 last:pb-0"><div><p className="text-sm font-bold text-slate-500">{transaction.remarks}</p><p className="mt-1 text-xs text-slate-400">{formatDate(transaction.date)} · Recorded on the Family Account ledger</p></div><p className="text-sm font-black text-emerald-700">+{formatCurrency(transaction.amount)}</p></div>)}{!transactions.length && <p className="py-8 text-center text-sm text-slate-500">No transactions recorded for this policy yet.</p>}</div></div>{receiptTransaction && <ReceiptPreviewModal customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} onDownload={() => { downloadPolicyReceipt(customer, policy, receiptTransaction); onToast?.('LIC receipt PDF downloaded.'); }} onToast={onToast} />}</section>;
 }
 
-function LedgerRow({ transaction }: { transaction: Transaction }) { return <div className="flex items-start justify-between gap-3 py-4 first:pt-0 last:pb-0"><div><p className="text-sm font-bold text-slate-900">{transaction.remarks}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)}{transaction.transactionId ? ` · ${transaction.transactionId}` : ''}</p></div><p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '-'}{formatCurrency(transaction.amount)}</p></div>; }
+function ReceiptPreviewModal({ customer, policy, transaction, onClose, onDownload, onToast }: { customer: Customer; policy: Policy; transaction: Transaction; onClose: () => void; onDownload: () => void; onToast?: (message: string) => void }) {
+  const holder = policy.holderName || customer.name;
+  const printReceipt = () => { printPolicyReceipt(customer, policy, transaction); onToast?.('Receipt sent to the printer.'); };
+  return <ModalShell title="LIC Renewal Receipt" eyebrow="Receipt preview" onClose={onClose}><div className="rounded-2xl border-2 border-slate-200 bg-white p-5 sm:p-7"><div className="text-center"><p className="text-base font-black tracking-tight text-slate-950">DG Insurance & Financial Benefactor</p><p className="mt-1 text-xs font-bold text-slate-500">LIC Premium Payment Receipt</p><div className="mx-auto mt-3 h-px w-24 bg-slate-200" /></div><div className="mt-5 rounded-xl bg-slate-50 p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Policy holder</p><p className="mt-1 text-sm font-black text-slate-900">Smt./Ms./Shri : {holder}</p><p className="mt-0.5 text-xs text-slate-500">S/o, W/o, D/o · {addressOf(customer)}{customer.pinCode ? `, ${customer.pinCode}` : ''}</p></div><dl className="mt-4 space-y-2 text-xs">{([['Receipt / Transaction ID', transaction.transactionId || 'Not recorded'], ['Receipt Type', transaction.receiptType || 'Renewal Premium'], ['Policy Number', policy.number], ['Plan', policy.planNumber || policy.plan], ['Payment Date', formatDate(transaction.date)], ['Payment Mode', transaction.paymentMethod || 'Not recorded'], ['No. of Installments', String(transaction.installments ?? 1)]] as [string, string][]).map(([label, value]) => <div key={label} className="flex items-center justify-between gap-4 border-b border-dashed border-slate-100 pb-2"><dt className="text-slate-500">{label}</dt><dd className="text-right font-bold text-slate-900">{value}</dd></div>)}</dl><div className="mt-4 rounded-xl border-2 border-[#003399] bg-blue-50/60 p-4 text-xs"><div className="flex items-center justify-between py-1"><span className="text-slate-500">Premium Amount</span><span className="font-bold text-slate-900">{formatCurrency(transaction.premiumAmount ?? 0)}</span></div><div className="flex items-center justify-between py-1"><span className="text-slate-500">Late Fee</span><span className="font-bold text-slate-900">{formatCurrency(transaction.lateFee ?? 0)}</span></div><div className="flex items-center justify-between py-1"><span className="text-slate-500">Extra Charges</span><span className="font-bold text-slate-900">{formatCurrency(transaction.extraCharges ?? 0)}</span></div><div className="flex items-center justify-between py-1"><span className="text-slate-500">Tax / GST</span><span className="font-bold text-slate-900">{formatCurrency(transaction.taxGst ?? 0)}</span></div><div className="mt-2 flex items-center justify-between border-t-2 border-[#003399] pt-2"><span className="text-sm font-black uppercase tracking-wider text-[#003399]">Total Paid</span><span className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</span></div></div></div><ModalActions onClose={onClose} primary="Download PDF" onPrimary={onDownload} onBack={undefined} /><button onClick={printReceipt} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><Printer size={17} />Print Receipt</button></ModalShell>;
+}
 
 function NewPolicyModal({ customers, onClose, onSave }: { customers: Customer[]; onClose: () => void; onSave: (familyId: string, fields: FamilyFields, draft: PolicyDraft) => void }) {
   const [step, setStep] = useState(1);

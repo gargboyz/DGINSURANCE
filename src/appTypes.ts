@@ -15,6 +15,8 @@ export type Transaction = {
   lateFee?: number;
   extraCharges?: number;
   taxGst?: number;
+  referenceNote?: string;
+  createdAt?: string;
 };
 
 export type Policy = {
