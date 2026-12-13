@@ -167,9 +167,9 @@ button {
 }
 
 .lic-receipt-print {
-  width: 210mm;
-  min-height: 297mm;
-  max-width: 100%;
+  width: 100%;
+  max-width: 210mm;
+  min-height: 275mm;
   margin: 0 auto;
   padding: 14mm 16mm;
   box-sizing: border-box;
@@ -232,57 +232,155 @@ button {
 
 @media print {
   @page {
-    margin: 0;
+    margin: 6mm;
   }
 
   html,
   body {
-    min-width: 0;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
     background: #fff;
   }
 
   body * {
-    visibility: hidden !important;
-  }
-
-  #printable-lic-receipt,
-  #printable-lic-receipt * {
-    visibility: visible !important;
-  }
-
-  .lic-modal-actions {
     display: none !important;
+  }
+
+  #root {
+    display: block !important;
+    width: 100% !important;
+    height: 100% !important;
+    overflow: hidden !important;
   }
 
   .lic-modal-backdrop,
   .lic-modal-dialog,
   .lic-receipt-scroll {
-    position: static !important;
     display: block !important;
+    position: static !important;
     width: 100% !important;
+    height: 100% !important;
     max-width: none !important;
     max-height: none !important;
     overflow: visible !important;
-    padding: 0 !important;
     margin: 0 !important;
+    padding: 0 !important;
     border: 0 !important;
     background: #fff !important;
     box-shadow: none !important;
     backdrop-filter: none !important;
   }
 
+  #printable-lic-receipt,
+  #printable-lic-receipt * {
+    display: revert !important;
+  }
+
   #printable-lic-receipt {
     position: absolute !important;
     top: 0 !important;
     left: 0 !important;
-    width: 210mm !important;
-    min-height: 297mm !important;
+    width: 100% !important;
     max-width: 100% !important;
+    height: 96vh !important;
+    min-height: 96vh !important;
+    max-height: 98vh !important;
     margin: 0 !important;
-    padding: 14mm 16mm !important;
+    padding: 8mm 10mm !important;
     box-shadow: none !important;
     box-sizing: border-box !important;
     display: flex !important;
     flex-direction: column !important;
+  }
+
+  .lic-receipt-main,
+  .lic-receipt-bottom {
+    display: block !important;
+  }
+
+  #printable-lic-receipt .lic-branch-row,
+  #printable-lic-receipt .lic-acknowledgement {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-table {
+    display: table !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-table thead {
+    display: table-header-group !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-table tbody {
+    display: table-row-group !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-table tr {
+    display: table-row !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-table th,
+  #printable-lic-receipt .lic-receipt-table td {
+    display: table-cell !important;
+  }
+
+  .lic-modal-actions {
+    display: none !important;
+  }
+
+  #printable-lic-receipt,
+  #printable-lic-receipt > *,
+  #printable-lic-receipt section,
+  #printable-lic-receipt table,
+  #printable-lic-receipt tr,
+  #printable-lic-receipt footer {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media print and (max-width: 185mm) {
+  #printable-lic-receipt {
+    padding: 4mm 5mm !important;
+    font-size: 9px !important;
+  }
+
+  #printable-lic-receipt header h1 {
+    font-size: 12px !important;
+  }
+
+  #printable-lic-receipt header img {
+    height: 40px !important;
+  }
+
+  #printable-lic-receipt .lic-receipt-title-section {
+    margin-top: 16px;
+  }
+
+  #printable-lic-receipt .lic-branch-row,
+  #printable-lic-receipt .lic-acknowledgement {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  #printable-lic-receipt .lic-acknowledgement {
+    margin-top: 12px;
+  }
+
+  #printable-lic-receipt .lic-receipt-table th,
+  #printable-lic-receipt .lic-receipt-table td {
+    padding: 2px;
+    font-size: 9px !important;
+  }
+
+  #printable-lic-receipt .lic-contact-banner {
+    font-size: 11px;
+    letter-spacing: 0.3px;
+    word-spacing: 1px;
   }
 }
