@@ -175,13 +175,26 @@ button {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   font-family: Arial, "Helvetica Neue", "Noto Sans Gurmukhi", sans-serif;
 }
 
 .lic-receipt-main,
 .lic-receipt-bottom {
   width: 100%;
+}
+
+.lic-receipt-bottom {
+  margin-top: auto;
+}
+
+.lic-acknowledgement {
+  margin-top: 24px;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+.lic-receipt-title-section {
+  margin-top: 36px;
 }
 
 .lic-branch-row {
@@ -271,6 +284,5 @@ button {
     box-sizing: border-box !important;
     display: flex !important;
     flex-direction: column !important;
-    justify-content: space-between !important;
   }
 }

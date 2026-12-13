@@ -155,7 +155,7 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
               </div>
             </section>
 
-            <section className="py-3 text-center">
+            <section className="lic-receipt-title-section text-center">
               <h2 className="text-sm font-black tracking-wide text-[#003399]">RENEWAL PREMIUM RECEIPT</h2>
               <p className="mt-2 text-left">Received with thanks ₹ {currency(total)} through Payment Gateway over the internet from :</p>
               <p className="mt-1 text-left font-black">Smt./Ms./Shri : {holder}</p>
@@ -185,10 +185,8 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
 
             <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
             <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
-          </div>
 
-          <div className="lic-receipt-bottom">
-            <section className="mt-4 grid grid-cols-2 gap-5 border-t border-slate-300 pt-3 text-[9px]">
+            <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
             <div className="space-y-1 break-words">
               <p className="font-black">{customer.name}</p>
               <p>{relationLabel(customer.relation)}</p>
@@ -198,11 +196,14 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
               <p>Email : {customer.email || 'dginsurance0@gmail.com'}</p>
             </div>
             <div className="space-y-1 text-right">
-              <p>Payment Acknowledgement generated through Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
+              <p>Payment Acknowledgement generated through</p>
+              <p>Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
               <p className="mt-4 font-black">By Deepak Garg (04877172)</p>
             </div>
             </section>
+          </div>
 
+          <div className="lic-receipt-bottom">
             <p className="lic-contact-banner rounded bg-yellow-100 px-2 py-2 text-[#003399]">ਹੋਰ ਜਾਣਕਾਰੀ ਲਈ ਸੰਪਰਕ ਕਰੋ: ਦੀਪਕ LIC ਲੌਂਗੋਵਾਲ 94646 30345</p>
             <footer className="mt-4 border-t border-slate-500 pt-2 text-center text-[9px]">
               <p>This receipt is electronically generated and no signature is required.</p>
