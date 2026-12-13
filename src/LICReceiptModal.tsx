@@ -131,38 +131,39 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
       </div>
       {downloadError && <p role="alert" className="lic-modal-actions bg-red-50 px-4 py-2 text-xs font-bold text-red-700 sm:px-6">{downloadError}</p>}
       <div className="lic-receipt-scroll overflow-auto p-3 sm:p-6">
-        <article id="printable-lic-receipt" className="lic-receipt-print mx-auto bg-white p-5 text-[10px] leading-[1.35] text-slate-900 shadow-lg sm:p-8">
-          <header className="relative border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
-            <img src="/lic-logo.png" alt="LIC Logo" className="absolute right-0 top-0 h-14 w-auto object-contain" />
-            <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
-            <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
-            <p className="mt-2 text-xs font-black">Agency Code : 04877172</p>
-          </header>
+        <article id="printable-lic-receipt" className="lic-receipt-print bg-white text-[10px] leading-[1.35] text-slate-900 shadow-lg">
+          <div className="lic-receipt-main">
+            <header className="relative border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
+              <img src="/lic-logo.png" alt="LIC Logo" className="absolute right-0 top-0 h-14 w-auto object-contain" />
+              <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
+              <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
+              <p className="mt-2 text-xs font-black">Agency Code : 04877172</p>
+            </header>
 
-          <section className="grid grid-cols-2 gap-3 border-b border-slate-400 py-3 text-[9px]">
-            <div className="space-y-1">
-              <p><b>Collecting Branch :</b> CBK3</p>
-              <p><b>Transaction No :</b> {transaction.transactionId || '—'}</p>
-              <p><b>Date (Time) :</b> {paymentTime}</p>
-            </div>
-            <div className="space-y-0.5 text-right">
-              <p><b>Servicing Branch :</b> 172</p>
-              <p>LIC of India, Sangrur Branch Office</p>
-              <p>JEEVAN JYOTI BUILDING</p>
-              <p>RAILWAY ROAD, SANGRUR</p>
-              <p>SANGRUR, 148001, BO_172@LICINDIA.COM</p>
-            </div>
-          </section>
+            <section className="lic-branch-row grid grid-cols-2 gap-3 py-3 text-[9px]">
+              <div className="space-y-1">
+                <p><b>Collecting Branch :</b> CBK3</p>
+                <p><b>Transaction No :</b> {transaction.transactionId || '—'}</p>
+                <p><b>Date (Time) :</b> {paymentTime}</p>
+              </div>
+              <div className="space-y-0.5 text-right">
+                <p><b>Servicing Branch :</b> 172</p>
+                <p>LIC of India, Sangrur Branch Office</p>
+                <p>JEEVAN JYOTI BUILDING</p>
+                <p>RAILWAY ROAD, SANGRUR</p>
+                <p>SANGRUR, 148001, BO_172@LICINDIA.COM</p>
+              </div>
+            </section>
 
-          <section className="py-3 text-center">
-            <h2 className="text-sm font-black tracking-wide text-[#003399]">RENEWAL PREMIUM RECEIPT</h2>
-            <p className="mt-2 text-left">Received with thanks ₹ {currency(total)} through Payment Gateway over the internet from :</p>
-            <p className="mt-1 text-left font-black">Smt./Ms./Shri : {holder}</p>
-            <p className="mt-1 text-left">towards the following :</p>
-          </section>
+            <section className="py-3 text-center">
+              <h2 className="text-sm font-black tracking-wide text-[#003399]">RENEWAL PREMIUM RECEIPT</h2>
+              <p className="mt-2 text-left">Received with thanks ₹ {currency(total)} through Payment Gateway over the internet from :</p>
+              <p className="mt-1 text-left font-black">Smt./Ms./Shri : {holder}</p>
+              <p className="mt-1 text-left">towards the following :</p>
+            </section>
 
-          <table className="w-full table-fixed border-collapse text-[8px] leading-[1.25] sm:text-[9px]">
-            <thead><tr className="bg-blue-50 text-left font-black text-[#003399]">
+            <table className="lic-receipt-table w-full table-fixed border-collapse">
+              <thead><tr className="bg-blue-50 text-[#003399]">
               <th className="w-[16%] border border-slate-700 p-1">Policy No / Name</th>
               <th className="w-[17%] border border-slate-700 p-1">Plan / Term / D.O.C. / Agency Code</th>
               <th className="w-[15%] border border-slate-700 p-1">Inst. Premium / Mode / Sum Assured (₹)</th>
@@ -170,8 +171,8 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
               <th className="w-[15%] border border-slate-700 p-1">Total Premium / Late Fee / Extra Charges (₹)</th>
               <th className="w-[13%] border border-slate-700 p-1">CGST / SGST / Total Amt (₹)</th>
               <th className="w-[12%] border border-slate-700 p-1">Branch / Next Due</th>
-            </tr></thead>
-            <tbody><tr className="align-top">
+              </tr></thead>
+              <tbody><tr>
               <td className="border border-slate-700 p-1"><b>{policy.number}</b><br />{holder}</td>
               <td className="border border-slate-700 p-1">{plan} / {policy.term || '---'}<br />{dateDisplay(policy.doc)}<br />04877172</td>
               <td className="border border-slate-700 p-1">{currency(basic)}<br />{modeCodes[policy.mode] || policy.mode || '---'}<br />{policy.sumAssured === undefined ? '---' : currency(policy.sumAssured)}</td>
@@ -179,13 +180,15 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
               <td className="border border-slate-700 p-1">{currency(basic * installments)}<br />{currency(transaction.lateFee ?? 0)}<br />{currency((transaction.extraCharges ?? 0) + (transaction.taxGst ?? 0))}</td>
               <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(total)}</b></td>
               <td className="border border-slate-700 p-1">172<br />{monthYear(transaction.updatedFup || policy.nextDue)}</td>
-            </tr><tr><td colSpan={5} className="border border-slate-700 p-1 text-right font-black">Total Amount</td><td className="border border-slate-700 p-1 font-black">{currency(total)}</td><td className="border border-slate-700 p-1" /></tr></tbody>
-          </table>
+              </tr><tr><td colSpan={5} className="border border-slate-700 p-1 font-black">Total Amount</td><td className="border border-slate-700 p-1 font-black">{currency(total)}</td><td className="border border-slate-700 p-1" /></tr></tbody>
+            </table>
 
-          <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
-          <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
+            <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
+            <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
+          </div>
 
-          <section className="mt-4 grid grid-cols-2 gap-5 border-t border-slate-300 pt-3 text-[9px]">
+          <div className="lic-receipt-bottom">
+            <section className="mt-4 grid grid-cols-2 gap-5 border-t border-slate-300 pt-3 text-[9px]">
             <div className="space-y-1 break-words">
               <p className="font-black">{customer.name}</p>
               <p>{relationLabel(customer.relation)}</p>
@@ -198,14 +201,15 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
               <p>Payment Acknowledgement generated through Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
               <p className="mt-4 font-black">By Deepak Garg (04877172)</p>
             </div>
-          </section>
+            </section>
 
-          <p className="mt-4 rounded bg-yellow-100 px-2 py-2 text-center text-[10px] font-black text-[#003399]">ਹੋਰ ਜਾਣਕਾਰੀ ਲਈ ਸੰਪਰਕ ਕਰੋ: ਦੀਪਕ LIC ਲੌਂਗੋਵਾਲ 94646 30345</p>
-          <footer className="mt-4 border-t border-slate-500 pt-2 text-center text-[9px]">
-            <p>This receipt is electronically generated and no signature is required.</p>
-            <p className="mt-1 font-black text-[#003399]">Har Pal Aapke Saath!</p>
-            <p className="mt-2 text-right">Page 1 of 1</p>
-          </footer>
+            <p className="lic-contact-banner rounded bg-yellow-100 px-2 py-2 text-[#003399]">ਹੋਰ ਜਾਣਕਾਰੀ ਲਈ ਸੰਪਰਕ ਕਰੋ: ਦੀਪਕ LIC ਲੌਂਗੋਵਾਲ 94646 30345</p>
+            <footer className="mt-4 border-t border-slate-500 pt-2 text-center text-[9px]">
+              <p>This receipt is electronically generated and no signature is required.</p>
+              <p className="mt-1 font-black text-[#003399]">Har Pal Aapke Saath!</p>
+              <p className="mt-2 text-right">Page 1 of 1</p>
+            </footer>
+          </div>
         </article>
       </div>
     </div>
