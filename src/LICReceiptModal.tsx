@@ -1,4 +1,5 @@
-import { Printer, X } from 'lucide-react';
+import { useState } from 'react';
+import { Download, Printer, X } from 'lucide-react';
 import type { Customer, Policy, Transaction } from '@/appTypes';
 
 type Props = {
@@ -73,6 +74,8 @@ function maskMobile(phone: string) {
 }
 
 export function LICReceiptModal({ customer, policy, transaction, onClose }: Props) {
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
   const holder = policy.holderName || customer.name;
   const total = transaction.amount;
   const basic = transaction.premiumAmount ?? 0;
@@ -85,21 +88,52 @@ export function LICReceiptModal({ customer, policy, transaction, onClose }: Prop
   const addressLines = address.split(',');
 
   const printReceipt = () => window.print();
+  const downloadReceipt = async () => {
+    const receipt = document.getElementById('printable-lic-receipt');
+    if (!receipt) {
+      setDownloadError('Unable to find the receipt to download.');
+      return;
+    }
+
+    setIsDownloading(true);
+    setDownloadError('');
+    try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')]);
+      const canvas = await html2canvas(receipt, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const margin = 7;
+      const availableWidth = pdf.internal.pageSize.getWidth() - margin * 2;
+      const availableHeight = pdf.internal.pageSize.getHeight() - margin * 2;
+      const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
+      const width = canvas.width * ratio;
+      const height = canvas.height * ratio;
+      pdf.addImage(canvas.toDataURL('image/png'), 'PNG', (pdf.internal.pageSize.getWidth() - width) / 2, margin, width, height);
+      const safePolicy = policy.number.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Policy';
+      const safeTransaction = (transaction.transactionId || transaction.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+      pdf.save(`LIC_Receipt_${safePolicy}_${safeTransaction}.pdf`);
+    } catch (error) {
+      console.error('Failed to generate LIC receipt PDF.', error);
+      setDownloadError('The PDF could not be generated. Try Print Receipt and choose Save as PDF.');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   return <div className="lic-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6">
     <div className="lic-modal-dialog flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-100 shadow-2xl">
       <div className="lic-modal-actions flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
-        <div><p className="text-sm font-black text-[#003399]">LIC Renewal Premium Receipt</p><p className="text-xs text-slate-500">Choose “Save as PDF” in the print dialog to download a PDF copy.</p></div>
+        <div><p className="text-sm font-black text-[#003399]">LIC Renewal Premium Receipt</p><p className="text-xs text-slate-500">Download the receipt PDF directly or open the print dialog.</p></div>
         <div className="flex shrink-0 items-center gap-2">
-          <button onClick={printReceipt} className="inline-flex items-center gap-2 rounded-lg bg-[#003399] px-3 py-2 text-xs font-black text-white hover:bg-blue-800"><Printer size={15} /><span className="hidden sm:inline">Download PDF</span><span className="sm:hidden">PDF</span></button>
+          <button onClick={downloadReceipt} disabled={isDownloading} className="inline-flex items-center gap-2 rounded-lg bg-[#003399] px-3 py-2 text-xs font-black text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60"><Download size={15} /><span className="hidden sm:inline">{isDownloading ? 'Creating PDF…' : 'Download PDF'}</span><span className="sm:hidden">{isDownloading ? 'Creating…' : 'PDF'}</span></button>
           <button onClick={printReceipt} className="inline-flex items-center gap-2 rounded-lg border border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={15} /><span className="hidden sm:inline">Print Receipt</span><span className="sm:hidden">Print</span></button>
           <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
         </div>
       </div>
+      {downloadError && <p role="alert" className="lic-modal-actions bg-red-50 px-4 py-2 text-xs font-bold text-red-700 sm:px-6">{downloadError}</p>}
       <div className="lic-receipt-scroll overflow-auto p-3 sm:p-6">
-        <article className="lic-receipt-print mx-auto max-w-[210mm] bg-white p-5 text-[10px] leading-[1.35] text-slate-900 shadow-lg sm:p-8">
-          <header className="relative min-h-[72px] border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
-            <div className="absolute right-0 top-0 grid h-[62px] w-[100px] place-items-center border-2 border-[#003399] bg-[#fff9d6] px-1 text-center text-[8px] font-bold leading-tight text-[#003399]"><span><b className="block text-lg">LIC -</b>भारतीय जीवन बीमा निगम<br />LIFE INSURANCE CORPORATION OF INDIA</span></div>
+        <article id="printable-lic-receipt" className="lic-receipt-print mx-auto bg-white p-5 text-[10px] leading-[1.35] text-slate-900 shadow-lg sm:p-8">
+          <header className="relative border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
+            <img src="/lic-logo.png" alt="LIC Logo" className="absolute right-0 top-0 h-14 w-auto object-contain" />
             <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
             <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
             <p className="mt-2 text-xs font-black">Agency Code : 04877172</p>
