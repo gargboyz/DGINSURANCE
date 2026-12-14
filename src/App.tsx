@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab, ReopenAppScreen } from '@/ManageTab';
-import { loadManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
+import { isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
+import { supabase } from '@/lib/supabaseClient';
 import {
   Activity,
   ArrowDownToLine,
@@ -57,8 +58,12 @@ type FormState = {
 };
 type ReceiptField = 'transactionId' | 'date' | 'premiumAmount' | 'lateFee' | 'taxGst' | 'installments';
 type ExtractedReceipt = Record<ReceiptField, string>;
+type CloudSyncStatus = 'syncing' | 'synced' | 'offline';
 
 const STORAGE_KEY = 'dg-insurance-customers';
+const MANAGE_STORAGE_KEY = 'dg-insurance-manage-data';
+const SYNC_UPDATED_AT_KEY = 'dg-insurance-sync-updated-at';
+const CLOUD_STORE_KEY = 'main_advisor_state';
 const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
 const ledgerMonths = ['All Months', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const today = new Date().toISOString().slice(0, 10);
@@ -209,6 +214,15 @@ function dateForMonth(month: string, referenceDate: string) {
   return `${month}-${String(day).padStart(2, '0')}`;
 }
 
+function readCachedSyncTimestamp() {
+  try {
+    return localStorage.getItem(SYNC_UPDATED_AT_KEY);
+  } catch (error) {
+    console.error('Unable to read the cloud sync timestamp from local storage.', error);
+    return null;
+  }
+}
+
 function App() {
   const [isSplashVisible, setIsSplashVisible] = useState(true);
   const [isAppLocked, setIsAppLocked] = useState(false);
@@ -222,6 +236,17 @@ function App() {
     }
   });
   const [manageData, setManageData] = useState<ManageData>(() => loadManageData(customers));
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>(supabase ? 'syncing' : 'offline');
+  const appStateRef = useRef({ customers, manageData });
+  const previousPersistedStateRef = useRef({ customers, manageData });
+  const localUpdatedAtRef = useRef(readCachedSyncTimestamp());
+  const cloudInitializedRef = useRef(false);
+  const localChangedDuringInitRef = useRef(false);
+  const cloudHydrationRef = useRef(false);
+  const stateVersionRef = useRef(0);
+  const syncRequestIdRef = useRef(0);
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const syncTimerRef = useRef<number | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [subPage, setSubPage] = useState<{ title: string; onBack: () => void } | null>(null);
   const [homeView, setHomeView] = useState<HomeView>('dashboard');
@@ -237,6 +262,54 @@ function App() {
   const [receiptAttachment, setReceiptAttachment] = useState<ReceiptAttachment | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  appStateRef.current = { customers, manageData };
+
+  const syncToCloud = useCallback(async () => {
+    const client = supabase;
+    if (!client) {
+      setCloudSyncStatus('offline');
+      return false;
+    }
+    if (!cloudInitializedRef.current) {
+      setCloudSyncStatus('syncing');
+      return false;
+    }
+
+    const requestId = ++syncRequestIdRef.current;
+    const stateVersion = stateVersionRef.current;
+    const snapshot = appStateRef.current;
+    const updatedAt = new Date().toISOString();
+    setCloudSyncStatus('syncing');
+
+    const operation = syncQueueRef.current.then(async () => {
+      const { error } = await client
+        .from('dg_insurance_store')
+        .upsert({ store_key: CLOUD_STORE_KEY, payload: snapshot, updated_at: updatedAt }, { onConflict: 'store_key' });
+      if (error) throw error;
+    });
+    syncQueueRef.current = operation.then(() => undefined, () => undefined);
+
+    try {
+      await operation;
+      if (stateVersion === stateVersionRef.current) {
+        localUpdatedAtRef.current = updatedAt;
+        try {
+          localStorage.setItem(SYNC_UPDATED_AT_KEY, updatedAt);
+        } catch (error) {
+          console.error('Unable to save the cloud sync timestamp locally.', error);
+        }
+      }
+      if (requestId === syncRequestIdRef.current) {
+        setCloudSyncStatus(stateVersion === stateVersionRef.current ? 'synced' : 'syncing');
+      }
+      return true;
+    } catch (error) {
+      console.error('Unable to sync advisor data to Supabase.', error);
+      if (requestId === syncRequestIdRef.current) setCloudSyncStatus('offline');
+      return false;
+    }
+  }, []);
+
   useEffect(() => {
     const timeout = window.setTimeout(() => setIsSplashVisible(false), 2500);
     return () => window.clearTimeout(timeout);
@@ -248,12 +321,129 @@ function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(customers));
-  }, [customers]);
+    const previous = previousPersistedStateRef.current;
+    const changed = previous.customers !== customers || previous.manageData !== manageData;
+    previousPersistedStateRef.current = { customers, manageData };
+    if (changed) stateVersionRef.current += 1;
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(customers));
+      localStorage.setItem(MANAGE_STORAGE_KEY, JSON.stringify(manageData));
+    } catch (error) {
+      console.error('Unable to persist advisor data to local storage.', error);
+      setToast('Unable to save all changes locally. Check available browser storage.');
+    }
+
+    if (!changed) return;
+    if (cloudHydrationRef.current) {
+      cloudHydrationRef.current = false;
+      return;
+    }
+
+    const updatedAt = new Date().toISOString();
+    localUpdatedAtRef.current = updatedAt;
+    try {
+      localStorage.setItem(SYNC_UPDATED_AT_KEY, updatedAt);
+    } catch (error) {
+      console.error('Unable to persist the local data timestamp.', error);
+    }
+
+    if (!cloudInitializedRef.current) {
+      localChangedDuringInitRef.current = true;
+      return;
+    }
+    if (!supabase) {
+      setCloudSyncStatus('offline');
+      return;
+    }
+
+    setCloudSyncStatus('syncing');
+    if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      void syncToCloud();
+    }, 500);
+  }, [customers, manageData, syncToCloud]);
 
   useEffect(() => {
-    localStorage.setItem('dg-insurance-manage-data', JSON.stringify(manageData));
-  }, [manageData]);
+    let cancelled = false;
+    const initializeCloud = async () => {
+      if (!supabase) {
+        cloudInitializedRef.current = true;
+        setCloudSyncStatus('offline');
+        return;
+      }
+
+      setCloudSyncStatus('syncing');
+      try {
+        const { data, error } = await supabase
+          .from('dg_insurance_store')
+          .select('payload, updated_at')
+          .eq('store_key', CLOUD_STORE_KEY)
+          .maybeSingle();
+        if (error) throw error;
+        if (cancelled) return;
+
+        if (!data) {
+          cloudInitializedRef.current = true;
+          await syncToCloud();
+          return;
+        }
+        if (!isValidBackup(data.payload)) throw new Error('The saved Supabase advisor state is invalid.');
+
+        const cloudUpdatedAt = typeof data.updated_at === 'string' ? data.updated_at : '';
+        const localUpdatedAt = localUpdatedAtRef.current;
+        const localTime = localUpdatedAt ? Date.parse(localUpdatedAt) : Number.NaN;
+        const cloudTime = cloudUpdatedAt ? Date.parse(cloudUpdatedAt) : Number.NaN;
+        if (localChangedDuringInitRef.current || (Number.isFinite(localTime) && Number.isFinite(cloudTime) && localTime > cloudTime)) {
+          cloudInitializedRef.current = true;
+          await syncToCloud();
+          return;
+        }
+
+        const cloudCustomers = normalizeCustomers(data.payload.customers);
+        const cloudManageData = normalizeManageData(data.payload.manageData, cloudCustomers);
+        if (!cloudManageData) throw new Error('The saved Supabase Manage data could not be validated.');
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(cloudCustomers));
+          localStorage.setItem(MANAGE_STORAGE_KEY, JSON.stringify(cloudManageData));
+          if (cloudUpdatedAt) localStorage.setItem(SYNC_UPDATED_AT_KEY, cloudUpdatedAt);
+        } catch (storageError) {
+          console.error('Unable to cache the Supabase advisor state locally.', storageError);
+        }
+        localUpdatedAtRef.current = cloudUpdatedAt || null;
+        cloudHydrationRef.current = true;
+        cloudInitializedRef.current = true;
+        setCustomers(cloudCustomers);
+        setManageData(cloudManageData);
+        setCloudSyncStatus('synced');
+      } catch (error) {
+        if (cancelled) return;
+        console.error('Unable to load advisor state from Supabase.', error);
+        cloudInitializedRef.current = true;
+        setCloudSyncStatus('offline');
+      }
+    };
+
+    void initializeCloud();
+    return () => {
+      cancelled = true;
+      if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [syncToCloud]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      if (supabase && cloudInitializedRef.current) void syncToCloud();
+    };
+    const handleOffline = () => setCloudSyncStatus('offline');
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [syncToCloud]);
 
   useEffect(() => {
     if (!toast) return;
@@ -328,6 +518,15 @@ function App() {
     const accountId = matchingPaymentAccounts(method, manageData.accounts)[0]?.id ?? '';
     setForm((current) => ({ ...current, paymentMethod: method, paymentAccountId: accountId }));
   };
+
+  const forceCloudSync = useCallback(async () => {
+    if (!cloudInitializedRef.current) {
+      setToast('Cloud data is still loading. Try syncing again shortly.');
+      return;
+    }
+    const synced = await syncToCloud();
+    setToast(synced ? 'Cloud sync completed.' : 'Cloud sync is unavailable. Changes remain saved locally.');
+  }, [syncToCloud]);
 
   const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
     setTransactionType(type);
@@ -514,7 +713,7 @@ function App() {
         )}
         {activeTab === 'policies' && <FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => { setProfileCustomerId(null); setLedgerCustomerId(customerId); }} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
-        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={() => setIsAppLocked(true)} />}
+        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={() => setIsAppLocked(true)} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />

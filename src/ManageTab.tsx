@@ -10,6 +10,7 @@ import {
   LockKeyhole,
   Plus,
   Printer,
+  RefreshCw,
   Settings,
   ShieldCheck,
   TrendingDown,
@@ -42,6 +43,8 @@ type Props = {
   onToast: (message: string) => void;
   onPageChange: (title: string | null, onBack?: () => void) => void;
   onExit: () => void;
+  cloudSyncStatus: 'syncing' | 'synced' | 'offline';
+  onForceCloudSync: () => Promise<void>;
 };
 
 type ManagePage = 'home' | 'receipts' | 'banking' | 'f2f' | 'p2p' | 'expenses' | 'income' | 'profit' | 'settings';
@@ -68,7 +71,7 @@ const cards: { page: Exclude<ManagePage, 'home'>; icon: typeof Printer; descript
   { page: 'settings', icon: Settings, description: 'Advisor details and data backup' },
 ];
 
-export function ManageTab({ customers, onCustomersChange, data, onDataChange, onToast, onPageChange, onExit }: Props) {
+export function ManageTab({ customers, onCustomersChange, data, onDataChange, onToast, onPageChange, onExit, cloudSyncStatus, onForceCloudSync }: Props) {
   const [page, setPage] = useState<ManagePage>('home');
   const navigate = (next: Exclude<ManagePage, 'home'>) => {
     setPage(next);
@@ -87,7 +90,7 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
   if (page === 'p2p') return <PolicyTransferPage customers={customers} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} />;
   if (page === 'profit') return <ProfitLossPage customers={customers} entries={data.indirectEntries} />;
-  if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
+  if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
 
   return <section className="space-y-5">
     <div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Business tools</p><h2 className="mt-1 text-2xl font-black text-slate-950">Manage</h2></div>
@@ -473,7 +476,7 @@ function SummaryCard({ title, value, icon, color }: { title: string; value: numb
   return <div className="rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="flex items-center justify-between text-xs font-bold text-slate-500">{title}<span className={color}>{icon}</span></div><p className={`mt-2 text-xl font-black ${color}`}>{formatCurrency(value)}</p></div>;
 }
 
-function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToast }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void }) {
+function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToast, cloudSyncStatus, onForceCloudSync }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void; cloudSyncStatus: 'syncing' | 'synced' | 'offline'; onForceCloudSync: () => Promise<void> }) {
   const [restoreError, setRestoreError] = useState('');
   const updateSetting = (key: keyof AdvisorSettings, value: string) => onDataChange((current) => ({ ...current, settings: { ...current.settings, [key]: value } }));
   const exportBackup = () => {
@@ -505,6 +508,13 @@ function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToas
   };
   return <section>
     <PageHeading title="Settings" text="Advisor identity, receipt details, and complete JSON data backup." />
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4">
+      <div className="flex items-center gap-2">
+        <span className={`h-2.5 w-2.5 rounded-full ${cloudSyncStatus === 'synced' ? 'bg-emerald-500' : cloudSyncStatus === 'syncing' ? 'animate-pulse bg-amber-500' : 'bg-slate-400'}`} />
+        <span role="status" className={`text-sm font-black ${cloudSyncStatus === 'synced' ? 'text-emerald-700' : cloudSyncStatus === 'offline' ? 'text-slate-600' : 'text-amber-700'}`}>{cloudSyncStatus === 'synced' ? 'Cloud Synced ✓' : cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Offline Mode'}</span>
+      </div>
+      <button onClick={() => void onForceCloudSync()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-[#1E3A8A]"><RefreshCw size={15} />Force Cloud Sync Now</button>
+    </div>
     <div className="mb-5 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-5 sm:grid-cols-2">
       <label className="text-xs font-bold text-slate-600">Advisor Name<input value={data.settings.advisorName} onChange={(event) => updateSetting('advisorName', event.target.value)} className="field mt-2" /></label>
       <label className="text-xs font-bold text-slate-600">Agent Code<input value={data.settings.agentCode} onChange={(event) => updateSetting('agentCode', event.target.value)} className="field mt-2" /></label>
