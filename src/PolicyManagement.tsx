@@ -27,7 +27,9 @@ type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
 type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
 type FamilyForm = { name: string; relation: string; address: string; pinCode: string; phone: string; email: string; policies: PolicyDraft[] };
-type PolicyImportRow = { number: string; holderName: string; planNumber: string; doc: string; mode: string; basicPremium: string; dob: string };
+type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
+type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
+type PolicyImportSummary = { added: number; duplicates: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
@@ -325,7 +327,7 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
       return [...current, {
         id: `family-${Date.now()}-${policy.number}`,
         name,
-        phone: familyFields.phone,
+        phone: policy.mobile || familyFields.phone,
         city: familyFields.address.split(',').pop()?.trim() || '',
         address: familyFields.address,
         pinCode: familyFields.pinCode,
@@ -337,37 +339,91 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
     closeAdd();
     onToast('Policy added to the master list.');
   };
-  const importPolicies = (rows: PolicyImportRow[]) => {
-    let imported = 0;
-    onUpdate((current) => {
-      const next = current.map((customer) => ({ ...customer, policies: [...customer.policies] }));
-      rows.forEach((row) => {
-        if (!row.number || !row.holderName) return;
-        const existing = next.find((customer) => customer.name.trim().toLowerCase() === row.holderName.trim().toLowerCase());
-        const importedPolicy = policyFromDraft({
-          ...emptyPolicyDraft(row.holderName),
-          number: row.number,
-          holderName: row.holderName,
-          planNumber: row.planNumber,
-          doc: row.doc,
-          dom: '',
-          lpd: '',
-          mode: modes.includes(row.mode) ? row.mode : 'Yearly',
-          basicPremium: row.basicPremium,
-          dob: dobFromIso(row.dob),
-        });
-        if (existing) existing.policies = [...existing.policies.filter((item) => item.number !== importedPolicy.number), importedPolicy];
-        else next.push({ id: `family-${Date.now()}-${row.number}`, name: row.holderName, phone: '', city: '', address: '', pinCode: '', email: '', policies: [importedPolicy], transactions: [] });
-        imported += 1;
-      });
-      return next;
+  const importPolicies = async (batch: PolicyImportBatch, reportProgress: (current: number, total: number) => void): Promise<PolicyImportSummary> => {
+    const seenNumbers = new Set(allPolicies.map(({ policy }) => policy.number.trim()).filter(Boolean));
+    const duplicates: PolicyImportSummary['duplicates'] = [];
+    const invalidRows = [...batch.invalidRows];
+    const additions: { row: PolicyImportRow; index: number }[] = [];
+    batch.rows.forEach((row, index) => {
+      const number = row.number.trim();
+      const holderName = row.holderName.trim();
+      if (!number || !holderName) {
+        invalidRows.push(`Import row ${index + 1}: ${!number ? 'missing policy number' : 'missing policyholder name'}.`);
+        return;
+      }
+      if (seenNumbers.has(number)) {
+        duplicates.push({ number, holderName });
+        return;
+      }
+      seenNumbers.add(number);
+      additions.push({ row: { ...row, number, holderName }, index });
     });
-    setIsImportOpen(false);
-    onToast(`${imported} ${imported === 1 ? 'policy' : 'policies'} imported.`);
+
+    const total = batch.rows.length + batch.invalidRows.length;
+    const chunkSize = 25;
+    let processed = 0;
+    for (let start = 0; start < batch.rows.length; start += chunkSize) {
+      const end = Math.min(start + chunkSize, batch.rows.length);
+      const chunk = additions.filter(({ index }) => index >= start && index < end);
+      if (chunk.length) {
+        const policies = chunk.map(({ row }) => {
+          const mode = modes.includes(row.mode) ? row.mode : 'Yearly';
+          const term = Number(row.term) || 25;
+          const ppt = Number(row.ppt) || term;
+          const schedule = calculatePolicyDates(row.doc, term, ppt, mode);
+          const nextDue = row.nextDue;
+          return {
+            number: row.number,
+            holderName: row.holderName,
+            planNumber: row.planNumber,
+            plan: row.planNumber ? `Plan ${row.planNumber}` : 'LIC Policy',
+            mode,
+            doc: row.doc,
+            premium: Number(row.basicPremium.replace(/,/g, '')) || 0,
+            nextDue,
+            lpd: nextDue,
+            dom: schedule.dom,
+            term,
+            ppt,
+            totalInstallments: schedule.totalInstallments,
+            dob: row.dob || '',
+            mobile: row.mobile || '',
+            servicingBranchCode: row.branchCode || batch.branchCode || '172',
+          } satisfies Policy;
+        });
+        onUpdate((current) => {
+          const next = current.map((customer) => ({ ...customer, policies: [...customer.policies] }));
+          policies.forEach((importedPolicy, policyIndex) => {
+            const existing = next.find((customer) => customer.name.trim().toLowerCase() === importedPolicy.holderName?.trim().toLowerCase());
+            if (existing) existing.policies.push(importedPolicy);
+            else next.push({
+              id: `family-import-${Date.now()}-${start + policyIndex}-${importedPolicy.number}`,
+              name: importedPolicy.holderName || 'Policyholder',
+              phone: importedPolicy.mobile || '',
+              city: '',
+              address: '',
+              pinCode: '',
+              email: '',
+              policies: [importedPolicy],
+              transactions: [],
+            });
+          });
+          return next;
+        });
+      }
+      processed = end;
+      reportProgress(processed, total);
+      await new Promise((resolve) => window.setTimeout(resolve, 16));
+    }
+    if (batch.invalidRows.length) {
+      processed += batch.invalidRows.length;
+      reportProgress(processed, total);
+    }
+    return { added: additions.length, duplicates, invalidRows };
   };
 
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
-  if (isAdding) return <PolicyFormPage customers={customers} onCancel={closeAdd} onSave={saveNewPolicy} />;
+  if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>
     <div className="mb-5 flex items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div>
@@ -415,55 +471,216 @@ function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => vo
   </button>;
 }
 
-function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImport: (rows: PolicyImportRow[]) => void }) {
+function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImport: (batch: PolicyImportBatch, reportProgress: (current: number, total: number) => void) => Promise<PolicyImportSummary> }) {
   const [fileName, setFileName] = useState('');
-  const [rows, setRows] = useState<PolicyImportRow[]>([]);
+  const [batch, setBatch] = useState<PolicyImportBatch | null>(null);
   const [error, setError] = useState('');
+  const [phase, setPhase] = useState<'idle' | 'parsing' | 'importing'>('idle');
+  const [progress, setProgress] = useState(0);
+  const [progressCount, setProgressCount] = useState(0);
+  const [progressTotal, setProgressTotal] = useState(0);
+  const [summary, setSummary] = useState<PolicyImportSummary | null>(null);
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
+    setBatch(null);
     setError('');
-    setRows([]);
+    setSummary(null);
+    setProgress(4);
+    setPhase('parsing');
     try {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
       const buffer = await file.arrayBuffer();
       const extension = file.name.split('.').pop()?.toLowerCase();
       const parsed = extension === 'pdf'
-        ? await parsePdf(buffer)
+        ? await parsePdf(buffer, (current, total) => setProgress(4 + Math.round(current / total * 56)))
         : extension === 'txt'
           ? parseDelimitedText(new TextDecoder().decode(buffer))
           : parseWorkbook(buffer);
-      setRows(parsed);
-      if (!parsed.length) setError('No policy rows were found. Use headings for Policy Number and Policy Holder Name; DOB is optional.');
+      setBatch(parsed);
+      setProgress(0);
+      if (!parsed.rows.length && !parsed.invalidRows.length) setError('No policy rows were found. Include Policy Number and Policyholder Name; other fields are optional.');
     } catch (reason) {
       console.error('Policy import failed.', reason);
       setError(reason instanceof Error ? `Unable to read this file: ${reason.message}` : 'Unable to read this file. Check its format and try again.');
+    } finally {
+      setPhase('idle');
+      event.target.value = '';
     }
   };
-  return <ModalShell title="Bulk Import Policies" eyebrow="Preview before adding" onClose={onClose} wide>
-    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">The first row should contain column headings. DOB is optional and remains blank when absent. Review the preview before importing into the master list.</p></div>
-    <label className="mt-5 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-6 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={20} />{fileName || 'Choose import file'}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf" onChange={handleFile} className="hidden" /></label>
-    {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
-    {rows.length > 0 && <div className="mt-5 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[700px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">DOB</th><th className="px-3 py-3 font-black">Plan</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">Premium</th></tr></thead><tbody className="divide-y divide-slate-100">{rows.slice(0, 10).map((row) => <tr key={`${row.number}-${row.holderName}`}><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-3">{row.planNumber || '—'}</td><td className="px-3 py-3">{row.doc || '—'}</td><td className="px-3 py-3">{row.mode}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table>{rows.length > 10 && <p className="px-3 py-3 text-xs text-slate-500">Showing first 10 of {rows.length} rows.</p>}</div>}
-    <ModalActions onClose={onClose} primary={`Import ${rows.length || ''} Policies`} onPrimary={() => onImport(rows)} disabled={!rows.length} />
+  const startImport = async () => {
+    if (!batch) return;
+    setError('');
+    setPhase('importing');
+    setProgress(0);
+    setProgressCount(0);
+    setProgressTotal(batch.rows.length + batch.invalidRows.length);
+    try {
+      setSummary(await onImport(batch, (current, total) => {
+        setProgressCount(current);
+        setProgressTotal(total);
+        setProgress(total ? Math.min(100, Math.round(current / total * 100)) : 100);
+      }));
+    } catch (reason) {
+      console.error('Policy batch insertion failed.', reason);
+      setError(reason instanceof Error ? `Unable to import policies: ${reason.message}` : 'Unable to import policies. Please try again.');
+    } finally {
+      setPhase('idle');
+    }
+  };
+  const total = (batch?.rows.length ?? 0) + (batch?.invalidRows.length ?? 0);
+  const busy = phase !== 'idle';
+  return <ModalShell title={summary ? 'Import Summary' : 'Bulk Import Policies'} eyebrow={summary ? 'Completed' : 'Preview before adding'} onClose={onClose} wide>
+    {summary ? <>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <SummaryCount label="New Policies Added" value={summary.added} color="text-emerald-700" />
+        <SummaryCount label="Duplicates Skipped" value={summary.duplicates.length} color="text-amber-700" />
+        <SummaryCount label="Failed / Invalid Rows" value={summary.invalidRows.length} color="text-red-600" />
+      </div>
+      <details className="mt-4 rounded-2xl border-2 border-[#003399] bg-white p-4">
+        <summary className="cursor-pointer text-sm font-black text-[#003399]">Duplicates Skipped ({summary.duplicates.length})</summary>
+        <div className="mt-3 max-h-48 divide-y divide-slate-100 overflow-y-auto">{summary.duplicates.map((duplicate, index) => <p key={`${duplicate.number}-${index}`} className="py-2 text-xs"><span className="font-mono font-black">{duplicate.number}</span><span className="text-slate-600"> · {duplicate.holderName}</span></p>)}{!summary.duplicates.length && <p className="py-2 text-xs text-slate-500">No duplicate policies were found.</p>}</div>
+      </details>
+      {summary.invalidRows.length > 0 && <details className="mt-3 rounded-2xl border border-red-200 bg-red-50 p-4"><summary className="cursor-pointer text-sm font-black text-red-700">Invalid rows ({summary.invalidRows.length})</summary><div className="mt-3 max-h-40 space-y-2 overflow-y-auto">{summary.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-red-700">{row}</p>)}</div></details>}
+      <div className="mt-6 flex justify-end"><button onClick={onClose} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-6 py-3 text-sm font-black text-white hover:bg-[#1E3A8A]">Done</button></div>
+    </> : <>
+      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy Number and Policyholder Name are required. Plan, DOC, FUP, Mode, Premium, Branch, DOB, and Mobile are optional. Missing DOB and Mobile stay blank.</p></div>
+      <label className={`mt-5 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-6 text-sm font-black text-[#003399] transition hover:bg-blue-50 ${busy ? 'pointer-events-none opacity-60' : ''}`}><UploadCloud size={20} />{fileName || 'Choose import file'}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf" onChange={handleFile} disabled={busy} className="hidden" /></label>
+      {phase === 'parsing' && <ImportProgress progress={progress} label="Reading import file..." />}
+      {phase === 'importing' && <ImportProgress progress={progress} label={`Importing policies... ${progressCount} / ${progressTotal}`} />}
+      {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
+      {batch && (batch.rows.length > 0 || batch.invalidRows.length > 0) && <div className="mt-4 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">{batch.rows.length} valid policy rows{batch.invalidRows.length ? ` · ${batch.invalidRows.length} invalid rows` : ''}{batch.branchCode ? ` · Branch Code ${batch.branchCode}` : ''}</div>}
+      {!!batch?.invalidRows.length && <details className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3"><summary className="cursor-pointer text-xs font-black text-amber-800">{batch.invalidRows.length} rows missing a policy number or holder name</summary><div className="mt-2 max-h-32 space-y-1 overflow-y-auto">{batch.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-amber-800">{row}</p>)}</div></details>}
+      {!!batch?.rows.length && <div className="mt-5 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[850px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">Premium</th><th className="px-3 py-3 font-black">DOB</th></tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 10).map((row, index) => <tr key={`${row.number}-${row.holderName}-${index}`}><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td></tr>)}</tbody></table>{batch.rows.length > 10 && <p className="px-3 py-3 text-xs text-slate-500">Showing first 10 of {batch.rows.length} rows.</p>}</div>}
+      <ModalActions onClose={onClose} primary={phase === 'importing' ? 'Importing...' : `Import ${batch?.rows.length || ''} Policies`} onPrimary={() => void startImport()} disabled={busy || !batch || total === 0} />
+    </>}
   </ModalShell>;
 }
 
-function parseWorkbook(buffer: ArrayBuffer): PolicyImportRow[] { const workbook = XLSX.read(buffer, { type: 'array', cellDates: true }); const sheetName = workbook.SheetNames[0]; const sheet = sheetName ? workbook.Sheets[sheetName] : undefined; if (!sheet) throw new Error('The workbook contains no sheets.'); const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' }); return rows.map(toImportRow).filter((row) => row.number || row.holderName); }
-function parseDelimitedText(text: string): PolicyImportRow[] { const lines = text.replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean); if (!lines.length) return []; const delimiter = lines[0].includes('\t') ? '\t' : ','; const headers = lines[0].split(delimiter).map(normalizeHeader); return lines.slice(1).map((line) => { const values = line.split(delimiter); const record: Record<string, unknown> = {}; headers.forEach((header, index) => { record[header] = values[index]?.trim() || ''; }); return toImportRow(record); }).filter((row) => row.number || row.holderName); }
+function ImportProgress({ progress, label }: { progress: number; label: string }) {
+  return <div className="mt-4" aria-live="polite">
+    <div className="mb-2 flex items-center justify-between gap-3 text-xs font-black text-slate-600"><span>{label}</span><span>{progress}%</span></div>
+    <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-3 overflow-hidden rounded-full bg-slate-200">
+      <div className="h-full rounded-full bg-emerald-500 transition-[width] duration-300 ease-out" style={{ width: `${progress}%` }} />
+    </div>
+  </div>;
+}
+
+function createImportBatch(rows: PolicyImportRow[], branchCode: string): PolicyImportBatch {
+  const valid: PolicyImportRow[] = [];
+  const invalidRows: string[] = [];
+  rows.forEach((row, index) => {
+    const cleaned = { ...row, number: row.number.trim(), holderName: row.holderName.trim() };
+    const sourceValues = [cleaned.number, cleaned.holderName, cleaned.planNumber, cleaned.doc, cleaned.nextDue, cleaned.basicPremium, cleaned.dob, cleaned.mobile, cleaned.branchCode];
+    if (!sourceValues.some((value) => String(value ?? '').trim())) return;
+    if (!cleaned.number || !cleaned.holderName) {
+      invalidRows.push(`Row ${index + 2}: missing ${!cleaned.number ? 'policy number' : 'policyholder name'}.`);
+    } else {
+      valid.push(cleaned);
+    }
+  });
+  return { rows: valid, invalidRows, branchCode };
+}
+
+function parseWorkbook(buffer: ArrayBuffer): PolicyImportBatch {
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const sheetName = workbook.SheetNames[0];
+  const sheet = sheetName ? workbook.Sheets[sheetName] : undefined;
+  if (!sheet) throw new Error('The workbook contains no sheets.');
+  const sourceText = XLSX.utils.sheet_to_csv(sheet);
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true, blankrows: false });
+  return createImportBatch(rows.map(toImportRow), extractBranchCode(sourceText));
+}
+
+function parseDelimitedText(text: string): PolicyImportBatch {
+  const source = text.replace(/^\uFEFF/, '').replace(/\r/g, '');
+  const lines = source.split('\n').map((line) => line.trim()).filter(Boolean);
+  const branchCode = extractBranchCode(source);
+  const headerIndex = lines.findIndex((line) => {
+    const normalized = normalizeHeader(line);
+    return /policyno|policynumber/.test(normalized) && /nameofassured|holdername|policyholder|assuredname/.test(normalized);
+  });
+  if (headerIndex < 0) return parseLicDueListText(source, branchCode);
+  const headerLine = lines[headerIndex];
+  const delimiter = detectDelimiter(headerLine);
+  const headers = splitDelimitedLine(headerLine, delimiter).map(normalizeHeader);
+  const rows = lines.slice(headerIndex + 1).filter((line) => !isSummaryOrHeader(line)).map((line) => {
+    const values = splitDelimitedLine(line, delimiter);
+    const record: Record<string, unknown> = {};
+    headers.forEach((header, index) => { record[header] = values[index]?.trim() || ''; });
+    return toImportRow(record);
+  });
+  return createImportBatch(rows, branchCode);
+}
+
 function normalizeHeader(value: string) { return value.toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+function detectDelimiter(line: string) {
+  const delimiters = ['\t', '|', ',', ';'];
+  return delimiters.reduce((selected, delimiter) => line.split(delimiter).length > line.split(selected).length ? delimiter : selected, ',');
+}
+
+function splitDelimitedLine(line: string, delimiter: string) {
+  const values: string[] = [];
+  let value = '';
+  let quoted = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (character === '"') {
+      if (quoted && line[index + 1] === '"') { value += '"'; index += 1; }
+      else quoted = !quoted;
+    } else if (character === delimiter && !quoted) {
+      values.push(value.trim());
+      value = '';
+    } else {
+      value += character;
+    }
+  }
+  values.push(value.trim());
+  return values;
+}
+
+function isSummaryOrHeader(line: string) {
+  return /(?:page\s*total|grand\s*total|total\s+premium)/i.test(line)
+    || (/policy\s*(?:no|number)/i.test(line) && /(?:assured|holder|name)/i.test(line));
+}
+
+function extractBranchCode(text: string) {
+  return text.match(/\bbranch\s*code\b[\s|:#-]*(\d{1,6})\b/i)?.[1] || '';
+}
+
+function normalizePolicyMode(value: string) {
+  const normalized = value.replace(/[^a-z]/gi, '').toUpperCase();
+  if (['MLY', 'MONTHLY', 'MTHLY'].includes(normalized)) return 'Monthly';
+  if (['QLY', 'QUARTERLY', 'QTRLY'].includes(normalized)) return 'Quarterly';
+  if (['HLY', 'HALFYEARLY', 'HALFYEARLY'].includes(normalized)) return 'Half-yearly';
+  if (['YLY', 'YEARLY', 'ANNUAL'].includes(normalized)) return 'Yearly';
+  return '';
+}
+
 function normalizeImportDate(value: unknown) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
   if (typeof value === 'number') {
     const parts = XLSX.SSF.parse_date_code(value);
-    return parts ? `${parts.y}-${String(parts.m).padStart(2, '0')}-${String(parts.d).padStart(2, '0')}` : '';
+    return parts ? validIsoDate(parts.y, parts.m, parts.d) : '';
   }
   const date = String(value ?? '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  const iso = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return validIsoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const monthYear = date.match(/^(\d{1,2})[./-](\d{4})$/);
+  if (monthYear) return validIsoDate(Number(monthYear[2]), Number(monthYear[1]), 1);
   const localized = date.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
-  if (localized) return `${localized[3]}-${localized[2].padStart(2, '0')}-${localized[1].padStart(2, '0')}`;
+  if (localized) return validIsoDate(Number(localized[3]), Number(localized[2]), Number(localized[1]));
   return '';
 }
+
+function validIsoDate(year: number, month: number, day: number) {
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return '';
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 function toImportRow(record: Record<string, unknown>): PolicyImportRow {
   const entries = Object.entries(record);
   const valueFor = (keys: string[]) => {
@@ -471,41 +688,129 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
     return entries.find(([key, value]) => normalizedKeys.includes(normalizeHeader(key)) && value !== undefined && value !== null && String(value).trim())?.[1];
   };
   const text = (keys: string[]) => String(valueFor(keys) ?? '').trim();
-  const modeValue = text(['mode', 'paymentmode']).toUpperCase();
-  const mode = ({ MLY: 'Monthly', QLY: 'Quarterly', HLY: 'Half-yearly', YLY: 'Yearly' } as Record<string, string>)[modeValue] || text(['mode', 'paymentmode']) || 'Yearly';
+  const planValue = text(['plannumber', 'plan', 'plntm', 'plantableterm']);
+  const planTerm = planValue.match(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/);
+  const term = text(['term', 'policyterm']) || planTerm?.[2] || '25';
+  const ppt = text(['ppt', 'premiumspayingterm', 'premiumpayingterm']) || term;
+  const mode = normalizePolicyMode(text(['mode', 'paymentmode', 'mod'])) || 'Yearly';
   return {
-    number: text(['policynumber', 'policy', 'number']),
-    holderName: text(['policyholdername', 'holdername', 'policyholder', 'name']),
-    planNumber: text(['plannumber', 'plan']),
-    doc: normalizeImportDate(valueFor(['doc', 'startdate', 'dateofcommencement'])),
+    number: text(['policynumber', 'policyno', 'policy', 'number']),
+    holderName: text(['policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']),
+    planNumber: planTerm?.[1] || planValue.replace(/^plan\s*/i, ''),
+    term,
+    ppt,
+    doc: normalizeImportDate(valueFor(['doc', 'docdate', 'startdate', 'dateofcommencement'])),
+    nextDue: normalizeImportDate(valueFor(['fup', 'nextdue', 'nextduefup'])),
     mode,
-    basicPremium: text(['basicpremium', 'premium', 'basicpremiumamount']),
+    basicPremium: text(['basicpremium', 'instprem', 'installmentpremium', 'premium', 'basicpremiumamount']).replace(/,/g, ''),
     dob: normalizeImportDate(valueFor(['dob', 'dateofbirth', 'birthdate'])),
+    mobile: text(['mobile', 'mobilenumber', 'phone', 'contact']),
+    branchCode: text(['branchcode', 'branch']),
   };
 }
-async function parsePdf(buffer: ArrayBuffer): Promise<PolicyImportRow[]> {
+
+function parseLicDueListText(text: string, branchCode = extractBranchCode(text)): PolicyImportBatch {
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const records: string[] = [];
+  let current: string[] = [];
+  const orphanedRows: string[] = [];
+  let orphanCandidate: string[] = [];
+  const finishCurrent = () => {
+    if (current.length) records.push(current.join(' | '));
+    current = [];
+  };
+  const finishOrphan = () => {
+    if (!orphanCandidate.length) return;
+    const candidate = orphanCandidate.join(' | ');
+    const fullDates = [...candidate.matchAll(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g)];
+    const planMatches = [...candidate.matchAll(/\b\d{2,4}\s*\/\s*\d{1,2}\b/g)].filter((plan) => !fullDates.some((date) => plan.index! >= date.index! && plan.index! < date.index! + date[0].length));
+    const markerCount = [fullDates.length > 0, planMatches.length > 0, /\b(?:hly|qly|mly|yly)\b/i.test(candidate), /\b\d{1,2}[./-]\d{4}\b/.test(candidate), /\b\d{1,7}(?:\.\d{1,2})\b/.test(candidate)].filter(Boolean).length;
+    if (markerCount >= 2) orphanedRows.push(`Unrecognized policy row: ${candidate}`);
+    orphanCandidate = [];
+  };
+  lines.forEach((line) => {
+    if (isSummaryOrHeader(line)) return;
+    const policies = [...line.matchAll(/\b\d{9}\b/g)];
+    if (policies.length) {
+      finishCurrent();
+      finishOrphan();
+      if (policies.length === 1) current = [line];
+      else policies.forEach((match, index) => records.push(line.slice(match.index, policies[index + 1]?.index ?? line.length)));
+    } else if (current.length) {
+      current.push(line);
+    } else if (!/(?:page\s*total|grand\s*total)/i.test(line)) {
+      orphanCandidate.push(line);
+    }
+  });
+  finishCurrent();
+  finishOrphan();
+  const parsedRows = records.map(parseLicDueListRow).filter((row): row is PolicyImportRow => Boolean(row));
+  const parsed = createImportBatch(parsedRows, branchCode);
+  return { ...parsed, invalidRows: [...parsed.invalidRows, ...orphanedRows] };
+}
+
+function parseLicDueListRow(raw: string): PolicyImportRow | null {
+  const policyMatch = /\b\d{9}\b/.exec(raw);
+  if (!policyMatch || policyMatch.index === undefined) return null;
+  const number = policyMatch[0];
+  const afterNumber = raw.slice(policyMatch.index + number.length);
+  const fullDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g)];
+  const monthYearDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{4}\b/g)];
+  const planMatches = [...afterNumber.matchAll(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/g)];
+  const planMatch = planMatches.find((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
+  const modeMatch = /\b(?:Hly|Qly|Mly|Yly|HLY|QLY|MLY|YLY)\b/i.exec(afterNumber);
+  const premiumMatches = [...afterNumber.matchAll(/\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})\b/g)];
+  const firstPremiumMatch = /\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})\b/.exec(afterNumber);
+  const anchors = [fullDates[0]?.index, planMatch?.index, modeMatch?.index, monthYearDates[0]?.index, firstPremiumMatch?.index].filter((index): index is number => index !== undefined);
+  const nameEnd = anchors.length ? Math.min(...anchors) : afterNumber.length;
+  const holderName = afterNumber.slice(0, nameEnd).replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+  const nextDueToken = monthYearDates.length ? monthYearDates[monthYearDates.length - 1][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
+  const doc = fullDates.length ? normalizeImportDate(fullDates[0][0]) : '';
+  const nextDue = nextDueToken ? normalizeImportDate(nextDueToken) : '';
+  const planNumber = planMatch?.[1] || '';
+  const term = planMatch?.[2] || '25';
+  const premium = premiumMatches.length ? premiumMatches[premiumMatches.length - 1][0].replace(/,/g, '') : '';
+  return {
+    number,
+    holderName,
+    planNumber,
+    term,
+    ppt: term,
+    doc,
+    nextDue,
+    mode: normalizePolicyMode(modeMatch?.[0] || '') || 'Yearly',
+    basicPremium: premium,
+    dob: '',
+    mobile: '',
+    branchCode: '',
+  };
+}
+
+async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, total: number) => void): Promise<PolicyImportBatch> {
   const [pdfjs, workerAsset] = await Promise.all([
     import('pdfjs-dist'),
     import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
   ]);
   pdfjs.GlobalWorkerOptions.workerSrc = workerAsset.default;
   const document = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
-  const lines: { y: number; x: number; text: string }[] = [];
+  const pages: string[] = [];
   for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
     const page = await document.getPage(pageNumber);
     const content = await page.getTextContent();
+    const lines: { y: number; x: number; text: string }[] = [];
     content.items.forEach((item) => {
       if (!('str' in item) || !('transform' in item) || !item.str.trim()) return;
       lines.push({ y: Math.round(item.transform[5] / 3) * 3, x: item.transform[4], text: item.str.trim() });
     });
+    const grouped = new Map<number, { x: number; text: string }[]>();
+    lines.forEach(({ y, x, text: lineText }) => grouped.set(y, [...(grouped.get(y) ?? []), { x, text: lineText }]));
+    pages.push([...grouped.entries()]
+      .sort(([firstY], [secondY]) => secondY - firstY)
+      .map(([, items]) => items.sort((first, second) => first.x - second.x).map(({ text: itemText }) => itemText).join(' | '))
+      .join('\n'));
+    reportProgress(pageNumber, document.numPages);
   }
-  const grouped = new Map<number, { x: number; text: string }[]>();
-  lines.forEach(({ y, x, text }) => grouped.set(y, [...(grouped.get(y) ?? []), { x, text }]));
-  const text = [...grouped.entries()]
-    .sort(([firstY], [secondY]) => secondY - firstY)
-    .map(([, items]) => items.sort((first, second) => first.x - second.x).map(({ text: itemText }) => itemText).join('\t'))
-    .join('\n');
-  return parseDelimitedText(text);
+  return parseLicDueListText(pages.join('\n'));
 }
 
 function PolicyEditor({ index, policy, onChange, onRemove }: { index: number; policy: PolicyDraft; onChange: (index: number, key: keyof PolicyDraft, value: string) => void; onRemove?: () => void }) {

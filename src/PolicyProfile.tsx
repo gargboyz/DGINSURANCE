@@ -10,6 +10,7 @@ type PolicyFormProps = {
   customers: Customer[];
   policy?: Policy;
   family?: Customer;
+  directEntry?: boolean;
   onCancel: () => void;
   onSave: (policy: Policy, family: PolicyFamilyFields) => void;
 };
@@ -79,8 +80,11 @@ function initialValues(policy?: Policy) {
   };
 }
 
-export function PolicyFormPage({ customers, policy, family, onCancel, onSave }: PolicyFormProps) {
-  const [values, setValues] = useState(() => initialValues(policy));
+export function PolicyFormPage({ customers, policy, family, directEntry = false, onCancel, onSave }: PolicyFormProps) {
+  const [values, setValues] = useState(() => {
+    const initial = initialValues(policy);
+    return directEntry && !initial.servicingBranchCode ? { ...initial, servicingBranchCode: '172' } : initial;
+  });
   const [familyId, setFamilyId] = useState(family?.id || '');
   const [familyName, setFamilyName] = useState(family?.name || '');
   const [familyPhone, setFamilyPhone] = useState(family?.phone || '');
@@ -156,7 +160,7 @@ export function PolicyFormPage({ customers, policy, family, onCancel, onSave }: 
       <p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">{policy ? 'Update policy details' : 'Create a policy record'}</p>
       <h2 className="mt-1 text-xl font-black text-slate-950">{policy ? 'Edit Policy' : 'Add New Policy'}</h2>
       <form onSubmit={save} className="mt-5 space-y-6">
-        {!family && <section className="grid gap-4 rounded-2xl bg-blue-50 p-4 sm:grid-cols-2">
+        {!family && !directEntry && <section className="grid gap-4 rounded-2xl bg-blue-50 p-4 sm:grid-cols-2">
           <label className="block text-xs font-bold text-slate-600 sm:col-span-2">Family account<select value={familyId} onChange={(event) => selectFamily(event.target.value)} className="field mt-2"><option value="">Create a new family account</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name} · {customer.phone || 'No mobile'}</option>)}</select></label>
           {!familyId && <>
             <label className="block text-xs font-bold text-slate-600">Family / main party name<input value={familyName} onChange={(event) => setFamilyName(event.target.value)} className="field mt-2" /></label>
@@ -171,20 +175,20 @@ export function PolicyFormPage({ customers, policy, family, onCancel, onSave }: 
           <label className="block text-xs font-bold text-slate-600">Policy number<input required readOnly={Boolean(policy)} value={values.number} onChange={(event) => update('number', event.target.value)} className={`field mt-2 ${policy ? 'bg-slate-100' : ''}`} /></label>
           <label className="block text-xs font-bold text-slate-600">Policyholder name<input required value={values.holderName} onChange={(event) => update('holderName', event.target.value)} className="field mt-2" /></label>
           <label className="block text-xs font-bold text-slate-600">Date of Birth (DOB)<span className="mt-2 flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399]"><input inputMode="numeric" placeholder="DD/MM/YYYY" value={values.dob} onChange={(event) => update('dob', dobInput(event.target.value))} className="min-w-0 flex-1 px-3 text-sm outline-none" /><span className="relative grid w-12 place-items-center border-l border-slate-200 text-[#003399]"><CalendarDays size={18} /><input type="date" aria-label="Choose date of birth" min="1960-01-01" max={`${currentYear}-12-31`} value={parseDob(values.dob)} onChange={(event) => update('dob', isoToDob(event.target.value))} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" /></span></span></label>
-          <label className="block text-xs font-bold text-slate-600">Mobile<input value={values.mobile} onChange={(event) => update('mobile', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Email<input type="email" value={values.email} onChange={(event) => update('email', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600 sm:col-span-2">Address<textarea value={values.address} onChange={(event) => update('address', event.target.value)} className="mt-2 min-h-20 w-full rounded-xl border border-slate-200 p-3 text-sm" /></label>
-          <label className="block text-xs font-bold text-slate-600">Plan / Table number<input value={values.planNumber} onChange={(event) => update('planNumber', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Mode<select value={values.mode} onChange={(event) => update('mode', event.target.value)} className="field mt-2">{modes.map((mode) => <option key={mode} value={mode}>{modeCodes[mode]} ({mode})</option>)}</select></label>
-          <label className="block text-xs font-bold text-slate-600">Policy term (years)<input type="number" min="0" value={values.term} onChange={(event) => update('term', event.target.value)} className="field mt-2" /></label>
+          <label className="block text-xs font-bold text-slate-600">Mobile Number<input value={values.mobile} onChange={(event) => update('mobile', event.target.value)} className="field mt-2" /></label>
+          {!directEntry && <label className="block text-xs font-bold text-slate-600">Email<input type="email" value={values.email} onChange={(event) => update('email', event.target.value)} className="field mt-2" /></label>}
+          {!directEntry && <label className="block text-xs font-bold text-slate-600 sm:col-span-2">Address<textarea value={values.address} onChange={(event) => update('address', event.target.value)} className="mt-2 min-h-20 w-full rounded-xl border border-slate-200 p-3 text-sm" /></label>}
+          <label className="block text-xs font-bold text-slate-600">Plan Number<input value={values.planNumber} onChange={(event) => update('planNumber', event.target.value)} className="field mt-2" /></label>
+          <label className="block text-xs font-bold text-slate-600">Term (years)<input type="number" min="0" value={values.term} onChange={(event) => update('term', event.target.value)} className="field mt-2" /></label>
           <label className="block text-xs font-bold text-slate-600">PPT (years)<input type="number" min="0" value={values.ppt} onChange={(event) => update('ppt', event.target.value)} className="field mt-2" /></label>
           <label className="block text-xs font-bold text-slate-600">DOC<input type="date" value={values.doc} onChange={(event) => update('doc', event.target.value)} className="field mt-2" /></label>
+          <label className="block text-xs font-bold text-slate-600">Mode<select value={values.mode} onChange={(event) => update('mode', event.target.value)} className="field mt-2">{modes.map((mode) => <option key={mode} value={mode}>{modeCodes[mode]} ({mode})</option>)}</select></label>
           <label className="block text-xs font-bold text-slate-600">Next Due (FUP)<input type="date" value={values.nextDue} onChange={(event) => update('nextDue', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Maturity date<input type="date" value={values.maturity} onChange={(event) => update('maturity', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Custom date<input type="date" value={values.customDate} onChange={(event) => update('customDate', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Branch code<input value={values.servicingBranchCode} onChange={(event) => update('servicingBranchCode', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Premium (₹)<input type="number" min="0" value={values.premium} onChange={(event) => update('premium', event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-600">Sum assured (₹)<input type="number" min="0" value={values.sumAssured} onChange={(event) => update('sumAssured', event.target.value)} className="field mt-2" /></label>
+          {!directEntry && <label className="block text-xs font-bold text-slate-600">Maturity date<input type="date" value={values.maturity} onChange={(event) => update('maturity', event.target.value)} className="field mt-2" /></label>}
+          {!directEntry && <label className="block text-xs font-bold text-slate-600">Custom date<input type="date" value={values.customDate} onChange={(event) => update('customDate', event.target.value)} className="field mt-2" /></label>}
+          <label className="block text-xs font-bold text-slate-600">Basic Premium (₹)<input type="number" min="0" value={values.premium} onChange={(event) => update('premium', event.target.value)} className="field mt-2" /></label>
+          <label className="block text-xs font-bold text-slate-600">Branch Code<input value={values.servicingBranchCode} onChange={(event) => update('servicingBranchCode', event.target.value)} className="field mt-2" /></label>
+          {!directEntry && <label className="block text-xs font-bold text-slate-600">Sum assured (₹)<input type="number" min="0" value={values.sumAssured} onChange={(event) => update('sumAssured', event.target.value)} className="field mt-2" /></label>}
         </div>
         {formError && <p role="alert" className="text-sm font-bold text-red-600">{formError}</p>}
         <div className="flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end">
