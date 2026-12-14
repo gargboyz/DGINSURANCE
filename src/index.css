@@ -267,6 +267,19 @@ button {
   }
 
   #root {
+    display: block !important;
+  }
+
+  body:has(#lic-print-portal) #root {
+    display: none !important;
+  }
+
+  #root > div > header,
+  #root > div > nav {
+    display: none !important;
+  }
+
+  .manage-print-hide {
     display: none !important;
   }
 

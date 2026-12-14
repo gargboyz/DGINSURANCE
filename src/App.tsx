@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
+import { ManageTab, ReopenAppScreen } from '@/ManageTab';
+import { loadManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
 import {
   Activity,
   ArrowDownToLine,
@@ -20,7 +22,6 @@ import {
   MapPin,
   Phone,
   Plus,
-  Printer,
   Search,
   SlidersHorizontal,
   UploadCloud,
@@ -30,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 
-type AppTab = 'home' | 'policies' | 'list' | 'print';
+type AppTab = 'home' | 'policies' | 'list' | 'manage';
 type HomeView = 'dashboard' | 'due-list' | 'transactions';
 type DatePeriod = 'all' | 'today' | 'yesterday' | 'weekly' | 'monthly' | 'custom';
 type FilterState = { financialYear: string; period: DatePeriod; from: string; to: string };
@@ -44,25 +45,23 @@ type FormState = {
   collectingBranchCode: string;
   receiptType: string;
   paymentMethod: string;
+  paymentAccountId: string;
   installments: string;
   premiumAmount: string;
   lateFee: string;
   extraCharges: string;
   taxGst: string;
   referenceNote: string;
+  dueFrom: string;
+  dueTo: string;
 };
-type ReceiptField = keyof Pick<FormState, 'transactionId' | 'date' | 'premiumAmount' | 'lateFee' | 'taxGst' | 'installments'>;
-
+type ReceiptField = 'transactionId' | 'date' | 'premiumAmount' | 'lateFee' | 'taxGst' | 'installments';
 type ExtractedReceipt = Record<ReceiptField, string>;
 
 const STORAGE_KEY = 'dg-insurance-customers';
 const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
 const ledgerMonths = ['All Months', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const today = new Date().toISOString().slice(0, 10);
-const localTime = () => {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-};
 
 const seedCustomers: Customer[] = [
   {
@@ -115,8 +114,8 @@ const seedCustomers: Customer[] = [
   },
 ];
 
-const emptyForm = (): FormState => ({
-  amount: '', date: today, paymentTime: localTime(), remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: '164', receiptType: 'Renewal Premium', paymentMethod: 'UPI / GPay', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '',
+const emptyForm = (branchCode = '164'): FormState => ({
+  amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '',
 });
 
 const formatCurrency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
@@ -184,25 +183,35 @@ function getPeriodDates(filter: FilterState) {
   return { from: from.toISOString().slice(0, 10) < yearStart ? yearStart : from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) > yearEnd ? yearEnd : to.toISOString().slice(0, 10) };
 }
 
-function parseReceiptText(text: string): ExtractedReceipt {
-  const clean = text.replace(/[^ -~]+/g, ' ').replace(/\s+/g, ' ');
-  const find = (labels: string[]) => {
-    const label = labels.join('|');
-    const match = clean.match(new RegExp(`(?:${label})\\s*[:=-]?\\s*(?:₹|Rs\\.?|INR)?\\s*([A-Za-z0-9./ -]{1,32})`, 'i'));
-    return match?.[1]?.trim().split(/\s{2,}/)[0] ?? '';
-  };
-  return {
-    transactionId: find(['Transaction ID', 'Transaction No', 'Receipt No']),
-    date: find(['Payment Date', 'Date of Payment', 'Paid On']),
-    premiumAmount: find(['Premium Amount', 'Premium']),
-    lateFee: find(['Late Fee', 'Late Fine']),
-    taxGst: find(['Tax / GST', 'Tax', 'GST']),
-    installments: find(['No. of Installments', 'Installments', 'No of Installments']),
-  };
+const accountKindsForPayment: Record<string, AccountKind[]> = {
+  'Google Pay / UPI': ['upi'],
+  Cash: ['cash'],
+  'Bank / NetBanking': ['bank'],
+  Card: ['credit-card', 'debit-card'],
+};
+
+function matchingPaymentAccounts(method: string, accounts: FinancialAccount[]) {
+  const kinds = accountKindsForPayment[method] ?? [];
+  return accounts.filter((account) => kinds.includes(account.kind));
+}
+
+function paymentAccountDefaults(method: string): Pick<FinancialAccount, 'kind' | 'name'> {
+  if (method === 'Google Pay / UPI') return { kind: 'upi', name: 'Google Pay / UPI' };
+  if (method === 'Bank / NetBanking') return { kind: 'bank', name: 'Bank / NetBanking' };
+  if (method === 'Card') return { kind: 'debit-card', name: 'Card' };
+  return { kind: 'cash', name: 'Cash' };
+}
+
+function dateForMonth(month: string, referenceDate: string) {
+  if (!/^\d{4}-\d{2}$/.test(month)) return referenceDate;
+  const [year, monthNumber] = month.split('-').map(Number);
+  const day = Math.min(Number(referenceDate.match(/^\d{4}-\d{2}-(\d{2})$/)?.[1] ?? '01'), new Date(year, monthNumber, 0).getDate());
+  return `${month}-${String(day).padStart(2, '0')}`;
 }
 
 function App() {
   const [isSplashVisible, setIsSplashVisible] = useState(true);
+  const [isAppLocked, setIsAppLocked] = useState(false);
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [customers, setCustomers] = useState<Customer[]>(() => {
     try {
@@ -212,7 +221,9 @@ function App() {
       return normalizeCustomers(seedCustomers.map((customer, index) => index === 0 ? { ...customer, documents: sampleDocuments() } : customer));
     }
   });
+  const [manageData, setManageData] = useState<ManageData>(() => loadManageData(customers));
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [subPage, setSubPage] = useState<{ title: string; onBack: () => void } | null>(null);
   const [homeView, setHomeView] = useState<HomeView>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
@@ -223,9 +234,7 @@ function App() {
   const [transactionQuery, setTransactionQuery] = useState('');
   const [selectedTransactionCustomerId, setSelectedTransactionCustomerId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
-  const [receiptFile, setReceiptFile] = useState<string>('');
-  const [extractedReceipt, setExtractedReceipt] = useState<ExtractedReceipt | null>(null);
-  const [checkedFields, setCheckedFields] = useState<Record<ReceiptField, boolean>>({ transactionId: true, date: true, premiumAmount: true, lateFee: true, taxGst: true, installments: true });
+  const [receiptAttachment, setReceiptAttachment] = useState<ReceiptAttachment | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -241,6 +250,10 @@ function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(customers));
   }, [customers]);
+
+  useEffect(() => {
+    localStorage.setItem('dg-insurance-manage-data', JSON.stringify(manageData));
+  }, [manageData]);
 
   useEffect(() => {
     if (!toast) return;
@@ -281,28 +294,65 @@ function App() {
     if (term.length < 3) return [];
     return customers.flatMap((customer) => {
       const matchingPolicies = customer.policies.filter((policy) => policy.number.includes(term));
-      if (customer.name.toLowerCase().includes(term) || customer.phone.includes(term)) return [{ customer }];
+      if (customer.name.toLowerCase().includes(term) || customer.phone.includes(term)) {
+        return transactionType === 'payout' && customer.policies.length
+          ? customer.policies.map((policy) => ({ customer, policy }))
+          : [{ customer }];
+      }
       return matchingPolicies.map((policy) => ({ customer, policy }));
     }).slice(0, 6);
-  }, [customers, transactionQuery]);
+  }, [customers, transactionQuery, transactionType]);
 
-  const updateForm = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const updateForm = (key: keyof FormState, value: string) => setForm((current) => {
+    const updated = { ...current, [key]: value };
+    if (key === 'installments' && transactionType === 'payout') {
+      const policy = transactionCustomer?.policies.find((item) => item.number === current.policyNumber);
+      if (policy && current.dueFrom) updated.dueTo = advancePolicyDueDate(current.dueFrom, policy.mode, Math.max(1, Number(value) || 1) - 1);
+    }
+    return updated;
+  });
+
+  const updateDueFromMonth = (month: string) => setForm((current) => {
+    const policy = transactionCustomer?.policies.find((item) => item.number === current.policyNumber);
+    if (!policy) return current;
+    const dueFrom = dateForMonth(month, current.dueFrom || policy.nextDue || policy.lpd || policy.doc);
+    return { ...current, dueFrom, dueTo: advancePolicyDueDate(dueFrom, policy.mode, Math.max(1, Number(current.installments) || 1) - 1) };
+  });
+
+  const updateDueToMonth = (month: string) => setForm((current) => ({
+    ...current,
+    dueTo: dateForMonth(month, current.dueTo || current.dueFrom),
+  }));
+
+  const updatePaymentMethod = (method: string) => {
+    const accountId = matchingPaymentAccounts(method, manageData.accounts)[0]?.id ?? '';
+    setForm((current) => ({ ...current, paymentMethod: method, paymentAccountId: accountId }));
+  };
 
   const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
     setTransactionType(type);
     setTransactionQuery('');
     setSelectedTransactionCustomerId(customerId ?? null);
     const policy = customers.find((customer) => customer.id === customerId)?.policies.find((item) => item.number === policyNumber);
-    setForm({ ...emptyForm(), policyNumber: policyNumber ?? '', collectingBranchCode: policy?.servicingBranchCode || '164', premiumAmount: type === 'payout' && policy?.premium ? String(policy.premium) : '' });
-    setReceiptFile('');
-    setExtractedReceipt(null);
+    const paymentMethod = type === 'payout' ? 'Google Pay / UPI' : 'UPI / GPay';
+    const paymentAccountId = matchingPaymentAccounts(paymentMethod, manageData.accounts)[0]?.id ?? '';
+    const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
+    setForm({ ...emptyForm(manageData.settings.defaultCollectingBranchCode), paymentMethod, paymentAccountId, policyNumber: policyNumber ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: type === 'payout' && policy?.premium ? String(policy.premium) : '', dueFrom, dueTo: dueFrom });
+    setReceiptAttachment(null);
   };
 
   const chooseTransactionResult = (result: SearchResult) => {
     setSelectedTransactionCustomerId(result.customer.id);
     const policy = result.policy ?? result.customer.policies[0];
-    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', collectingBranchCode: policy?.servicingBranchCode || '164', premiumAmount: transactionType === 'payout' && policy?.premium ? String(policy.premium) : current.premiumAmount }));
+    const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
+    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: transactionType === 'payout' && policy?.premium ? String(policy.premium) : current.premiumAmount, dueFrom, dueTo: dueFrom }));
     setTransactionQuery('');
+  };
+
+  const changeSelectedPolicy = (policyNumber: string) => {
+    const policy = transactionCustomer?.policies.find((item) => item.number === policyNumber);
+    const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
+    setForm((current) => ({ ...current, policyNumber, collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: policy?.premium ? String(policy.premium) : '', dueFrom, dueTo: policy ? advancePolicyDueDate(dueFrom, policy.mode, Math.max(1, Number(current.installments) || 1) - 1) : '' }));
   };
 
   const saveTransaction = () => {
@@ -310,15 +360,29 @@ function App() {
     const installments = Math.max(1, Number(form.installments) || 1);
     const amount = transactionType === 'payin'
       ? Number(form.amount)
-      : Number(form.premiumAmount || 0) * installments + Number(form.lateFee || 0) + Number(form.extraCharges || 0);
+      : Number(form.premiumAmount || 0) * installments + Number(form.lateFee || 0);
     if (!amount || amount <= 0) {
       setToast('Enter an amount before saving the transaction.');
       return;
     }
     const selectedPolicy = transactionCustomer.policies.find((policy) => policy.number === form.policyNumber);
     const previousFup = selectedPolicy?.nextDue || selectedPolicy?.lpd || selectedPolicy?.doc || '';
-    const updatedFup = selectedPolicy ? advancePolicyDueDate(previousFup, selectedPolicy.mode, installments) : '';
-    const dueTo = selectedPolicy ? advancePolicyDueDate(previousFup, selectedPolicy.mode, installments - 1) : '';
+    if (transactionType === 'payout' && (!selectedPolicy || !form.dueFrom || !form.dueTo)) {
+      setToast('Choose a policy and verify its Due From and Due To periods.');
+      return;
+    }
+    const accountForPayment = transactionType === 'payout'
+      ? matchingPaymentAccounts(form.paymentMethod, manageData.accounts).find((account) => account.id === form.paymentAccountId) ?? matchingPaymentAccounts(form.paymentMethod, manageData.accounts)[0]
+      : form.paymentMethod === 'Cash' ? manageData.accounts.find((account) => account.id === 'cash') : undefined;
+    const createdPaymentAccount = transactionType === 'payout' && !accountForPayment
+      ? { id: `account-${Date.now()}`, ...paymentAccountDefaults(form.paymentMethod) }
+      : undefined;
+    const paymentAccountId = accountForPayment?.id ?? createdPaymentAccount?.id;
+    const dueFrom = transactionType === 'payout' ? form.dueFrom : previousFup;
+    const dueTo = transactionType === 'payout'
+      ? form.dueTo
+      : selectedPolicy ? advancePolicyDueDate(previousFup, selectedPolicy.mode, installments - 1) : '';
+    const updatedFup = selectedPolicy ? advancePolicyDueDate(dueTo || previousFup, selectedPolicy.mode) : '';
     let transactionId = form.transactionId.trim();
     if (transactionType === 'payout' && !transactionId) {
       do {
@@ -327,7 +391,7 @@ function App() {
     }
     const newTransaction: Transaction = transactionType === 'payin'
       ? { id: `tx-${Date.now()}`, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
-      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || '164', receiptType: form.receiptType, installments, premiumAmount: Number(form.premiumAmount) || 0, lateFee: Number(form.lateFee) || 0, extraCharges: Number(form.extraCharges) || 0, taxGst: 0, paymentDateTime: `${form.date}T${form.paymentTime}:00`, dueFrom: previousFup, dueTo, updatedFup, createdAt: new Date().toISOString() };
+      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount: Number(form.premiumAmount) || 0, lateFee: Number(form.lateFee) || 0, extraCharges: 0, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     setCustomers((current) => current.map((customer) => {
       if (customer.id !== transactionCustomer.id) return customer;
       const policies = transactionType === 'payout'
@@ -335,7 +399,20 @@ function App() {
         : customer.policies;
       return { ...customer, policies, transactions: [newTransaction, ...customer.transactions] };
     }));
+    if (paymentAccountId && (transactionType === 'payout' || form.paymentMethod === 'Cash')) setManageData((current) => ({
+      ...current,
+      accounts: createdPaymentAccount ? [...current.accounts, createdPaymentAccount] : current.accounts,
+      accountEntries: [...current.accountEntries, {
+        id: `account-entry-${newTransaction.id}`,
+        accountId: paymentAccountId,
+        date: form.date,
+        direction: transactionType === 'payin' ? 'credit' : 'debit',
+        amount,
+        description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
+      }],
+    }));
     setTransactionType(null);
+    setReceiptAttachment(null);
     setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
   };
 
@@ -355,49 +432,51 @@ function App() {
   };
 
   const handleReceiptUpload = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
-    setReceiptFile(file.name);
-    const buffer = await file.arrayBuffer();
-    const text = new TextDecoder().decode(buffer);
-    const parsed = parseReceiptText(text);
-    setExtractedReceipt(parsed);
-    setCheckedFields({ transactionId: Boolean(parsed.transactionId), date: Boolean(parsed.date), premiumAmount: Boolean(parsed.premiumAmount), lateFee: Boolean(parsed.lateFee), taxGst: Boolean(parsed.taxGst), installments: Boolean(parsed.installments) });
-    setForm((current) => ({
-      ...current,
-      transactionId: parsed.transactionId || current.transactionId,
-      date: /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : current.date,
-      premiumAmount: parsed.premiumAmount.replace(/[^\d.]/g, '') || current.premiumAmount,
-      lateFee: parsed.lateFee.replace(/[^\d.]/g, '') || current.lateFee,
-      extraCharges: parsed.taxGst.replace(/[^\d.]/g, '') || current.extraCharges,
-      installments: parsed.installments.replace(/[^\d]/g, '') || current.installments,
-    }));
-  };
-
-  const toggleReceiptField = (field: ReceiptField) => {
-    if (!extractedReceipt) return;
-    const nextChecked = !checkedFields[field];
-    setCheckedFields((current) => ({ ...current, [field]: nextChecked }));
-    if (nextChecked) {
-      const value = extractedReceipt[field];
-      if (field === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-      if (field === 'taxGst') {
-        updateForm('extraCharges', value.replace(/[^\d.]/g, ''));
-        return;
-      }
-      updateForm(field, field === 'premiumAmount' || field === 'lateFee' ? value.replace(/[^\d.]/g, '') : field === 'installments' ? value.replace(/[^\d]/g, '') : value);
+    if (file.size > 2 * 1024 * 1024) {
+      setToast('Receipt attachments must be 2 MB or smaller to fit local storage.');
+      input.value = '';
+      return;
+    }
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf && !file.type.startsWith('image/')) {
+      setToast('Attach a PDF or image receipt.');
+      input.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('The selected attachment could not be read.'));
+        reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('The selected attachment has no readable content.'));
+        reader.readAsDataURL(file);
+      });
+      setReceiptAttachment({ customName: file.name.replace(/\.[^.]+$/, '') || 'Receipt', mimeType: isPdf ? 'application/pdf' : file.type, dataUrl });
+    } catch (error) {
+      console.error('Unable to read payout receipt attachment.', error);
+      setToast('Unable to read the selected receipt attachment.');
+    } finally {
+      input.value = '';
     }
   };
 
   if (isSplashVisible) return <SplashScreen />;
+  if (isAppLocked) return <ReopenAppScreen onReopen={() => setIsAppLocked(false)} />;
 
-  const pageTitle = activeTab === 'home' ? homeView === 'due-list' ? 'Due List' : homeView === 'transactions' ? 'Transaction History' : 'DG Insurance Policy Manage Data' : activeTab === 'policies' ? 'Family Accounts' : activeTab === 'list' ? 'Policy List' : 'Receipt Print Center';
-  const openCustomerProfile = (customerId: string) => { setProfileCustomerId(customerId); setHomeView('dashboard'); setActiveTab('home'); };
+  const pageTitle = subPage?.title ?? (activeTab === 'home' ? homeView === 'due-list' ? 'Due List' : homeView === 'transactions' ? 'Transaction History' : 'DG Insurance Policy Manage Data' : activeTab === 'policies' ? 'Family Accounts' : activeTab === 'list' ? 'Master Policy List' : 'Manage');
+  const handlePageChange = (title: string | null, onBack?: () => void) => setSubPage(title ? { title, onBack: onBack ?? (() => setSubPage(null)) } : null);
+  const openCustomerProfile = (customerId: string) => { setProfileCustomerId(customerId); setHomeView('dashboard'); setSubPage(null); setActiveTab('home'); };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
       <header className="sticky top-0 z-30 bg-[#003399] text-white shadow-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-center px-4 sm:px-6 lg:px-8"><h1 className="truncate text-center text-sm font-black tracking-tight sm:text-base">{pageTitle}</h1></div>
+        <div className="relative mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
+          {subPage ? <button onClick={subPage.onBack} className="z-10 inline-flex h-10 items-center gap-1 rounded-xl px-2 text-sm font-black text-white transition hover:bg-white/15" aria-label="Back"><ArrowLeft size={21} /><span>Back</span></button> : <span className="w-16" />}
+          <h1 className="absolute left-1/2 max-w-[65%] -translate-x-1/2 truncate text-center text-sm font-black tracking-tight sm:text-base">{pageTitle}</h1>
+          <span className="w-16" />
+        </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
@@ -431,16 +510,17 @@ function App() {
                 <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(monthTransactionTotal)}</p>
               </button>
             </section>
-          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} />
+          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} />
         )}
-        {activeTab === 'policies' && <FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => { setProfileCustomerId(null); setLedgerCustomerId(customerId); }} />}
-        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} />}
-        {activeTab === 'print' && <PlaceholderView tab="print" />}
+        {activeTab === 'policies' && <FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => { setProfileCustomerId(null); setLedgerCustomerId(customerId); }} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
+        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
+        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={() => setIsAppLocked(true)} />}
       </main>
 
-      <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
-      {transactionType && <TransactionModal type={transactionType} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName={receiptFile} onUpload={handleReceiptUpload} extracted={extractedReceipt} checkedFields={checkedFields} onToggleField={toggleReceiptField} />}
-      {ledgerCustomer && activeTab === 'policies' && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => setLedgerCustomerId(null)} onStartTransaction={openTransaction} />}
+      <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
+      {transactionType === 'payout' && <PayoutTransactionModal query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
+      {transactionType === 'payin' && <TransactionModal type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={() => undefined} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
+      {ledgerCustomer && activeTab === 'policies' && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => setLedgerCustomerId(null)} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
       {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
     </div>
   );
@@ -513,7 +593,7 @@ function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Cust
   </section>;
 }
 
-function TransactionHistoryView({ transactions, customers, onBack }: { transactions: JoinedTransaction[]; customers: Customer[]; onBack: () => void }) {
+function TransactionHistoryView({ transactions, customers, onBack, receiptSettings }: { transactions: JoinedTransaction[]; customers: Customer[]; onBack: () => void; receiptSettings: ManageData['settings'] }) {
   const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
   const [receiptSelection, setReceiptSelection] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
   const filteredTransactions = useMemo(() => transactions.filter(({ date }) => date >= period.from && date <= period.to).sort((first, second) => second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')), [transactions, period.from, period.to]);
@@ -547,11 +627,11 @@ function TransactionHistoryView({ transactions, customers, onBack }: { transacti
       </article>)}
       {!filteredTransactions.length && <div className="py-10 text-center text-sm font-semibold text-slate-500">No transactions in this date range.</div>}
     </div>
-    {receiptSelection && receiptPolicy && <LICReceiptModal customer={receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} />}
+    {receiptSelection && receiptPolicy && <LICReceiptModal customer={receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} settings={receiptSettings} />}
   </section>;
 }
 
-function FamilyLedgerPage({ customer, onBack, onStartTransaction }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void }) {
+function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSettings }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; receiptSettings: ManageData['settings'] }) {
   const [month, setMonth] = useState('All Months');
   const [year, setYear] = useState('All Years');
   const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
@@ -613,9 +693,9 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction }: { customer: 
       </div>
       {rows.map(({ transaction, net }) => <div key={transaction.id} className="grid grid-cols-[1fr_88px_88px_104px] gap-2 border-b border-slate-100 px-3 py-4 text-xs last:border-b-0 sm:grid-cols-[1fr_110px_110px_130px] sm:px-5">
         <span className="min-w-0">
-          <span className="block text-sm font-black text-slate-900">{transaction.type === 'payin' ? `Pay-In${customer.name ? ` — ${customer.name}` : ''}` : `LIC Renewal Premium - Policy No. ${transaction.policyNumber}`}</span>
+          <span className="block text-sm font-black text-slate-900">{transaction.category === 'family-transfer-in' ? 'F2F Transfer In' : transaction.category === 'family-transfer-out' ? 'F2F Transfer Out' : transaction.type === 'payin' ? `Pay-In${customer.name ? ` — ${customer.name}` : ''}` : `LIC Renewal Premium - Policy No. ${transaction.policyNumber}`}</span>
           <span className="mt-1 block text-[11px] leading-4 text-slate-500">{formatStamp(transaction)}{transaction.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}{transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}</span>
-          {transaction.type === 'payout' && <button onClick={() => setReceiptTransaction(transaction)} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}
+          {transaction.type === 'payout' && !transaction.category && <button onClick={() => setReceiptTransaction(transaction)} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}
         </span>
         <span className="text-right text-sm font-black text-emerald-700">{transaction.type === 'payin' ? formatCurrency(transaction.amount) : '—'}</span>
         <span className="text-right text-sm font-black text-red-600">{transaction.type === 'payout' ? formatCurrency(transaction.amount) : '—'}</span>
@@ -624,7 +704,8 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction }: { customer: 
       {rows.length ? isFiltered && <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-3 text-xs font-black text-slate-500 sm:px-5"><span>Opening balance carried forward</span><span className={openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</span></div> : null}
       {!rows.length && <p className="px-5 py-10 text-center text-sm text-slate-500">No transactions recorded for this period yet. Pick another month or clear the filter.</p>}
     </div>
-    {receiptTransaction && <LICReceiptModal customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} />}
+    {customer.indirectEntries?.length ? <section className="mt-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm"><p className="text-xs font-black uppercase tracking-[0.16em] text-[#003399]">Manage entries</p><h3 className="mt-1 text-lg font-black">Indirect Income / Expenses</h3><div className="mt-3 divide-y divide-slate-100">{customer.indirectEntries.map((entry) => <div key={entry.id} className="flex items-center justify-between gap-3 py-3"><span><span className="block text-sm font-bold">{entry.type === 'income' ? 'Indirect Income' : 'Indirect Expense'} · {entry.source}</span><span className="mt-1 block text-xs text-slate-500">{formatDate(entry.date)} · {entry.accountName}{entry.note ? ` · ${entry.note}` : ''}</span></span><strong className={`text-sm font-black ${entry.type === 'income' ? 'text-emerald-700' : 'text-red-600'}`}>{entry.type === 'income' ? '+' : '−'}{formatCurrency(entry.amount)}</strong></div>)}</div></section> : null}
+    {receiptTransaction && <LICReceiptModal customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
   </section>;
 }
 
@@ -646,17 +727,17 @@ function ProfileView({ customer, onBack }: { customer: Customer; onBack: () => v
   return <section><button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-bold text-[#003399] hover:underline"><ArrowLeft size={17} />Back to dashboard</button><div className="mb-6 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7"><div className="flex items-start justify-between gap-4"><div className="flex items-center gap-4"><div className="grid h-14 w-14 place-items-center rounded-2xl bg-[#EAB308] text-lg font-black text-[#003399]">{customer.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</div><div><h2 className="text-2xl font-black tracking-tight">{customer.name}</h2><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-blue-100"><span className="inline-flex items-center gap-1"><Phone size={12} />{customer.phone}</span><span className="inline-flex items-center gap-1"><MapPin size={12} />{customer.city}</span></div></div></div><UserRound className="hidden text-blue-200 sm:block" size={24} /></div><div className="mt-7 grid grid-cols-3 gap-2 sm:gap-4"><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Paid in</p><p className="mt-1 text-base font-black text-emerald-300 sm:text-xl">{formatCurrency(payin)}</p></div><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Paid out</p><p className="mt-1 text-base font-black text-amber-300 sm:text-xl">{formatCurrency(payout)}</p></div><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Net balance</p><p className={`mt-1 text-base font-black sm:text-xl ${payin - payout >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{payin - payout < 0 ? '-' : ''}{formatCurrency(Math.abs(payin - payout))}</p></div></div></div><div className="mb-6 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Policy register</p><h3 className="mt-1 text-lg font-extrabold">Linked policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div><div className="grid gap-3 md:grid-cols-2">{customer.policies.map((policy) => <div key={policy.number} className="rounded-2xl border border-slate-100 bg-slate-50 p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-mono text-sm font-black tracking-wider text-[#003399]">{policy.number}</p><p className="mt-1 text-sm font-bold text-slate-900">{policy.plan}</p></div><span className="rounded-lg bg-white px-2 py-1 text-[10px] font-bold text-slate-500">{policy.mode}</span></div><div className="mt-4 grid grid-cols-2 gap-3 text-xs"><div><p className="text-slate-400">DOC</p><p className="mt-1 font-bold text-slate-700">{formatDate(policy.doc)}</p></div><div><p className="text-slate-400">Annual premium</p><p className="mt-1 font-bold text-slate-700">{formatCurrency(policy.premium)}</p></div></div></div>)}</div></div><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={19} /></div><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Account history</p><h3 className="mt-1 text-lg font-extrabold">Policy ledger</h3></div></div><div className="divide-y divide-slate-100">{customer.transactions.map((transaction) => <div key={transaction.id} className="flex items-start gap-3 py-4 first:pt-0 last:pb-0"><div className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl ${transaction.type === 'payin' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={16} /> : <ArrowUpFromLine size={16} />}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-bold text-slate-900">{transaction.remarks}</p><p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '-'}{formatCurrency(transaction.amount)}</p></div><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Policy {transaction.policyNumber}{transaction.transactionId ? ` · ${transaction.transactionId}` : ''}</p></div></div>)}</div></div></section>;
 }
 
-function TransactionModal({ type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField }: { type: TransactionType; query: string; setQuery: (value: string) => void; results: SearchResult[]; customer: Customer | null; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSelect: (result: SearchResult) => void; onClose: () => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void }) {
+function TransactionModal({ type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: { type: TransactionType; query: string; setQuery: (value: string) => void; results: SearchResult[]; customer: Customer | null; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSelect: (result: SearchResult) => void; onClose: () => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string }) {
   const isPayin = type === 'payin';
-  return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">{isPayin ? 'Record customer Pay-In' : 'Record LIC Pay-Out'}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{!customer ? <div><div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search before entering payment details</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number to continue.</p></div><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search customer or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>{query.length > 0 && query.length < 3 && <p className="mt-3 text-xs font-semibold text-amber-700">Keep typing {3 - query.length} more character{3 - query.length === 1 ? '' : 's'}.</p>}<div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:border-blue-200 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.map((policy) => policy.number).join(' · ')}`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div></div> : <TransactionForm type={type} customer={customer} form={form} updateForm={updateForm} onSave={onSave} fileName={fileName} onUpload={onUpload} extracted={extracted} checkedFields={checkedFields} onToggleField={onToggleField} />}</div></div></div>;
+  return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">{isPayin ? 'Record customer Pay-In' : 'Record LIC Pay-Out'}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{!customer ? <div><div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search before entering payment details</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number to continue.</p></div><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search customer or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>{query.length > 0 && query.length < 3 && <p className="mt-3 text-xs font-semibold text-amber-700">Keep typing {3 - query.length} more character{3 - query.length === 1 ? '' : 's'}.</p>}<div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:border-blue-200 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.map((policy) => policy.number).join(' · ')}`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div></div> : <TransactionForm type={type} customer={customer} form={form} updateForm={updateForm} onSave={onSave} fileName={fileName} onUpload={onUpload} extracted={extracted} checkedFields={checkedFields} onToggleField={onToggleField} defaultBranchCode={defaultBranchCode} />}</div></div></div>;
 }
 
-function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void }) {
+function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string }) {
   const isPayin = type === 'payin';
   return <div>
     <div className="mb-5 flex items-center gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#003399] text-white"><UserRound size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black">{customer.name}</p><p className="mt-1 truncate text-xs text-slate-500">{customer.phone} · {customer.city}</p></div><span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Selected</span></div>
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Policy number"><select value={form.policyNumber} onChange={(event) => { const selected = customer.policies.find((policy) => policy.number === event.target.value); updateForm('policyNumber', event.target.value); if (!isPayin) { updateForm('collectingBranchCode', selected?.servicingBranchCode || '164'); updateForm('premiumAmount', selected?.premium ? String(selected.premium) : ''); } }} className="field"><option value="">Choose policy</option>{customer.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.plan}</option>)}</select></Field>
+      <Field label="Policy number"><select value={form.policyNumber} onChange={(event) => { const selected = customer.policies.find((policy) => policy.number === event.target.value); updateForm('policyNumber', event.target.value); if (!isPayin) { updateForm('collectingBranchCode', selected?.servicingBranchCode || defaultBranchCode); updateForm('premiumAmount', selected?.premium ? String(selected.premium) : ''); } }} className="field"><option value="">Choose policy</option>{customer.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.plan}</option>)}</select></Field>
       {isPayin ? <Field label="Amount (₹)"><input type="number" min="1" value={form.amount} onChange={(event) => updateForm('amount', event.target.value)} placeholder="e.g. 12000" className="field" /></Field> : <Field label="Transaction ID (optional)"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Auto-generated 8-digit ID if blank" className="field" /></Field>}
       {!isPayin && <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder="164" className="field" /></Field>}
       <Field label={isPayin ? 'Date' : 'Payment date'}><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
@@ -684,15 +765,116 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
   </div>;
 }
 
-function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) { return <label className={`block text-xs font-bold text-slate-500 ${wide ? 'sm:col-span-2' : ''}`}>{label}<span className="mt-2 block">{children}</span></label>; }
-
-function PlaceholderView({ tab }: { tab: AppTab }) {
-  const data = { policies: { icon: <UsersRound size={28} />, eyebrow: 'Step 2', title: 'Policies & Family Accounts', text: 'Family-linked policy management is ready to be built in the next step.' }, list: { icon: <List size={28} />, eyebrow: 'Step 3', title: 'FUP Policy List', text: 'Your upcoming FUP policy list will appear here in the next step.' }, print: { icon: <Printer size={28} />, eyebrow: 'Step 4', title: 'Receipt Print Center', text: 'Receipt printing and sharing tools are coming in the next step.' } }[tab as 'policies' | 'list' | 'print'];
-  return <section className="grid min-h-[55vh] place-items-center"><div className="max-w-md rounded-3xl border-2 border-[#003399] bg-white p-8 text-center shadow-sm"><div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-blue-50 text-[#003399]">{data.icon}</div><p className="mt-6 text-xs font-black uppercase tracking-[0.2em] text-[#003399]">{data.eyebrow}</p><h2 className="mt-2 text-2xl font-black tracking-tight text-slate-950">{data.title}</h2><p className="mt-3 text-sm leading-6 text-slate-500">{data.text}</p><div className="mx-auto mt-6 h-1 w-12 rounded-full bg-[#EAB308]" /></div></section>;
+function PayoutTransactionModal({ query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, accounts, attachment, onUpload, onAttachmentNameChange, onRemoveAttachment, onPaymentMethodChange, onPolicyChange, onDueFromMonthChange, onDueToMonthChange, defaultBranchCode }: {
+  query: string;
+  setQuery: (value: string) => void;
+  results: SearchResult[];
+  customer: Customer | null;
+  form: FormState;
+  updateForm: (key: keyof FormState, value: string) => void;
+  onSelect: (result: SearchResult) => void;
+  onClose: () => void;
+  onSave: () => void;
+  accounts: FinancialAccount[];
+  attachment: ReceiptAttachment | null;
+  onUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  onAttachmentNameChange: (value: string) => void;
+  onRemoveAttachment: () => void;
+  onPaymentMethodChange: (method: string) => void;
+  onPolicyChange: (policyNumber: string) => void;
+  onDueFromMonthChange: (month: string) => void;
+  onDueToMonthChange: (month: string) => void;
+  defaultBranchCode: string;
+}) {
+  return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+    <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl">
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3 sm:px-6">
+        <div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">Record LIC Pay-Out</h2></div>
+        <button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button>
+      </header>
+      <div className="p-4 sm:p-6">
+        {!customer ? <div>
+          <div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search for a policyholder</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number.</p></div>
+          <div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search customer or policy number" className="h-12 w-full rounded-xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>
+          <div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-xl border-2 border-[#003399] bg-white p-3 text-left transition hover:bg-blue-50"><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : 'No linked policy'}</span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div>
+        </div> : <PayoutForm customer={customer} form={form} updateForm={updateForm} onSave={onSave} accounts={accounts} attachment={attachment} onUpload={onUpload} onAttachmentNameChange={onAttachmentNameChange} onRemoveAttachment={onRemoveAttachment} onPaymentMethodChange={onPaymentMethodChange} onPolicyChange={onPolicyChange} onDueFromMonthChange={onDueFromMonthChange} onDueToMonthChange={onDueToMonthChange} defaultBranchCode={defaultBranchCode} />}
+      </div>
+    </div>
+  </div>;
 }
 
+function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, onUpload, onAttachmentNameChange, onRemoveAttachment, onPaymentMethodChange, onPolicyChange, onDueFromMonthChange, onDueToMonthChange, defaultBranchCode }: {
+  customer: Customer;
+  form: FormState;
+  updateForm: (key: keyof FormState, value: string) => void;
+  onSave: () => void;
+  accounts: FinancialAccount[];
+  attachment: ReceiptAttachment | null;
+  onUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  onAttachmentNameChange: (value: string) => void;
+  onRemoveAttachment: () => void;
+  onPaymentMethodChange: (method: string) => void;
+  onPolicyChange: (policyNumber: string) => void;
+  onDueFromMonthChange: (month: string) => void;
+  onDueToMonthChange: (month: string) => void;
+  defaultBranchCode: string;
+}) {
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const policy = customer.policies.find((item) => item.number === form.policyNumber);
+  const installments = Math.max(1, Number(form.installments) || 1);
+  const basicPremium = Number(form.premiumAmount || 0) * installments;
+  const nextDueDate = policy && form.dueTo ? advancePolicyDueDate(form.dueTo, policy.mode) : '';
+  const paymentAccounts = matchingPaymentAccounts(form.paymentMethod, accounts);
+  return <div>
+    <div className="mb-3 rounded-xl border-2 border-[#003399] bg-white px-4 py-3"><p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p><h3 className="mt-1 truncate text-base font-black text-slate-950">{policy?.holderName || customer.name}</h3></div>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <Field label="Policy Number">{policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}</Field>
+      <Field label="Plan &amp; PPT / Table-Term"><input value={policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} • PPT ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : ''} readOnly placeholder="Select a policy" className="field bg-slate-100" /></Field>
+      <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder={defaultBranchCode} className="field" /></Field>
+      <Field label="No. of Installments"><input type="number" min="1" step="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
+      <Field label="Due From (FUP)"><input aria-label="Due From (FUP)" type="month" value={form.dueFrom.slice(0, 7)} onChange={(event) => onDueFromMonthChange(event.target.value)} className="field" /></Field>
+      <Field label="Due To"><input aria-label="Due To" type="month" value={form.dueTo.slice(0, 7)} onChange={(event) => onDueToMonthChange(event.target.value)} className="field" /></Field>
+      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Next Due Date</p><p className="mt-1 text-sm font-black text-[#003399]">{nextDueDate ? formatDate(nextDueDate) : '—'}</p></div>
+      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2 sm:col-span-2"><p className="text-[11px] font-bold text-slate-500">Basic Premium · {installments} × {formatCurrencyPrecise(Number(form.premiumAmount || 0))}</p><p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium)}</p></div>
+    </div>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
+      <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
+      <Field label="Late Fee / Extra Charges (₹)"><input type="number" min="0" step="0.01" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} className="field" /></Field>
+      <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
+      <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Google Pay / UPI</option><option>Cash</option><option>Bank / NetBanking</option><option>Card</option></select></Field>
+      <Field label="Banking &amp; Accounts ledger">{paymentAccounts.length ? <select value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field">{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select> : <div className="field flex items-center text-xs text-slate-500">A {form.paymentMethod} passbook will be created on save.</div>}</Field>
+    </div>
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#003399] px-4 py-3 text-white"><span className="text-xs font-bold text-blue-100">Total Amount · Basic Premium + Late Fee</span><strong className="text-lg font-black">{formatCurrencyPrecise(basicPremium + Number(form.lateFee || 0))}</strong></div>
+    <div className="mt-3 flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><Plus size={15} />Attach Receipt / PDF<input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" /></label>
+        {attachment && <><input aria-label="Custom Document Name" value={attachment.customName} onChange={(event) => onAttachmentNameChange(event.target.value)} className="h-10 w-40 rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" placeholder="Custom document name" /><button onClick={() => setPreviewOpen(true)} className="max-w-48 truncate rounded-full bg-blue-50 px-3 py-2 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2">{attachment.customName || 'Receipt attachment'}</button></>}
+      </div>
+    </div>
+    <button onClick={onSave} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]"><CheckCircle2 size={18} />Save LIC Pay-Out</button>
+    {previewOpen && attachment && <ReceiptAttachmentPreview attachment={attachment} onClose={() => setPreviewOpen(false)} onDelete={onRemoveAttachment} />}
+  </div>;
+}
+
+function ReceiptAttachmentPreview({ attachment, onClose, onDelete }: { attachment: ReceiptAttachment; onClose: () => void; onDelete: () => void }) {
+  const extension = attachment.mimeType === 'application/pdf' ? 'pdf' : attachment.mimeType.split('/')[1] || 'image';
+  const safeName = attachment.customName.trim() || 'Receipt';
+  const downloadName = /\.[a-z0-9]+$/i.test(safeName) ? safeName : `${safeName}.${extension}`;
+  const isImage = attachment.mimeType.startsWith('image/');
+  return <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm sm:p-6">
+    <section role="dialog" aria-modal="true" aria-label="Receipt file preview" className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border-2 border-[#FFD700] bg-white shadow-2xl">
+      <header className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3"><div className="min-w-0"><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">File Preview</p><h3 className="truncate text-sm font-black text-slate-950">{safeName}</h3></div><button onClick={onClose} aria-label="Close preview" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button></header>
+      <div className="min-h-0 flex-1 overflow-auto bg-slate-100 p-3">{isImage ? <img src={attachment.dataUrl} alt={safeName} className="mx-auto max-h-[60vh] max-w-full object-contain" /> : <iframe title={safeName} src={attachment.dataUrl} className="h-[60vh] w-full rounded-lg border border-slate-200 bg-white" />}</div>
+      <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-200 p-3"><a href={attachment.dataUrl} download={downloadName} className="rounded-lg border border-[#003399] px-4 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Download</a><a href={attachment.dataUrl} target="_blank" rel="noreferrer" className="rounded-lg bg-[#003399] px-4 py-2 text-xs font-black text-white hover:bg-[#1E3A8A]">View</a><button onClick={() => { onDelete(); onClose(); }} className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs font-black text-red-700 hover:bg-red-100">Delete</button></footer>
+    </section>
+  </div>;
+}
+
+function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) { return <label className={`block text-xs font-bold text-slate-500 ${wide ? 'sm:col-span-2' : ''}`}>{label}<span className="mt-2 block">{children}</span></label>; }
+
 function BottomNav({ activeTab, onChange }: { activeTab: AppTab; onChange: (tab: AppTab) => void }) {
-  const items: { id: AppTab; label: string; icon: ReactNode }[] = [{ id: 'home', label: 'Home', icon: <HomeIcon size={19} /> }, { id: 'policies', label: 'Family Accounts', icon: <UsersRound size={19} /> }, { id: 'list', label: 'Policy List', icon: <List size={19} /> }, { id: 'print', label: 'Print', icon: <Printer size={19} /> }];
+  const items: { id: AppTab; label: string; icon: ReactNode }[] = [{ id: 'home', label: 'Home', icon: <HomeIcon size={19} /> }, { id: 'policies', label: 'Family Accounts', icon: <UsersRound size={19} /> }, { id: 'list', label: 'Policy List', icon: <List size={19} /> }, { id: 'manage', label: 'Manage', icon: <WalletCards size={19} /> }];
   return <nav className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 shadow-[0_-8px_24px_rgba(15,23,42,0.06)] backdrop-blur"><div className="mx-auto grid max-w-lg grid-cols-4 gap-1">{items.map((item) => <button key={item.id} onClick={() => onChange(item.id)} className={`flex flex-col items-center gap-1 rounded-xl px-2 py-2 text-[10px] font-bold transition ${activeTab === item.id ? 'bg-blue-50 text-[#003399]' : 'text-slate-400 hover:bg-slate-50 hover:text-slate-700'}`}>{item.icon}<span>{item.label}</span></button>)}</div></nav>;
 }
 

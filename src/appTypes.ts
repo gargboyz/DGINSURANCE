@@ -1,4 +1,35 @@
 export type TransactionType = 'payin' | 'payout';
+export type IndirectEntryType = 'income' | 'expense';
+export type EntryTagType = 'none' | 'family' | 'policy';
+export type ReceiptAttachment = { customName: string; mimeType: string; dataUrl: string };
+
+export type IndirectEntry = {
+  id: string;
+  type: IndirectEntryType;
+  date: string;
+  amount: number;
+  source: string;
+  accountId: string;
+  accountName: string;
+  tagType: EntryTagType;
+  familyId?: string;
+  policyNumber?: string;
+  note?: string;
+};
+
+export type AdvisorSettings = {
+  advisorName: string;
+  agentCode: string;
+  defaultCollectingBranchCode: string;
+  receiptFooterContact: string;
+};
+
+export const defaultAdvisorSettings: AdvisorSettings = {
+  advisorName: 'Deepak Garg',
+  agentCode: '04877172',
+  defaultCollectingBranchCode: '164',
+  receiptFooterContact: 'ਹੋਰ ਜਾਣਕਾਰੀ ਲਈ ਸੰਪਰਕ ਕਰੋ: ਦੀਪਕ LIC ਲੌਂਗੋਵਾਲ 94646 30345',
+};
 
 export type Transaction = {
   id: string;
@@ -10,6 +41,7 @@ export type Transaction = {
   transactionId?: string;
   collectingBranchCode?: string;
   paymentMethod?: string;
+  paymentAccountId?: string;
   receiptType?: string;
   installments?: number;
   premiumAmount?: number;
@@ -21,7 +53,9 @@ export type Transaction = {
   dueFrom?: string;
   dueTo?: string;
   updatedFup?: string;
+  receiptAttachment?: ReceiptAttachment;
   createdAt?: string;
+  category?: 'indirect-income' | 'indirect-expense' | 'family-transfer-in' | 'family-transfer-out';
 };
 
 export type Policy = {
@@ -40,6 +74,11 @@ export type Policy = {
   lpd?: string;
   totalInstallments?: number;
   sumAssured?: number;
+  dob?: string;
+  mobile?: string;
+  address?: string;
+  email?: string;
+  customDate?: string;
 };
 
 export type CustomerDocument = {
@@ -64,6 +103,7 @@ export type Customer = {
   documents?: CustomerDocument[];
   policies: Policy[];
   transactions: Transaction[];
+  indirectEntries?: IndirectEntry[];
 };
 
 export type SearchResult = { customer: Customer; policy?: Policy };
@@ -83,12 +123,18 @@ export const installmentsPerYear: Record<string, number> = {
 };
 
 export function addMonthsPreservingDay(value: string, months: number) {
-  const source = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(source.getTime())) return value;
-  const target = new Date(source.getFullYear(), source.getMonth() + months, 1);
-  const finalDay = Math.min(source.getDate(), new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate());
-  target.setDate(finalDay);
-  return target.toISOString().slice(0, 10);
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return value;
+  const [, yearText, monthText, dayText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const source = new Date(Date.UTC(year, month - 1, day));
+  if (month < 1 || month > 12 || source.getUTCFullYear() !== year || source.getUTCMonth() !== month - 1 || source.getUTCDate() !== day) return value;
+  const target = new Date(Date.UTC(year, month - 1 + months, 1));
+  const finalDay = Math.min(day, new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate());
+  target.setUTCDate(finalDay);
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-${String(target.getUTCDate()).padStart(2, '0')}`;
 }
 
 export function addYearsPreservingDay(value: string, years: number) {

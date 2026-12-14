@@ -1,0 +1,109 @@
+import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type IndirectEntry } from '@/appTypes';
+
+const STORAGE_KEY = 'dg-insurance-manage-data';
+const defaultExpenseCategories = ['Printing & Stationery', 'Fuel/Travel', 'Refreshment', 'Mobile/Internet', 'Office Maintenance'];
+const defaultIncomeCategories = ['LIC Commission', 'Renewal Bonus', 'Bank Interest', 'Misc Income'];
+const cashAccount: FinancialAccount = { id: 'cash', kind: 'cash', name: 'Cash' };
+
+export type AccountKind = 'cash' | 'bank' | 'credit-card' | 'debit-card' | 'upi';
+export type FinancialAccount = {
+  id: string;
+  kind: AccountKind;
+  name: string;
+  holderName?: string;
+  accountNumber?: string;
+  ifsc?: string;
+  bankName?: string;
+  branchName?: string;
+  upiId?: string;
+};
+export type AccountLedgerEntry = {
+  id: string;
+  accountId: string;
+  date: string;
+  direction: 'credit' | 'debit';
+  amount: number;
+  description: string;
+};
+export type ManageData = {
+  accounts: FinancialAccount[];
+  accountEntries: AccountLedgerEntry[];
+  indirectEntries: IndirectEntry[];
+  expenseCategories: string[];
+  incomeCategories: string[];
+  settings: AdvisorSettings;
+};
+
+const accountKinds: AccountKind[] = ['cash', 'bank', 'credit-card', 'debit-card', 'upi'];
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function normalizeManageData(value: unknown, customers: Customer[]): ManageData | null {
+  if (!isRecord(value) || !Array.isArray(value.accounts) || !Array.isArray(value.accountEntries) || !Array.isArray(value.indirectEntries) || !isRecord(value.settings)) return null;
+  const accounts = value.accounts.filter((account): account is FinancialAccount => isRecord(account) && typeof account.id === 'string' && typeof account.name === 'string' && accountKinds.includes(account.kind as AccountKind));
+  if (accounts.length !== value.accounts.length) return null;
+  const settings = { ...defaultAdvisorSettings, ...value.settings };
+  const settingKeys: (keyof AdvisorSettings)[] = ['advisorName', 'agentCode', 'defaultCollectingBranchCode', 'receiptFooterContact'];
+  if (!settingKeys.every((key) => typeof settings[key] === 'string')) return null;
+  const accountEntries = value.accountEntries.filter((entry): entry is AccountLedgerEntry => isRecord(entry) && typeof entry.id === 'string' && typeof entry.accountId === 'string' && typeof entry.date === 'string' && (entry.direction === 'credit' || entry.direction === 'debit') && typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount >= 0 && typeof entry.description === 'string');
+  if (accountEntries.length !== value.accountEntries.length) return null;
+  const indirectEntries = value.indirectEntries.filter((entry): entry is IndirectEntry => isRecord(entry) && typeof entry.id === 'string' && (entry.type === 'income' || entry.type === 'expense') && typeof entry.date === 'string' && typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount >= 0 && typeof entry.source === 'string' && typeof entry.accountId === 'string' && typeof entry.accountName === 'string' && (entry.tagType === 'none' || entry.tagType === 'family' || entry.tagType === 'policy') && (entry.familyId === undefined || typeof entry.familyId === 'string') && (entry.policyNumber === undefined || typeof entry.policyNumber === 'string') && (entry.note === undefined || typeof entry.note === 'string'));
+  if (indirectEntries.length !== value.indirectEntries.length) return null;
+  const accountIds = new Set([cashAccount.id, ...accounts.map((account) => account.id)]);
+  if (accountEntries.some((entry) => !accountIds.has(entry.accountId)) || indirectEntries.some((entry) => !accountIds.has(entry.accountId))) return null;
+  const linkedEntries = customers.flatMap((customer) => customer.indirectEntries ?? []);
+  const byId = new Map([...indirectEntries, ...linkedEntries].map((entry) => [entry.id, entry]));
+  return {
+    accounts: [cashAccount, ...accounts.filter((account) => account.id !== cashAccount.id)],
+    accountEntries,
+    indirectEntries: [...byId.values()],
+    expenseCategories: Array.isArray(value.expenseCategories) ? value.expenseCategories.filter((item): item is string => typeof item === 'string') : defaultExpenseCategories,
+    incomeCategories: Array.isArray(value.incomeCategories) ? value.incomeCategories.filter((item): item is string => typeof item === 'string') : defaultIncomeCategories,
+    settings: settings as AdvisorSettings,
+  };
+}
+
+export function loadManageData(customers: Customer[]): ManageData {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      const normalized = normalizeManageData(JSON.parse(saved) as unknown, customers);
+      if (normalized) return normalized;
+      console.error('Saved Manage data is invalid. Starting with default Manage data.');
+    }
+  } catch (error) {
+    console.error('Unable to read saved Manage data.', error);
+  }
+  const cashEntries = customers.flatMap((customer) => customer.transactions
+    .filter((transaction) => transaction.paymentMethod?.toLowerCase() === 'cash' && !transaction.category)
+    .map((transaction) => ({
+      id: `legacy-${customer.id}-${transaction.id}`,
+      accountId: cashAccount.id,
+      date: transaction.date,
+      direction: transaction.type === 'payin' ? 'credit' as const : 'debit' as const,
+      amount: transaction.amount,
+      description: `${transaction.type === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${customer.name} · Policy ${transaction.policyNumber}`,
+    })));
+  return {
+    accounts: [cashAccount],
+    accountEntries: cashEntries,
+    indirectEntries: customers.flatMap((customer) => customer.indirectEntries ?? []),
+    expenseCategories: defaultExpenseCategories,
+    incomeCategories: defaultIncomeCategories,
+    settings: defaultAdvisorSettings,
+  };
+}
+
+export function isValidBackup(value: unknown): value is { customers: Customer[]; manageData: ManageData } {
+  if (!isRecord(value) || !Array.isArray(value.customers)) return false;
+  const customers = value.customers.every((customer) => {
+    if (!isRecord(customer) || typeof customer.id !== 'string' || typeof customer.name !== 'string' || typeof customer.phone !== 'string' || typeof customer.city !== 'string' || !Array.isArray(customer.policies) || !Array.isArray(customer.transactions)) return false;
+    const policiesValid = customer.policies.every((policy) => isRecord(policy) && typeof policy.number === 'string' && typeof policy.plan === 'string' && typeof policy.mode === 'string' && typeof policy.doc === 'string' && typeof policy.premium === 'number' && Number.isFinite(policy.premium) && typeof policy.nextDue === 'string');
+    const transactionsValid = customer.transactions.every((transaction) => isRecord(transaction) && typeof transaction.id === 'string' && (transaction.type === 'payin' || transaction.type === 'payout') && typeof transaction.amount === 'number' && Number.isFinite(transaction.amount) && typeof transaction.date === 'string' && typeof transaction.remarks === 'string' && typeof transaction.policyNumber === 'string' && (transaction.category === undefined || transaction.category === 'indirect-income' || transaction.category === 'indirect-expense' || transaction.category === 'family-transfer-in' || transaction.category === 'family-transfer-out'));
+    const entriesValid = customer.indirectEntries === undefined || Array.isArray(customer.indirectEntries) && customer.indirectEntries.every((entry) => isRecord(entry) && typeof entry.id === 'string' && (entry.type === 'income' || entry.type === 'expense') && typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount >= 0 && typeof entry.source === 'string' && typeof entry.date === 'string' && typeof entry.accountId === 'string' && typeof entry.accountName === 'string' && (entry.tagType === 'none' || entry.tagType === 'family' || entry.tagType === 'policy') && (entry.familyId === undefined || typeof entry.familyId === 'string') && (entry.policyNumber === undefined || typeof entry.policyNumber === 'string') && (entry.note === undefined || typeof entry.note === 'string'));
+    return policiesValid && transactionsValid && entriesValid;
+  });
+  return customers && normalizeManageData(value.manageData, value.customers as Customer[]) !== null;
+}
