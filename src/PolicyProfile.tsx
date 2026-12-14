@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowUpFromLine, CalendarDays, ChevronDown, ChevronUp, Pencil, ReceiptText, Save, Trash2 } from 'lucide-react';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { LICReceiptModal } from '@/LICReceiptModal';
+import { formatAmountInput, formatCurrency } from '@/lib/money';
 
 export type PolicyPageChange = (title: string | null, onBack?: () => void) => void;
 export type PolicyFamilyFields = { customerId: string; name: string; phone: string; address: string; pinCode: string; email: string };
@@ -17,7 +18,7 @@ type PolicyFormProps = {
 
 const modes = ['Monthly', 'Quarterly', 'Half-yearly', 'Yearly'];
 const modeCodes: Record<string, string> = { Monthly: 'MLY', Quarterly: 'QLY', 'Half-yearly': 'HLY', Yearly: 'YLY' };
-const currency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
+const currency = formatCurrency;
 const displayDate = (value?: string) => value && /^\d{4}-\d{2}-\d{2}$/.test(value)
   ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`))
   : '—';
@@ -69,8 +70,8 @@ function initialValues(policy?: Policy) {
     nextDue: policy?.nextDue || policy?.lpd || '',
     maturity: policy?.dom || '',
     mode,
-    premium: policy ? String(policy.premium) : '',
-    sumAssured: policy?.sumAssured ? String(policy.sumAssured) : '',
+    premium: policy ? formatAmountInput(String(policy.premium)) : '',
+    sumAssured: policy?.sumAssured ? formatAmountInput(String(policy.sumAssured)) : '',
     servicingBranchCode: policy?.servicingBranchCode || '',
     dob: isoToDob(policy?.dob),
     mobile: policy?.mobile || '',
@@ -93,6 +94,12 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
   const [familyEmail, setFamilyEmail] = useState(family?.email || '');
   const [formError, setFormError] = useState('');
   const currentYear = new Date().getFullYear();
+  const commitAmount = (key: 'premium' | 'sumAssured', value: string) => update(key, formatAmountInput(value));
+  const formatOnEnter = (key: 'premium' | 'sumAssured') => (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    commitAmount(key, event.currentTarget.value);
+    event.currentTarget.blur();
+  };
   const update = (key: keyof ReturnType<typeof initialValues>, value: string) => setValues((current) => {
     const next = { ...current, [key]: value };
     if (key === 'doc' || key === 'term' || key === 'ppt' || key === 'mode') {
@@ -113,10 +120,15 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
       setFormError('Enter a valid DOB in DD/MM/YYYY format.');
       return;
     }
+    const premium = Number(values.premium || 0);
+    const sumAssured = values.sumAssured ? Number(values.sumAssured) : undefined;
+    if (!Number.isFinite(premium) || premium < 0 || (sumAssured !== undefined && (!Number.isFinite(sumAssured) || sumAssured < 0))) {
+      setFormError('Premium and sum assured must be non-negative amounts.');
+      return;
+    }
     setFormError('');
     const term = Number(values.term) || 0;
     const ppt = Number(values.ppt) || 0;
-    const premium = Number(values.premium) || 0;
     const policyRecord: Policy = {
       ...(policy ?? { number: '', plan: 'LIC Policy', mode: 'Yearly', doc: '', premium: 0, nextDue: '' }),
       number: values.number.trim(),
@@ -132,7 +144,7 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
       dom: values.maturity,
       lpd: values.nextDue,
       totalInstallments: Math.max(0, ppt * ({ Monthly: 12, Quarterly: 4, 'Half-yearly': 2, Yearly: 1 }[values.mode] || 1)),
-      sumAssured: values.sumAssured ? Number(values.sumAssured) : undefined,
+      sumAssured,
       servicingBranchCode: values.servicingBranchCode.trim(),
       dob: values.dob ? parseDob(values.dob) : '',
       mobile: values.mobile.trim(),
@@ -186,9 +198,9 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
           <label className="block text-xs font-bold text-slate-600">Next Due (FUP)<input type="date" value={values.nextDue} onChange={(event) => update('nextDue', event.target.value)} className="field mt-2" /></label>
           {!directEntry && <label className="block text-xs font-bold text-slate-600">Maturity date<input type="date" value={values.maturity} onChange={(event) => update('maturity', event.target.value)} className="field mt-2" /></label>}
           {!directEntry && <label className="block text-xs font-bold text-slate-600">Custom date<input type="date" value={values.customDate} onChange={(event) => update('customDate', event.target.value)} className="field mt-2" /></label>}
-          <label className="block text-xs font-bold text-slate-600">Basic Premium (₹)<input type="number" min="0" value={values.premium} onChange={(event) => update('premium', event.target.value)} className="field mt-2" /></label>
+          <label className="block text-xs font-bold text-slate-600">Basic Premium (₹)<input type="text" inputMode="decimal" value={values.premium} onChange={(event) => update('premium', event.target.value)} onBlur={(event) => commitAmount('premium', event.currentTarget.value)} onKeyDown={formatOnEnter('premium')} className="field mt-2" /></label>
           <label className="block text-xs font-bold text-slate-600">Branch Code<input value={values.servicingBranchCode} onChange={(event) => update('servicingBranchCode', event.target.value)} className="field mt-2" /></label>
-          {!directEntry && <label className="block text-xs font-bold text-slate-600">Sum assured (₹)<input type="number" min="0" value={values.sumAssured} onChange={(event) => update('sumAssured', event.target.value)} className="field mt-2" /></label>}
+          {!directEntry && <label className="block text-xs font-bold text-slate-600">Sum assured (₹)<input type="text" inputMode="decimal" value={values.sumAssured} onChange={(event) => update('sumAssured', event.target.value)} onBlur={(event) => commitAmount('sumAssured', event.currentTarget.value)} onKeyDown={formatOnEnter('sumAssured')} className="field mt-2" /></label>}
         </div>
         {formError && <p role="alert" className="text-sm font-bold text-red-600">{formError}</p>}
         <div className="flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end">

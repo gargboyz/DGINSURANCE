@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab, ReopenAppScreen } from '@/ManageTab';
 import { isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
+import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { supabase } from '@/lib/supabaseClient';
 import {
   Activity,
@@ -123,8 +124,7 @@ const emptyForm = (branchCode = '164'): FormState => ({
   amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '',
 });
 
-const formatCurrency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
-const formatCurrencyPrecise = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+const formatCurrencyPrecise = formatCurrency;
 const formatDate = (value: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`));
 const toLocalDateString = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const getMonthRange = (month: string) => {
@@ -529,6 +529,59 @@ function App() {
     setToast(synced ? 'Cloud sync completed.' : 'Cloud sync is unavailable. Changes remain saved locally.');
   }, [syncToCloud]);
 
+  const clearAllCustomerData = useCallback(async () => {
+    const emptyCustomers: Customer[] = [];
+    const currentState = appStateRef.current;
+    const transactionIds = new Set(currentState.customers.flatMap((customer) => customer.transactions.map((transaction) => transaction.id)));
+    const taggedEntries = [
+      ...currentState.manageData.indirectEntries,
+      ...currentState.customers.flatMap((customer) => customer.indirectEntries ?? []),
+    ].filter((entry) => entry.tagType !== 'none' || entry.familyId || entry.policyNumber);
+    const taggedEntryIds = new Set(taggedEntries.map((entry) => entry.id));
+    const linkedLedgerIds = new Set([
+      ...[...transactionIds].map((id) => `account-entry-${id}`),
+      ...currentState.customers.flatMap((customer) => customer.transactions.map((transaction) => `legacy-${customer.id}-${transaction.id}`)),
+      ...[...taggedEntryIds].map((id) => `account-entry-${id}`),
+    ]);
+    const resetManageData: ManageData = {
+      ...currentState.manageData,
+      accountEntries: currentState.manageData.accountEntries.filter((entry) => !entry.id.startsWith('legacy-') && !linkedLedgerIds.has(entry.id)),
+      indirectEntries: currentState.manageData.indirectEntries.filter((entry) => !taggedEntryIds.has(entry.id)),
+    };
+    const snapshot = { customers: emptyCustomers, manageData: resetManageData };
+    appStateRef.current = snapshot;
+    previousPersistedStateRef.current = snapshot;
+    stateVersionRef.current += 1;
+    setCustomers(emptyCustomers);
+    setManageData(resetManageData);
+    setProfileCustomerId(null);
+    setLedgerCustomerId(null);
+    setSelectedTransactionCustomerId(null);
+    setTransactionType(null);
+    setSubPage(null);
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+
+    const updatedAt = new Date().toISOString();
+    localUpdatedAtRef.current = updatedAt;
+    let localSaved = true;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(emptyCustomers));
+      localStorage.setItem(SYNC_UPDATED_AT_KEY, updatedAt);
+    } catch (error) {
+      localSaved = false;
+      console.error('Unable to persist the customer data reset locally.', error);
+    }
+
+    if (!cloudInitializedRef.current) {
+      localChangedDuringInitRef.current = true;
+      return { localSaved, cloudSynced: false };
+    }
+    return { localSaved, cloudSynced: await syncToCloud() };
+  }, [syncToCloud]);
+
   const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
     setTransactionType(type);
     setTransactionQuery('');
@@ -537,7 +590,7 @@ function App() {
     const paymentMethod = type === 'payout' ? 'Google Pay / UPI' : 'UPI / GPay';
     const paymentAccountId = matchingPaymentAccounts(paymentMethod, manageData.accounts)[0]?.id ?? '';
     const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
-    setForm({ ...emptyForm(manageData.settings.defaultCollectingBranchCode), paymentMethod, paymentAccountId, policyNumber: policyNumber ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: type === 'payout' && policy?.premium ? String(policy.premium) : '', dueFrom, dueTo: dueFrom });
+    setForm({ ...emptyForm(manageData.settings.defaultCollectingBranchCode), paymentMethod, paymentAccountId, policyNumber: policyNumber ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: type === 'payout' && policy?.premium ? formatAmountInput(String(policy.premium)) : '', dueFrom, dueTo: dueFrom });
     setReceiptAttachment(null);
   };
 
@@ -545,22 +598,29 @@ function App() {
     setSelectedTransactionCustomerId(result.customer.id);
     const policy = result.policy ?? result.customer.policies[0];
     const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
-    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: transactionType === 'payout' && policy?.premium ? String(policy.premium) : current.premiumAmount, dueFrom, dueTo: dueFrom }));
+    setForm((current) => ({ ...current, policyNumber: policy?.number ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: transactionType === 'payout' && policy?.premium ? formatAmountInput(String(policy.premium)) : current.premiumAmount, dueFrom, dueTo: dueFrom }));
     setTransactionQuery('');
   };
 
   const changeSelectedPolicy = (policyNumber: string) => {
     const policy = transactionCustomer?.policies.find((item) => item.number === policyNumber);
     const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
-    setForm((current) => ({ ...current, policyNumber, collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: policy?.premium ? String(policy.premium) : '', dueFrom, dueTo: policy ? advancePolicyDueDate(dueFrom, policy.mode, Math.max(1, Number(current.installments) || 1) - 1) : '' }));
+    setForm((current) => ({ ...current, policyNumber, collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: policy?.premium ? formatAmountInput(String(policy.premium)) : '', dueFrom, dueTo: policy ? advancePolicyDueDate(dueFrom, policy.mode, Math.max(1, Number(current.installments) || 1) - 1) : '' }));
   };
 
   const saveTransaction = () => {
     if (!transactionType || !transactionCustomer || !form.policyNumber) return;
     const installments = Math.max(1, Number(form.installments) || 1);
+    const premiumAmount = Number(form.premiumAmount || 0);
+    const lateFee = Number(form.lateFee || 0);
+    const extraCharges = Number(form.extraCharges || 0);
+    if (transactionType === 'payout' && [premiumAmount, lateFee, extraCharges].some((value) => !Number.isFinite(value) || value < 0)) {
+      setToast('Premium, late fee, and extra charges must be non-negative amounts.');
+      return;
+    }
     const amount = transactionType === 'payin'
       ? Number(form.amount)
-      : Number(form.premiumAmount || 0) * installments + Number(form.lateFee || 0);
+      : premiumAmount * installments + lateFee;
     if (!amount || amount <= 0) {
       setToast('Enter an amount before saving the transaction.');
       return;
@@ -591,7 +651,7 @@ function App() {
     }
     const newTransaction: Transaction = transactionType === 'payin'
       ? { id: `tx-${Date.now()}`, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
-      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount: Number(form.premiumAmount) || 0, lateFee: Number(form.lateFee) || 0, extraCharges: 0, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
+      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     setCustomers((current) => current.map((customer) => {
       if (customer.id !== transactionCustomer.id) return customer;
       const policies = transactionType === 'payout'
@@ -720,7 +780,7 @@ function App() {
           setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
         }} onPageChange={handlePageChange} receiptSettings={manageData.settings} /></div>}
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
-        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
+        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} onClearAllData={clearAllCustomerData} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={() => setIsAppLocked(true)} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
@@ -995,11 +1055,17 @@ function TransactionModal({ type, query, setQuery, results, customer, form, upda
 
 function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string }) {
   const isPayin = type === 'payin';
+  const commitAmount = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges', value: string) => updateForm(key, formatAmountInput(value));
+  const formatOnEnter = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges') => (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    commitAmount(key, event.currentTarget.value);
+    event.currentTarget.blur();
+  };
   return <div>
     <div className="mb-5 flex items-center gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#003399] text-white"><UserRound size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black">{customer.name}</p><p className="mt-1 truncate text-xs text-slate-500">{customer.phone} · {customer.city}</p></div><span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">Selected</span></div>
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Policy number"><select value={form.policyNumber} onChange={(event) => { const selected = customer.policies.find((policy) => policy.number === event.target.value); updateForm('policyNumber', event.target.value); if (!isPayin) { updateForm('collectingBranchCode', selected?.servicingBranchCode || defaultBranchCode); updateForm('premiumAmount', selected?.premium ? String(selected.premium) : ''); } }} className="field"><option value="">Choose policy</option>{customer.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.plan}</option>)}</select></Field>
-      {isPayin ? <Field label="Amount (₹)"><input type="number" min="1" value={form.amount} onChange={(event) => updateForm('amount', event.target.value)} placeholder="e.g. 12000" className="field" /></Field> : <Field label="Transaction ID (optional)"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Auto-generated 8-digit ID if blank" className="field" /></Field>}
+      {isPayin ? <Field label="Amount (₹)"><input type="text" inputMode="decimal" value={form.amount} onChange={(event) => updateForm('amount', event.target.value)} onBlur={(event) => commitAmount('amount', event.currentTarget.value)} onKeyDown={formatOnEnter('amount')} placeholder="e.g. 12000.00" className="field" /></Field> : <Field label="Transaction ID (optional)"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Auto-generated 8-digit ID if blank" className="field" /></Field>}
       {!isPayin && <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder="164" className="field" /></Field>}
       <Field label={isPayin ? 'Date' : 'Payment date'}><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       {!isPayin && <Field label="Payment time"><input type="time" step="1" value={form.paymentTime} onChange={(event) => updateForm('paymentTime', event.target.value)} className="field" /></Field>}
@@ -1015,9 +1081,9 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Number of installments"><input type="number" min="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
-        <Field label="Basic premium (₹)"><input type="number" min="0" value={form.premiumAmount} onChange={(event) => updateForm('premiumAmount', event.target.value)} placeholder="0.00" className="field" /></Field>
-        <Field label="Late fee (₹)"><input type="number" min="0" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} className="field" /></Field>
-        <Field label="Extra charges / GST (₹)"><input type="number" min="0" value={form.extraCharges} onChange={(event) => updateForm('extraCharges', event.target.value)} className="field" /></Field>
+        <Field label="Basic premium (₹)"><input type="text" inputMode="decimal" value={form.premiumAmount} onChange={(event) => updateForm('premiumAmount', event.target.value)} onBlur={(event) => commitAmount('premiumAmount', event.currentTarget.value)} onKeyDown={formatOnEnter('premiumAmount')} placeholder="0.00" className="field" /></Field>
+        <Field label="Late fee (₹)"><input type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitAmount('lateFee', event.currentTarget.value)} onKeyDown={formatOnEnter('lateFee')} className="field" /></Field>
+        <Field label="Extra charges / GST (₹)"><input type="text" inputMode="decimal" value={form.extraCharges} onChange={(event) => updateForm('extraCharges', event.target.value)} onBlur={(event) => commitAmount('extraCharges', event.currentTarget.value)} onKeyDown={formatOnEnter('extraCharges')} className="field" /></Field>
       </div>
     </>}
     {isPayin && <p className="mt-4 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-500">This collection will be added to {customer.name}'s Pay-In immediately.</p>}
@@ -1081,6 +1147,12 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
   defaultBranchCode: string;
 }) {
   const [previewOpen, setPreviewOpen] = useState(false);
+  const commitLateFee = (value: string) => updateForm('lateFee', formatAmountInput(value));
+  const formatLateFeeOnEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    commitLateFee(event.currentTarget.value);
+    event.currentTarget.blur();
+  };
   const policy = customer.policies.find((item) => item.number === form.policyNumber);
   const installments = Math.max(1, Number(form.installments) || 1);
   const basicPremium = Number(form.premiumAmount || 0) * installments;
@@ -1101,7 +1173,7 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
     <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
-      <Field label="Late Fee / Extra Charges (₹)"><input type="number" min="0" step="0.01" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} className="field" /></Field>
+      <Field label="Late Fee / Extra Charges (₹)"><input type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field" /></Field>
       <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
       <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Google Pay / UPI</option><option>Cash</option><option>Bank / NetBanking</option><option>Card</option></select></Field>
       <Field label="Banking &amp; Accounts ledger">{paymentAccounts.length ? <select value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field">{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select> : <div className="field flex items-center text-xs text-slate-500">A {form.paymentMethod} passbook will be created on save.</div>}</Field>

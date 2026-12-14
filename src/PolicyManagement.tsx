@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   ArrowLeft,
   CalendarDays,
@@ -21,10 +21,12 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { addMonthsPreservingDay, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
+import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
 type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
-type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings };
+type ClearDataResult = { localSaved: boolean; cloudSynced: boolean };
+type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings; onClearAllData?: () => Promise<ClearDataResult> };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
 type FamilyForm = { name: string; relation: string; address: string; pinCode: string; phone: string; email: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
@@ -34,8 +36,8 @@ type PolicyRecord = { customer: Customer; policy: Policy };
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
+const importModeNames: Record<string, string> = { YLY: 'Yearly', HLY: 'Half-yearly', QLY: 'Quarterly', MLY: 'Monthly' };
 const currentDate = () => new Date().toISOString().slice(0, 10);
-const formatCurrency = (value: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(value);
 const formatShortDate = (value: string) => value ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${value}T00:00:00`)) : '—';
 const addressOf = (customer: Customer) => customer.address || customer.city || 'Address not added';
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
@@ -71,7 +73,7 @@ function draftFromPolicy(policy: Policy, fallbackHolder: string): PolicyDraft {
   const ppt = policy.ppt ?? 25;
   const mode = policy.mode || 'Yearly';
   const schedule = calculatePolicyDates(policy.doc, term, ppt, mode);
-  return { number: policy.number, holderName: policy.holderName || fallbackHolder, planNumber: policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '', term: String(term), ppt: String(ppt), doc: policy.doc, dom: policy.dom || schedule.dom, lpd: policy.lpd || schedule.lpd, mode, basicPremium: String(policy.premium || ''), sumAssured: policy.sumAssured ? String(policy.sumAssured) : '', dob: dobFromIso(policy.dob || '') };
+  return { number: policy.number, holderName: policy.holderName || fallbackHolder, planNumber: policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '', term: String(term), ppt: String(ppt), doc: policy.doc, dom: policy.dom || schedule.dom, lpd: policy.lpd || schedule.lpd, mode, basicPremium: policy.premium ? formatAmountInput(String(policy.premium)) : '', sumAssured: policy.sumAssured ? formatAmountInput(String(policy.sumAssured)) : '', dob: dobFromIso(policy.dob || '') };
 }
 
 function policyFromDraft(draft: PolicyDraft): Policy {
@@ -258,17 +260,30 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeSearch, setMergeSearch] = useState('');
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
+  const [amountError, setAmountError] = useState('');
   const available = customers.flatMap((item) => item.policies.map((policy) => ({ customer: item, policy }))).filter(({ customer: item, policy }) => item.id !== customer?.id && (!mergeSearch.trim() || `${item.name} ${policyText(policy)}`.toLowerCase().includes(mergeSearch.trim().toLowerCase())));
   const update = (key: keyof Omit<FamilyForm, 'policies'>, value: string) => setForm((current) => ({ ...current, [key]: value }));
-  const updatePolicy = (index: number, key: keyof PolicyDraft, value: string) => setForm((current) => ({ ...current, policies: current.policies.map((policy, itemIndex) => itemIndex === index ? updateDraft(policy, key, value) : policy) }));
+  const updatePolicy = (index: number, key: keyof PolicyDraft, value: string) => {
+    setAmountError('');
+    setForm((current) => ({ ...current, policies: current.policies.map((policy, itemIndex) => itemIndex === index ? updateDraft(policy, key, value) : policy) }));
+  };
+  const save = () => {
+    const invalidAmount = !personalOnly && form.policies.some((policy) => [policy.basicPremium, policy.sumAssured].some((value) => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0)));
+    if (invalidAmount) {
+      setAmountError('Premium and sum assured must be non-negative amounts.');
+      return;
+    }
+    setAmountError('');
+    onSave(form, personalOnly ? [] : mergeNumbers);
+  };
   const personalFields = <section><SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Main party name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field><Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field><Field label="Mobile number"><input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="field" /></Field><Field label="Pin code"><input value={form.pinCode} onChange={(event) => update('pinCode', event.target.value)} placeholder="143001" className="field" /></Field><Field label="Full address (village / mohalla, P.O., district)" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="Village / Mohalla, Post Office, District" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field><Field label="Email ID (optional)" wide><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field></div></section>;
   const policyFields = <section><SectionHeading number="02" title="Link / add policies" text="Merge existing policies or add new policy details under this family." /><button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Merge Existing Policies {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>{mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search available policies" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div><div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div></div>}<div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div><button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button></section>;
-  const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div><div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={() => onSave(form, personalOnly ? [] : mergeNumbers)} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
+  const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
 
-export function PolicyListView({ customers, onUpdate, onToast, onStartTransaction, onPageChange, receiptSettings }: ViewProps) {
+export function PolicyListView({ customers, onUpdate, onToast, onStartTransaction, onPageChange, receiptSettings, onClearAllData }: ViewProps) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
   const [mode, setMode] = useState('all');
@@ -279,6 +294,7 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const allPolicies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy }))), [customers]);
@@ -367,11 +383,11 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
       const chunk = additions.filter(({ index }) => index >= start && index < end);
       if (chunk.length) {
         const policies = chunk.map(({ row }) => {
-          const mode = modes.includes(row.mode) ? row.mode : 'Yearly';
+          const mode = importModeNames[row.mode] || (modes.includes(row.mode) ? row.mode : 'Yearly');
           const term = Number(row.term) || 25;
           const ppt = Number(row.ppt) || term;
           const schedule = calculatePolicyDates(row.doc, term, ppt, mode);
-          const nextDue = row.nextDue;
+          const nextDue = row.nextDue || schedule.lpd;
           return {
             number: row.number,
             holderName: row.holderName,
@@ -421,12 +437,33 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
     }
     return { added: additions.length, duplicates, invalidRows };
   };
+  const clearAllData = async () => {
+    if (!onClearAllData) return;
+    const result = await onClearAllData();
+    setIsResetConfirmOpen(false);
+    setQuery('');
+    setStatus('all');
+    setMode('all');
+    setPlan('all');
+    setDateType('fup');
+    setFromDate('');
+    setToDate('');
+    setIsSearchOpen(false);
+    setIsFilterOpen(false);
+    if (!result.localSaved) {
+      onToast('Customer data was cleared, but local storage could not be updated. Check browser storage permissions.');
+    } else if (result.cloudSynced) {
+      onToast('Family, policy, and linked ledger data were cleared and synced to Supabase.');
+    } else {
+      onToast('Customer data was cleared locally. Cloud sync is unavailable; it will retry when connected.');
+    }
+  };
 
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>
-    <div className="mb-5 flex items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div>
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="flex flex-wrap gap-2">{onClearAllData && <button onClick={() => setIsResetConfirmOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-3 text-xs font-black text-red-700 transition hover:bg-red-50 sm:px-4">Reset / Clear All Demo &amp; Imported Policies</button>}<button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div></div>
     <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <SummaryCount label="Total Policies" value={allPolicies.length} />
@@ -453,6 +490,10 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
     <div className="space-y-3">{filtered.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => openProfile(record)} />)}{!filtered.length && <EmptyState icon={<FileText size={28} />} title="No policies match these filters" text="Try changing the search or filters, or add a new policy." />}</div>
     <button onClick={openAdd} aria-label="Add New Policy" title="Add New Policy" className="fixed bottom-24 right-5 z-20 grid h-14 w-14 place-items-center rounded-full border-2 border-[#FFD700] bg-[#003399] text-white shadow-[0_0_16px_rgba(250,204,21,0.5)] transition hover:scale-105 hover:bg-[#1E3A8A] sm:right-8"><Plus size={27} /></button>
     {isImportOpen && <PolicyImportModal onClose={() => setIsImportOpen(false)} onImport={importPolicies} />}
+    {isResetConfirmOpen && <ModalShell title="Reset / Clear All Demo & Imported Policies" eyebrow="Permanent data reset" onClose={() => setIsResetConfirmOpen(false)}>
+      <p className="text-sm leading-6 text-slate-700">This will permanently remove every family account, policy, customer transaction, and related family/policy-tagged ledger entry from this device and the connected Supabase store. Account definitions, settings, untagged Manage entries, and unrelated ledger entries will be retained.</p>
+      <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end"><button onClick={() => setIsResetConfirmOpen(false)} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button onClick={() => void clearAllData()} className="rounded-xl bg-red-700 px-5 py-3 text-sm font-black text-white hover:bg-red-800">Clear Family &amp; Policy Data</button></div>
+    </ModalShell>}
   </section>;
 }
 
@@ -495,7 +536,7 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
       const extension = file.name.split('.').pop()?.toLowerCase();
       const parsed = extension === 'pdf'
         ? await parsePdf(buffer, (current, total) => setProgress(4 + Math.round(current / total * 56)))
-        : extension === 'txt'
+        : extension === 'txt' || extension === 'csv'
           ? parseDelimitedText(new TextDecoder().decode(buffer))
           : parseWorkbook(buffer);
       setBatch(parsed);
@@ -545,14 +586,14 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
       {summary.invalidRows.length > 0 && <details className="mt-3 rounded-2xl border border-red-200 bg-red-50 p-4"><summary className="cursor-pointer text-sm font-black text-red-700">Invalid rows ({summary.invalidRows.length})</summary><div className="mt-3 max-h-40 space-y-2 overflow-y-auto">{summary.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-red-700">{row}</p>)}</div></details>}
       <div className="mt-6 flex justify-end"><button onClick={onClose} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-6 py-3 text-sm font-black text-white hover:bg-[#1E3A8A]">Done</button></div>
     </> : <>
-      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy Number and Policyholder Name are required. Plan, DOC, FUP, Mode, Premium, Branch, DOB, and Mobile are optional. Missing DOB and Mobile stay blank.</p></div>
+      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy Number and Policyholder Name are required. Plan, DOC, FUP, Mode, InstPrem, and Branch are optional. DOB and Mobile are not imported and stay blank.</p></div>
       <label className={`mt-5 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-6 text-sm font-black text-[#003399] transition hover:bg-blue-50 ${busy ? 'pointer-events-none opacity-60' : ''}`}><UploadCloud size={20} />{fileName || 'Choose import file'}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf" onChange={handleFile} disabled={busy} className="hidden" /></label>
       {phase === 'parsing' && <ImportProgress progress={progress} label="Reading import file..." />}
       {phase === 'importing' && <ImportProgress progress={progress} label={`Importing policies... ${progressCount} / ${progressTotal}`} />}
       {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
       {batch && (batch.rows.length > 0 || batch.invalidRows.length > 0) && <div className="mt-4 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">{batch.rows.length} valid policy rows{batch.invalidRows.length ? ` · ${batch.invalidRows.length} invalid rows` : ''}{batch.branchCode ? ` · Branch Code ${batch.branchCode}` : ''}</div>}
       {!!batch?.invalidRows.length && <details className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3"><summary className="cursor-pointer text-xs font-black text-amber-800">{batch.invalidRows.length} rows missing a policy number or holder name</summary><div className="mt-2 max-h-32 space-y-1 overflow-y-auto">{batch.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-amber-800">{row}</p>)}</div></details>}
-      {!!batch?.rows.length && <div className="mt-5 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[850px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">Premium</th><th className="px-3 py-3 font-black">DOB</th></tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 10).map((row, index) => <tr key={`${row.number}-${row.holderName}-${index}`}><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td></tr>)}</tbody></table>{batch.rows.length > 10 && <p className="px-3 py-3 text-xs text-slate-500">Showing first 10 of {batch.rows.length} rows.</p>}</div>}
+      {!!batch?.rows.length && <div className="mt-5 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 10).map((row, index) => <tr key={`${row.number}-${row.holderName}-${index}`}><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table>{batch.rows.length > 10 && <p className="px-3 py-3 text-xs text-slate-500">Showing first 10 of {batch.rows.length} rows.</p>}</div>}
       <ModalActions onClose={onClose} primary={phase === 'importing' ? 'Importing...' : `Import ${batch?.rows.length || ''} Policies`} onPrimary={() => void startImport()} disabled={busy || !batch || total === 0} />
     </>}
   </ModalShell>;
@@ -603,6 +644,10 @@ function parseDelimitedText(text: string): PolicyImportBatch {
   });
   if (headerIndex < 0) return parseLicDueListText(source, branchCode);
   const headerLine = lines[headerIndex];
+  const normalizedHeader = normalizeHeader(headerLine);
+  if (/(?:sno|serialnumber)/.test(normalizedHeader) && /plntm/.test(normalizedHeader) && /instprem/.test(normalizedHeader)) {
+    return parseLicDueListText(source, branchCode);
+  }
   const delimiter = detectDelimiter(headerLine);
   const headers = splitDelimitedLine(headerLine, delimiter).map(normalizeHeader);
   const rows = lines.slice(headerIndex + 1).filter((line) => !isSummaryOrHeader(line)).map((line) => {
@@ -643,6 +688,7 @@ function splitDelimitedLine(line: string, delimiter: string) {
 
 function isSummaryOrHeader(line: string) {
   return /(?:page\s*total|grand\s*total|total\s+premium)/i.test(line)
+    || /^\s*(?:branch\s*code|premdue\b|lic\s+(?:of|life)|life\s+insurance\s+corporation|page\s+\d+\b)/i.test(line)
     || (/policy\s*(?:no|number)/i.test(line) && /(?:assured|holder|name)/i.test(line));
 }
 
@@ -652,10 +698,10 @@ function extractBranchCode(text: string) {
 
 function normalizePolicyMode(value: string) {
   const normalized = value.replace(/[^a-z]/gi, '').toUpperCase();
-  if (['MLY', 'MONTHLY', 'MTHLY'].includes(normalized)) return 'Monthly';
-  if (['QLY', 'QUARTERLY', 'QTRLY'].includes(normalized)) return 'Quarterly';
-  if (['HLY', 'HALFYEARLY', 'HALFYEARLY'].includes(normalized)) return 'Half-yearly';
-  if (['YLY', 'YEARLY', 'ANNUAL'].includes(normalized)) return 'Yearly';
+  if (['MLY', 'MONTHLY', 'MTHLY'].includes(normalized)) return 'MLY';
+  if (['QLY', 'QUARTERLY', 'QTRLY'].includes(normalized)) return 'QLY';
+  if (['HLY', 'HALFYEARLY'].includes(normalized)) return 'HLY';
+  if (['YLY', 'YEARLY', 'ANNUAL'].includes(normalized)) return 'YLY';
   return '';
 }
 
@@ -675,6 +721,17 @@ function normalizeImportDate(value: unknown) {
   return '';
 }
 
+function normalizeFupDate(value: unknown, doc: string) {
+  const date = String(value ?? '').trim();
+  const monthYear = date.match(/^(\d{1,2})[./-](\d{4})$/);
+  if (!monthYear) return normalizeImportDate(value);
+  const year = Number(monthYear[2]);
+  const month = Number(monthYear[1]);
+  const docDay = doc ? Number(doc.slice(8, 10)) : 1;
+  const lastDay = new Date(year, month, 0).getDate();
+  return validIsoDate(year, month, Math.min(docDay || 1, lastDay));
+}
+
 function validIsoDate(year: number, month: number, day: number) {
   const date = new Date(year, month - 1, day);
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return '';
@@ -692,21 +749,26 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
   const planTerm = planValue.match(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/);
   const term = text(['term', 'policyterm']) || planTerm?.[2] || '25';
   const ppt = text(['ppt', 'premiumspayingterm', 'premiumpayingterm']) || term;
-  const mode = normalizePolicyMode(text(['mode', 'paymentmode', 'mod'])) || 'Yearly';
+  const doc = normalizeImportDate(valueFor(['doc', 'docdate', 'startdate', 'dateofcommencement']));
   return {
     number: text(['policynumber', 'policyno', 'policy', 'number']),
     holderName: text(['policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']),
     planNumber: planTerm?.[1] || planValue.replace(/^plan\s*/i, ''),
     term,
     ppt,
-    doc: normalizeImportDate(valueFor(['doc', 'docdate', 'startdate', 'dateofcommencement'])),
-    nextDue: normalizeImportDate(valueFor(['fup', 'nextdue', 'nextduefup'])),
-    mode,
-    basicPremium: text(['basicpremium', 'instprem', 'installmentpremium', 'premium', 'basicpremiumamount']).replace(/,/g, ''),
-    dob: normalizeImportDate(valueFor(['dob', 'dateofbirth', 'birthdate'])),
-    mobile: text(['mobile', 'mobilenumber', 'phone', 'contact']),
-    branchCode: text(['branchcode', 'branch']),
+    doc,
+    nextDue: normalizeFupDate(valueFor(['fup']), doc),
+    mode: normalizePolicyMode(text(['mode', 'paymentmode', 'mod'])) || 'YLY',
+    basicPremium: normalizeImportAmount(text(['instprem'])),
+    dob: '',
+    mobile: '',
+    branchCode: '',
   };
+}
+
+function normalizeImportAmount(value: string) {
+  const numeric = value.replace(/[₹,\s]/g, '').match(/-?\d+(?:\.\d+)?/)?.[0] || '';
+  return formatAmountInput(numeric);
 }
 
 function parseLicDueListText(text: string, branchCode = extractBranchCode(text)): PolicyImportBatch {
@@ -730,15 +792,23 @@ function parseLicDueListText(text: string, branchCode = extractBranchCode(text))
   };
   lines.forEach((line) => {
     if (isSummaryOrHeader(line)) return;
-    const policies = [...line.matchAll(/\b\d{9}\b/g)];
+    const policies = [...line.matchAll(/\d{8,10}/g)].filter((match) => {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      return !/\d/.test(line[start - 1] || '') && !/\d/.test(line[end] || '');
+    });
     if (policies.length) {
       finishCurrent();
       finishOrphan();
-      if (policies.length === 1) current = [line];
-      else policies.forEach((match, index) => records.push(line.slice(match.index, policies[index + 1]?.index ?? line.length)));
+      policies.forEach((match, index) => {
+        const start = match.index ?? 0;
+        const segment = line.slice(start, policies[index + 1]?.index ?? line.length);
+        if (index < policies.length - 1) records.push(segment);
+        else current = [segment];
+      });
     } else if (current.length) {
       current.push(line);
-    } else if (!/(?:page\s*total|grand\s*total)/i.test(line)) {
+    } else if (!isSummaryOrHeader(line)) {
       orphanCandidate.push(line);
     }
   });
@@ -750,26 +820,27 @@ function parseLicDueListText(text: string, branchCode = extractBranchCode(text))
 }
 
 function parseLicDueListRow(raw: string): PolicyImportRow | null {
-  const policyMatch = /\b\d{9}\b/.exec(raw);
+  const policyMatch = /\d{8,10}/.exec(raw);
   if (!policyMatch || policyMatch.index === undefined) return null;
+  if (/\d/.test(raw[policyMatch.index - 1] || '') || /\d/.test(raw[policyMatch.index + policyMatch[0].length] || '')) return null;
   const number = policyMatch[0];
   const afterNumber = raw.slice(policyMatch.index + number.length);
   const fullDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g)];
-  const monthYearDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{4}\b/g)];
+  const monthYearDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{4}\b/g)].filter((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
   const planMatches = [...afterNumber.matchAll(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/g)];
   const planMatch = planMatches.find((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
   const modeMatch = /\b(?:Hly|Qly|Mly|Yly|HLY|QLY|MLY|YLY)\b/i.exec(afterNumber);
   const premiumMatches = [...afterNumber.matchAll(/\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})\b/g)];
-  const firstPremiumMatch = /\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})\b/.exec(afterNumber);
+  const firstPremiumMatch = premiumMatches[0];
   const anchors = [fullDates[0]?.index, planMatch?.index, modeMatch?.index, monthYearDates[0]?.index, firstPremiumMatch?.index].filter((index): index is number => index !== undefined);
   const nameEnd = anchors.length ? Math.min(...anchors) : afterNumber.length;
-  const holderName = afterNumber.slice(0, nameEnd).replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
-  const nextDueToken = monthYearDates.length ? monthYearDates[monthYearDates.length - 1][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
+  const holderName = afterNumber.slice(0, nameEnd).replace(/(?:s\.?\s*no\.?|serial\s*(?:no|number))\s*[:#-]?\s*\d{1,3}/gi, ' ').replace(/\b\d{1,3}\b/g, ' ').replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+  const nextDueToken = monthYearDates.length ? monthYearDates[0][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
   const doc = fullDates.length ? normalizeImportDate(fullDates[0][0]) : '';
-  const nextDue = nextDueToken ? normalizeImportDate(nextDueToken) : '';
+  const nextDue = nextDueToken ? normalizeFupDate(nextDueToken, doc) : '';
   const planNumber = planMatch?.[1] || '';
   const term = planMatch?.[2] || '25';
-  const premium = premiumMatches.length ? premiumMatches[premiumMatches.length - 1][0].replace(/,/g, '') : '';
+  const premium = premiumMatches.length ? formatAmountInput(premiumMatches[0][0]) : '';
   return {
     number,
     holderName,
@@ -778,7 +849,7 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
     ppt: term,
     doc,
     nextDue,
-    mode: normalizePolicyMode(modeMatch?.[0] || '') || 'Yearly',
+    mode: normalizePolicyMode(modeMatch?.[0] || '') || 'YLY',
     basicPremium: premium,
     dob: '',
     mobile: '',
@@ -814,7 +885,13 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
 }
 
 function PolicyEditor({ index, policy, onChange, onRemove }: { index: number; policy: PolicyDraft; onChange: (index: number, key: keyof PolicyDraft, value: string) => void; onRemove?: () => void }) {
-  return <div className="rounded-2xl border-2 border-[#003399] bg-slate-50 p-4"><div className="mb-4 flex items-center justify-between"><div><p className="text-xs font-black uppercase tracking-wider text-[#003399]">Policy {index + 1}</p><p className="mt-1 text-xs text-slate-500">Calculated fields remain manually editable.</p></div>{onRemove && <button onClick={onRemove} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label="Remove policy"><X size={17} /></button>}</div><div className="grid gap-4 sm:grid-cols-2"><Field label="Policy number"><input value={policy.number} onChange={(event) => onChange(index, 'number', event.target.value)} placeholder="9-digit policy number" className="field" /></Field><Field label="Policy holder name"><input value={policy.holderName} onChange={(event) => onChange(index, 'holderName', event.target.value)} placeholder="Specific person's name" className="field" /></Field><Field label="Date of Birth (DOB)"><span className="flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399]"><input inputMode="numeric" placeholder="DD/MM/YYYY" value={policy.dob} onChange={(event) => onChange(index, 'dob', formatDobEntry(event.target.value))} className="min-w-0 flex-1 px-3 text-sm outline-none" /><span className="relative grid w-12 place-items-center border-l border-slate-200 text-[#003399]"><CalendarDays size={18} /><input type="date" aria-label="Choose date of birth" min="1960-01-01" max={`${new Date().getFullYear()}-12-31`} value={dobToIso(policy.dob)} onChange={(event) => onChange(index, 'dob', dobFromIso(event.target.value))} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" /></span></span></Field><Field label="Plan number"><input value={policy.planNumber} onChange={(event) => onChange(index, 'planNumber', event.target.value)} placeholder="915" className="field" /></Field><Field label="Payment mode"><select value={policy.mode} onChange={(event) => onChange(index, 'mode', event.target.value)} className="field">{modes.map((mode) => <option key={mode}>{mode}</option>)}</select></Field><Field label="Policy term (years)"><input type="number" min="1" value={policy.term} onChange={(event) => onChange(index, 'term', event.target.value)} className="field" /></Field><Field label="PPT (years)"><input type="number" min="1" value={policy.ppt} onChange={(event) => onChange(index, 'ppt', event.target.value)} className="field" /></Field><Field label="DOC"><input type="date" value={policy.doc} onChange={(event) => onChange(index, 'doc', event.target.value)} className="field" /></Field><Field label="Total installments"><input value={String(calculatePolicyDates(policy.doc, Number(policy.term) || 0, Number(policy.ppt) || 0, policy.mode).totalInstallments)} readOnly className="field bg-slate-100" /></Field><Field label="DOM (editable)"><input type="date" value={policy.dom} onChange={(event) => onChange(index, 'dom', event.target.value)} className="field" /></Field><Field label="LPD (editable)"><input type="date" value={policy.lpd} onChange={(event) => onChange(index, 'lpd', event.target.value)} className="field" /></Field><Field label="Basic premium (₹)"><input type="number" min="0" value={policy.basicPremium} onChange={(event) => onChange(index, 'basicPremium', event.target.value)} placeholder="0" className="field" /></Field><Field label="Total basic premium"><input value={formatCurrency((Number(policy.basicPremium) || 0) * calculatePolicyDates(policy.doc, Number(policy.term) || 0, Number(policy.ppt) || 0, policy.mode).totalInstallments)} readOnly className="field bg-slate-100 font-black" /></Field><Field label="Sum assured (₹)"><input type="number" min="0" value={policy.sumAssured} onChange={(event) => onChange(index, 'sumAssured', event.target.value)} placeholder="Optional" className="field" /></Field></div></div>;
+  const commitAmount = (key: 'basicPremium' | 'sumAssured', value: string) => onChange(index, key, formatAmountInput(value));
+  const formatOnEnter = (key: 'basicPremium' | 'sumAssured') => (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    commitAmount(key, event.currentTarget.value);
+    event.currentTarget.blur();
+  };
+  return <div className="rounded-2xl border-2 border-[#003399] bg-slate-50 p-4"><div className="mb-4 flex items-center justify-between"><div><p className="text-xs font-black uppercase tracking-wider text-[#003399]">Policy {index + 1}</p><p className="mt-1 text-xs text-slate-500">Calculated fields remain manually editable.</p></div>{onRemove && <button onClick={onRemove} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" aria-label="Remove policy"><X size={17} /></button>}</div><div className="grid gap-4 sm:grid-cols-2"><Field label="Policy number"><input value={policy.number} onChange={(event) => onChange(index, 'number', event.target.value)} placeholder="9-digit policy number" className="field" /></Field><Field label="Policy holder name"><input value={policy.holderName} onChange={(event) => onChange(index, 'holderName', event.target.value)} placeholder="Specific person's name" className="field" /></Field><Field label="Date of Birth (DOB)"><span className="flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399]"><input inputMode="numeric" placeholder="DD/MM/YYYY" value={policy.dob} onChange={(event) => onChange(index, 'dob', formatDobEntry(event.target.value))} className="min-w-0 flex-1 px-3 text-sm outline-none" /><span className="relative grid w-12 place-items-center border-l border-slate-200 text-[#003399]"><CalendarDays size={18} /><input type="date" aria-label="Choose date of birth" min="1960-01-01" max={`${new Date().getFullYear()}-12-31`} value={dobToIso(policy.dob)} onChange={(event) => onChange(index, 'dob', dobFromIso(event.target.value))} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" /></span></span></Field><Field label="Plan number"><input value={policy.planNumber} onChange={(event) => onChange(index, 'planNumber', event.target.value)} placeholder="915" className="field" /></Field><Field label="Payment mode"><select value={policy.mode} onChange={(event) => onChange(index, 'mode', event.target.value)} className="field">{modes.map((mode) => <option key={mode}>{mode}</option>)}</select></Field><Field label="Policy term (years)"><input type="number" min="1" value={policy.term} onChange={(event) => onChange(index, 'term', event.target.value)} className="field" /></Field><Field label="PPT (years)"><input type="number" min="1" value={policy.ppt} onChange={(event) => onChange(index, 'ppt', event.target.value)} className="field" /></Field><Field label="DOC"><input type="date" value={policy.doc} onChange={(event) => onChange(index, 'doc', event.target.value)} className="field" /></Field><Field label="Total installments"><input value={String(calculatePolicyDates(policy.doc, Number(policy.term) || 0, Number(policy.ppt) || 0, policy.mode).totalInstallments)} readOnly className="field bg-slate-100" /></Field><Field label="DOM (editable)"><input type="date" value={policy.dom} onChange={(event) => onChange(index, 'dom', event.target.value)} className="field" /></Field><Field label="LPD (editable)"><input type="date" value={policy.lpd} onChange={(event) => onChange(index, 'lpd', event.target.value)} className="field" /></Field><Field label="Basic premium (₹)"><input type="text" inputMode="decimal" value={policy.basicPremium} onChange={(event) => onChange(index, 'basicPremium', event.target.value)} onBlur={(event) => commitAmount('basicPremium', event.currentTarget.value)} onKeyDown={formatOnEnter('basicPremium')} placeholder="0.00" className="field" /></Field><Field label="Total basic premium"><input value={formatCurrency((Number(policy.basicPremium) || 0) * calculatePolicyDates(policy.doc, Number(policy.term) || 0, Number(policy.ppt) || 0, policy.mode).totalInstallments)} readOnly className="field bg-slate-100 font-black" /></Field><Field label="Sum assured (₹)"><input type="text" inputMode="decimal" value={policy.sumAssured} onChange={(event) => onChange(index, 'sumAssured', event.target.value)} onBlur={(event) => commitAmount('sumAssured', event.currentTarget.value)} onKeyDown={formatOnEnter('sumAssured')} placeholder="Optional" className="field" /></Field></div></div>;
 }
 
 function PolicyText(policy: Policy) { return `${policy.number} ${policy.holderName || ''} ${policy.planNumber || policy.plan}`; }

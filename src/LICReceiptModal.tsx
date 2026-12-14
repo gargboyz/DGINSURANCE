@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
 import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
+import { formatAmount } from '@/lib/money';
 
 type Props = {
   customer: Customer;
@@ -12,7 +13,7 @@ type Props = {
 };
 
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
-const currency = (value: number) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+const currency = formatAmount;
 
 function dateParts(value: string) {
   const [year, month, day] = value.slice(0, 10).split('-');
