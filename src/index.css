@@ -58,6 +58,10 @@ button {
   animation: splash-in 500ms ease-out both;
 }
 
+.login-screen-enter {
+  animation: login-screen-enter 280ms ease-out both;
+}
+
 .splash-glow {
   position: absolute;
   border-radius: 9999px;
@@ -142,6 +146,11 @@ button {
 @keyframes splash-in {
   from { opacity: 0; }
   to { opacity: 1; }
+}
+
+@keyframes login-screen-enter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes logo-float {

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
-import { ManageTab, ReopenAppScreen } from '@/ManageTab';
+import { ManageTab } from '@/ManageTab';
 import { formatAccountDropdownLabel, isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { supabase } from '@/lib/supabaseClient';
@@ -17,9 +17,12 @@ import {
   ChevronRight,
   CircleDollarSign,
   Clock3,
+  Eye,
+  EyeOff,
   FileCheck2,
   FileText,
   Home as HomeIcon,
+  KeyRound,
   List,
   MapPin,
   Phone,
@@ -66,6 +69,7 @@ type CloudSyncStatus = 'syncing' | 'synced' | 'offline';
 const STORAGE_KEY = 'dg-insurance-customers';
 const MANAGE_STORAGE_KEY = 'dg-insurance-manage-data';
 const SYNC_UPDATED_AT_KEY = 'dg-insurance-sync-updated-at';
+const LOGIN_IDENTIFIER_KEY = 'dg-insurance-last-login-identifier';
 const CLOUD_STORE_KEY = 'main_advisor_state';
 const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
 const today = new Date().toISOString().slice(0, 10);
@@ -224,9 +228,32 @@ function readCachedSyncTimestamp() {
   }
 }
 
+function canonicalLoginIdentifier(value: string) {
+  const identifier = value.trim();
+  if (identifier.toLowerCase() === 'gargboyz345@gmail.com') return 'gargboyz345@gmail.com';
+  if (identifier.replace(/[\s()-]/g, '') === '9464630345') return '9464630345';
+  const agencyCode = identifier.toUpperCase().replace(/\s+/g, '');
+  if (agencyCode === '04877172' || agencyCode === 'LIC04877172') return '04877172';
+  return null;
+}
+
+function readRememberedLoginIdentifier() {
+  try {
+    const saved = localStorage.getItem(LOGIN_IDENTIFIER_KEY);
+    return saved ? canonicalLoginIdentifier(saved) ?? '' : '';
+  } catch (error) {
+    console.error('Unable to read the remembered login identifier.', error);
+    return '';
+  }
+}
+
 function App() {
   const [isSplashVisible, setIsSplashVisible] = useState(true);
-  const [isAppLocked, setIsAppLocked] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [loginIdentifier, setLoginIdentifier] = useState(readRememberedLoginIdentifier);
+  const [loginPin, setLoginPin] = useState('');
+  const [isPinVisible, setIsPinVisible] = useState(false);
+  const [loginError, setLoginError] = useState('');
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [customers, setCustomers] = useState<Customer[]>(() => {
     try {
@@ -368,6 +395,7 @@ function App() {
   }, [customers, manageData, syncToCloud]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     let cancelled = false;
     const initializeCloud = async () => {
       if (!supabase) {
@@ -432,11 +460,11 @@ function App() {
       cancelled = true;
       if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
     };
-  }, [syncToCloud]);
+  }, [isAuthenticated, syncToCloud]);
 
   useEffect(() => {
     const handleOnline = () => {
-      if (supabase && cloudInitializedRef.current) void syncToCloud();
+      if (isAuthenticated && supabase && cloudInitializedRef.current) void syncToCloud();
     };
     const handleOffline = () => setCloudSyncStatus('offline');
     window.addEventListener('online', handleOnline);
@@ -445,7 +473,7 @@ function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [syncToCloud]);
+  }, [isAuthenticated, syncToCloud]);
 
   useEffect(() => {
     if (!toast) return;
@@ -745,8 +773,44 @@ function App() {
     }
   };
 
+  const lockApp = () => {
+    setIsAuthenticated(false);
+    setLoginPin('');
+    setLoginError('');
+    setIsPinVisible(false);
+    setActiveTab('home');
+    setSubPage(null);
+    setProfileCustomerId(null);
+    setLedgerCustomerId(null);
+    ledgerReturnPageRef.current = null;
+    setHomeView('dashboard');
+    setTransactionType(null);
+    setSelectedTransactionCustomerId(null);
+    setReceiptAttachment(null);
+  };
+
+  const handleLoginSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const validIdentifier = canonicalLoginIdentifier(loginIdentifier);
+    if (!validIdentifier || !/^\d{4}$/.test(loginPin) || loginPin !== '3129') {
+      setLoginError('Invalid Mobile/Email/Agency Code or 4-digit PIN');
+      return;
+    }
+
+    setLoginIdentifier(validIdentifier);
+    setLoginPin('');
+    setLoginError('');
+    try {
+      localStorage.setItem(LOGIN_IDENTIFIER_KEY, validIdentifier);
+    } catch (error) {
+      console.error('Unable to remember the login identifier.', error);
+      setToast('Unlocked. This browser could not remember your identifier.');
+    }
+    setIsAuthenticated(true);
+  };
+
   if (isSplashVisible) return <SplashScreen />;
-  if (isAppLocked) return <ReopenAppScreen onReopen={() => setIsAppLocked(false)} />;
+  if (!isAuthenticated) return <LoginScreen identifier={loginIdentifier} onIdentifierChange={(value) => { setLoginIdentifier(value); setLoginError(''); }} pin={loginPin} onPinChange={(value) => { setLoginPin(value.replace(/\D/g, '').slice(0, 4)); setLoginError(''); }} showPin={isPinVisible} onTogglePin={() => setIsPinVisible((visible) => !visible)} error={loginError} onSubmit={handleLoginSubmit} />;
 
   const pageTitle = subPage?.title ?? (activeTab === 'home' ? homeView === 'due-list' ? 'Due List' : homeView === 'transactions' ? 'Transaction History' : 'DG Insurance Policy Manage Data' : activeTab === 'policies' ? 'Family Accounts' : activeTab === 'list' ? 'Master Policy List' : 'Manage');
   const handlePageChange = (title: string | null, onBack?: () => void) => setSubPage(title ? { title, onBack: onBack ?? (() => setSubPage(null)) } : null);
@@ -804,7 +868,7 @@ function App() {
         }} onPageChange={handlePageChange} receiptSettings={manageData.settings} /></div>}
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} onClearAllData={clearAllCustomerData} />}
-        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={() => setIsAppLocked(true)} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
+        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={lockApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
@@ -1053,8 +1117,45 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
   </section>;
 }
 
+function LoginScreen({ identifier, onIdentifierChange, pin, onPinChange, showPin, onTogglePin, error, onSubmit }: {
+  identifier: string;
+  onIdentifierChange: (value: string) => void;
+  pin: string;
+  onPinChange: (value: string) => void;
+  showPin: boolean;
+  onTogglePin: () => void;
+  error: string;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return <main className="login-screen-enter grid min-h-screen place-items-center bg-[#003399] px-4 py-8 text-slate-900">
+    <section className="w-full max-w-md rounded-3xl border-2 border-[#FFD700] bg-white p-6 shadow-2xl sm:p-8">
+      <header className="mb-7 text-center">
+        <div className="mx-auto grid h-24 w-24 place-items-center rounded-2xl border-2 border-[#FFD700] bg-blue-50 p-2"><img src="/app-logo.png.png" alt="DG Insurance emblem" className="max-h-full max-w-full object-contain" /></div>
+        <p className="mt-5 text-xs font-black uppercase tracking-[0.2em] text-[#003399]">DG Insurance Advisor</p>
+        <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Welcome back</h1>
+        <p className="mt-2 text-sm text-slate-500">Enter your identifier and 4-digit PIN to unlock your app.</p>
+      </header>
+      <form onSubmit={onSubmit} className="space-y-4">
+        <label className="block text-xs font-bold text-slate-600">Mobile Number / Email / Agency Code
+          <input aria-required="true" autoComplete="username" value={identifier} onChange={(event) => onIdentifierChange(event.target.value)} placeholder="Mobile number, email, or LIC agency code" className="mt-2 h-12 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none transition focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
+        </label>
+        <label className="block text-xs font-bold text-slate-600">4-Digit PIN
+          <span className="relative mt-2 block">
+            <KeyRound size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input aria-required="true" autoComplete="current-password" inputMode="numeric" maxLength={4} type={showPin ? 'text' : 'password'} value={pin} onChange={(event) => onPinChange(event.target.value)} placeholder="••••" className="h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base tracking-[0.4em] outline-none transition focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
+            <button type="button" onClick={onTogglePin} aria-label={showPin ? 'Hide PIN' : 'Show PIN'} className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-500 hover:bg-slate-100">{showPin ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+          </span>
+        </label>
+        {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{error}</p>}
+        <button type="submit" className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white transition hover:bg-[#1E3A8A]"><KeyRound size={17} />Unlock App</button>
+      </form>
+      <p className="mt-5 text-center text-[11px] font-medium text-slate-400">Your last-used valid identifier is remembered on this device.</p>
+    </section>
+  </main>;
+}
+
 function SplashScreen() {
-  return <div className="splash-screen relative grid min-h-screen place-items-center overflow-hidden px-8 text-center"><div className="splash-glow splash-glow-one" /><div className="splash-glow splash-glow-two" /><div className="splash-frame splash-frame-top"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="splash-frame splash-frame-bottom"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-left"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-right"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="relative z-10 flex w-full max-w-sm flex-col items-center"><div className="splash-logo-wrap"><img src="/1796789055856.png" alt="DG Insurance and Financial Benefactor" className="h-auto w-full" /></div><p className="mt-8 text-sm font-black uppercase tracking-[0.24em] text-[#FACC15]">Welcome to DG Insurance</p><h1 className="mt-2 text-xl font-black tracking-tight text-white sm:text-2xl">DG Insurance Policy Manage Data</h1><div className="mt-7 h-1.5 w-40 overflow-hidden rounded-full bg-white/20"><div className="splash-loader h-full w-1/2 rounded-full bg-[#FACC15]" /></div></div></div>;
+  return <div className="splash-screen relative grid min-h-screen place-items-center overflow-hidden px-8 text-center"><div className="splash-glow splash-glow-one" /><div className="splash-glow splash-glow-two" /><div className="splash-frame splash-frame-top"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="splash-frame splash-frame-bottom"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-left"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-right"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="relative z-10 flex w-full max-w-sm flex-col items-center"><div className="splash-logo-wrap"><img src="/app-logo.png.png" alt="DG Insurance and Financial Benefactor" className="h-auto w-full" /></div><p className="mt-8 text-sm font-black uppercase tracking-[0.24em] text-[#FACC15]">Welcome to DG Insurance</p><h1 className="mt-2 text-xl font-black tracking-tight text-white sm:text-2xl">DG Insurance Policy Manage Data</h1><div className="mt-7 h-1.5 w-40 overflow-hidden rounded-full bg-white/20"><div className="splash-loader h-full w-1/2 rounded-full bg-[#FACC15]" /></div></div></div>;
 }
 
 function Metric({ label, value, icon, color }: { label: string; value: string; icon: ReactNode; color: string }) {

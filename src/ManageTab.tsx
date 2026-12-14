@@ -130,7 +130,7 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
   if (page === 'p2p') return <PolicyTransferPage customers={customers} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
   if (page === 'profit') return <ProfitLossPage customers={customers} entries={data.indirectEntries} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
-  if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
+  if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} onLock={onExit} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
 
   return <section className="space-y-5">
     <div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Business tools</p><h2 className="mt-1 text-2xl font-black text-slate-950">Manage</h2></div>
@@ -140,7 +140,6 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
     <button onClick={exit} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-red-300 bg-red-50 px-5 text-sm font-black text-red-700 transition hover:bg-red-100"><LockKeyhole size={18} />Close / Exit App</button>
   </section>;
 }
-
 function PageHeading({ title, text }: { title: string; text?: string }) {
   return <div className="mb-5"><h2 className="text-2xl font-black text-slate-950">{title}</h2>{text && <p className="mt-1 text-sm text-slate-500">{text}</p>}</div>;
 }
@@ -664,7 +663,7 @@ function SummaryCard({ title, value, icon, color }: { title: string; value: numb
   return <div className="rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="flex items-center justify-between text-xs font-bold text-slate-500">{title}<span className={color}>{icon}</span></div><p className={`mt-2 text-xl font-black ${color}`}>{formatCurrency(value)}</p></div>;
 }
 
-function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToast, cloudSyncStatus, onForceCloudSync }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void; cloudSyncStatus: 'syncing' | 'synced' | 'offline'; onForceCloudSync: () => Promise<void> }) {
+function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToast, onLock, cloudSyncStatus, onForceCloudSync }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void; onLock: () => void; cloudSyncStatus: 'syncing' | 'synced' | 'offline'; onForceCloudSync: () => Promise<void> }) {
   const [restoreError, setRestoreError] = useState('');
   const updateSetting = (key: keyof AdvisorSettings, value: string) => onDataChange((current) => ({ ...current, settings: { ...current.settings, [key]: value } }));
   const exportBackup = () => {
@@ -710,9 +709,6 @@ function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToas
       <label className="text-xs font-bold text-slate-600 sm:col-span-2">Receipt Footer Contact Text<textarea value={data.settings.receiptFooterContact} onChange={(event) => updateSetting('receiptFooterContact', event.target.value)} className="mt-2 min-h-20 w-full rounded-xl border border-slate-200 p-3 text-sm" /></label>
     </div>
     <div className="rounded-2xl border-2 border-[#003399] bg-white p-5"><h3 className="font-black">JSON Backup / Restore</h3><p className="mt-1 text-sm text-slate-500">Includes family accounts, policies, transactions, tagged entries, account ledgers, categories, and settings.</p><div className="mt-4 flex flex-wrap gap-3"><button onClick={exportBackup} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><FileDown size={17} />Export JSON Backup</button><label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-sm font-black text-[#003399]"><ShieldCheck size={17} />Restore JSON Backup<input type="file" accept=".json,application/json" className="hidden" onChange={(event) => void restoreBackup(event)} /></label></div>{restoreError && <p role="alert" className="mt-3 text-sm font-bold text-red-600">{restoreError}</p>}</div>
+    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-red-200 bg-red-50 p-4"><div><h3 className="text-sm font-black text-red-800">Session access</h3><p className="mt-1 text-xs text-red-700">Lock the app and require your identifier and 4-digit PIN to continue.</p></div><button onClick={() => { if (window.confirm('Lock the app now? You will need your identifier and 4-digit PIN to unlock it.')) onLock(); }} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-300 bg-white px-4 text-sm font-black text-red-700 hover:bg-red-100"><LockKeyhole size={17} />Lock App / Logout</button></div>
   </section>;
-}
-
-export function ReopenAppScreen({ onReopen }: { onReopen: () => void }) {
-  return <main className="grid min-h-screen place-items-center bg-[#003399] p-6 text-white"><section className="w-full max-w-md rounded-3xl border-2 border-[#FFD700] bg-white p-8 text-center text-slate-900 shadow-2xl"><span className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-blue-50 text-[#003399]"><LockKeyhole size={30} /></span><h1 className="mt-5 text-2xl font-black">App Session Closed</h1><p className="mt-2 text-sm text-slate-500">Your data remains saved on this device.</p><button onClick={onReopen} className="mt-6 inline-flex h-12 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-6 text-sm font-black text-white"><Plus size={17} />Re-open App</button></section></main>;
 }
