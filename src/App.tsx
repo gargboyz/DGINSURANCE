@@ -859,7 +859,7 @@ function App() {
             </section>
           </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} />
         )}
-        {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => {
+        {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => {
           const familyPage = subPage;
           ledgerReturnPageRef.current = familyPage;
           setProfileCustomerId(null);
@@ -867,7 +867,7 @@ function App() {
           setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
         }} onPageChange={handlePageChange} receiptSettings={manageData.settings} /></div>}
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
-        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} onClearAllData={clearAllCustomerData} />}
+        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} onClearAllData={clearAllCustomerData} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={lockApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 

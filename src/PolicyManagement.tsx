@@ -22,11 +22,13 @@ import {
 import * as XLSX from 'xlsx';
 import { addMonthsPreservingDay, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { type ManageData } from '@/manageData';
 import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
 type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
+type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
 type ClearDataResult = { localSaved: boolean; cloudSynced: boolean };
-type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings; onClearAllData?: () => Promise<ClearDataResult> };
+type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings; onClearAllData?: () => Promise<ClearDataResult> };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
 type FamilyForm = { name: string; relation: string; address: string; pinCode: string; phone: string; email: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
@@ -100,7 +102,7 @@ function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string):
   return next;
 }
 
-export function FamilyAccountsView({ customers, onUpdate, onToast, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: ViewProps) {
+export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: ViewProps) {
   const [query, setQuery] = useState('');
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [isCreating, setIsCreating] = useState(false);
@@ -130,7 +132,7 @@ export function FamilyAccountsView({ customers, onUpdate, onToast, onStartTransa
 
   const profileCustomer = customers.find((customer) => customer.id === profileId) ?? null;
   useEffect(() => { if (profileId && !customers.some((customer) => customer.id === profileId)) setProfileId(null); }, [customers, profileId]);
-  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} receiptSettings={receiptSettings} />;
+  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} receiptSettings={receiptSettings} />;
   return <section>
     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div>
     <div className="relative mb-6"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-14 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
@@ -148,7 +150,7 @@ function FamilyCard({ customer, onOpen, onPhoto }: { customer: Customer; onOpen:
   return <article onClick={onOpen} className="cursor-pointer rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"><div className="flex items-center gap-4"><Avatar customer={customer} size="sm" onPhoto={onPhoto} /><div className="min-w-0 flex-1"><h3 className="truncate text-base font-black text-slate-950">{customer.name}</h3><p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={12} className="mt-0.5 shrink-0" /><span className="line-clamp-2">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></p></div><ChevronRight size={18} className="shrink-0 text-slate-300" /></div></article>;
 }
 
-function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
+function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showAddPolicy, setShowAddPolicy] = useState(false);
@@ -181,7 +183,7 @@ function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onS
   };
   const saveDocument = (document: CustomerDocument) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, documents: [document, ...(item.documents ?? [])] } : item)); onToast(`${document.label} added to the vault.`); };
   const deleteDocument = (id: string) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, documents: (item.documents ?? []).filter((document) => document.id !== id) } : item)); onToast('Document deleted.'); };
-  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
+  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
   if (showAddPolicy) return <PolicyFormPage customers={customers} family={customer} onCancel={returnToFamily} onSave={(policy) => {
     onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, policies: [...item.policies.filter((existing) => existing.number !== policy.number), policy] } : item));
     setShowAddPolicy(false);
@@ -283,7 +285,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
 
-export function PolicyListView({ customers, onUpdate, onToast, onStartTransaction, onPageChange, receiptSettings, onClearAllData }: ViewProps) {
+export function PolicyListView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onPageChange, receiptSettings, onClearAllData }: ViewProps) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
   const [mode, setMode] = useState('all');
@@ -459,7 +461,7 @@ export function PolicyListView({ customers, onUpdate, onToast, onStartTransactio
     }
   };
 
-  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
+  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>

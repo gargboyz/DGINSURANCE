@@ -283,6 +283,10 @@ button {
     display: none !important;
   }
 
+  body:has(#policy-installment-print-portal) #root {
+    display: none !important;
+  }
+
   #root > div > header,
   #root > div > nav {
     display: none !important;
@@ -370,6 +374,32 @@ button {
 
   #lic-print-portal .lic-receipt-scroll {
     height: auto !important;
+  }
+
+  #policy-installment-print-portal {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #policy-installment-print-portal > .policy-installment-print-backdrop {
+    position: static !important;
+    display: block !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  #policy-installment-print-portal .policy-installment-print-dialog {
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .policy-installment-print-actions {
+    display: none !important;
   }
 
   #printable-lic-receipt {

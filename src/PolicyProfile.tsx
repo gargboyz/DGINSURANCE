@@ -1,8 +1,10 @@
 import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { ArrowUpFromLine, CalendarDays, ChevronDown, ChevronUp, Pencil, ReceiptText, Save, Trash2 } from 'lucide-react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type Policy, type Transaction, type TransactionType } from '@/appTypes';
+import { createPortal } from 'react-dom';
+import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Printer, Save, Trash2, X } from 'lucide-react';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { formatAccountDropdownLabel, type ManageData } from '@/manageData';
 
 export type PolicyPageChange = (title: string | null, onBack?: () => void) => void;
 export type PolicyFamilyFields = { customerId: string; name: string; phone: string; address: string; pinCode: string; email: string };
@@ -216,41 +218,90 @@ type PolicyProfileProps = {
   customer: Customer;
   policy: Policy;
   customers: Customer[];
+  manageData: ManageData;
   onBack: () => void;
   onUpdate: (updater: (customers: Customer[]) => Customer[]) => void;
+  onManageDataUpdate: (updater: (data: ManageData) => ManageData) => void;
   onToast: (message: string) => void;
   onPageChange?: PolicyPageChange;
   onStartTransaction?: (type: TransactionType, customerId?: string, policyNumber?: string) => void;
   receiptSettings?: AdvisorSettings;
 };
 
-export function PolicyProfileView({ customer, policy, customers, onBack, onUpdate, onToast, onPageChange, onStartTransaction, receiptSettings }: PolicyProfileProps) {
+const normalizedModes: Record<string, string> = { Monthly: 'Monthly', MLY: 'Monthly', Quarterly: 'Quarterly', QLY: 'Quarterly', 'Half-yearly': 'Half-yearly', HLY: 'Half-yearly', Yearly: 'Yearly', YLY: 'Yearly' };
+const installmentsPerYear: Record<string, number> = { Monthly: 12, Quarterly: 4, 'Half-yearly': 2, Yearly: 1 };
+const isIsoDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
+const todayIso = () => {
+  const today = new Date();
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+};
+
+type ScheduledInstallment = { number: number; dueDate: string; paid: boolean; transaction?: Transaction };
+type PolicyStatementEntry = { id: string; date: string; type: 'income' | 'expense'; category: string; amount: number; account: string; note: string };
+
+export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction, receiptSettings }: PolicyProfileProps) {
   const [isEditing, setIsEditing] = useState(false);
-  const [showInstallments, setShowInstallments] = useState(false);
+  const [profilePage, setProfilePage] = useState<'installments' | 'indirect' | null>(null);
   const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
+  const [unrecordedInstallment, setUnrecordedInstallment] = useState<ScheduledInstallment | null>(null);
   const policyTransactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
   const paidTransactions = policyTransactions.filter((transaction) => transaction.type === 'payout').sort((first, second) => first.date.localeCompare(second.date));
-  const paidTotal = paidTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
-  const paidCount = paidTransactions.reduce((sum, transaction) => sum + Math.max(1, transaction.installments || 1), 0);
-  const totalInstallments = Math.max(0, policy.totalInstallments ?? (policy.ppt || 0) * ({ Monthly: 12, Quarterly: 4, 'Half-yearly': 2, Yearly: 1 }[policy.mode] || 1));
-  const schedule = Array.from({ length: Math.min(totalInstallments, 600) }, (_, index) => {
+  const scheduleMode = normalizedModes[policy.mode] || '';
+  const pptYears = typeof policy.ppt === 'number' && Number.isFinite(policy.ppt) ? Math.max(0, Math.floor(policy.ppt)) : 0;
+  const totalInstallments = pptYears * (installmentsPerYear[scheduleMode] ?? 0);
+  const fupDate = policy.nextDue || policy.lpd || '';
+  const validFup = isIsoDate(fupDate);
+  const schedule = isIsoDate(policy.doc) ? Array.from({ length: totalInstallments }, (_, index) => {
     let remaining = index;
     let transaction: Transaction | undefined;
     for (const item of paidTransactions) {
-      const count = Math.max(1, item.installments || 1);
+      const count = Math.max(1, Math.floor(item.installments || 1));
       if (remaining < count) {
         transaction = item;
         break;
       }
       remaining -= count;
     }
-    const dueDate = policy.doc ? advancePolicyDueDate(policy.doc, policy.mode, index) : '';
-    return { number: index + 1, transaction, dueDate };
-  });
-  const indirectEntries = (customer.indirectEntries ?? []).filter((entry) => entry.tagType === 'policy' && entry.policyNumber === policy.number);
-  const legacyIndirectEntries = policyTransactions.filter((transaction) => transaction.category?.startsWith('indirect-') || /indirect\s+(income|expense)/i.test(`${transaction.remarks} ${transaction.referenceNote || ''} ${transaction.receiptType || ''}`));
+    const dueDate = advancePolicyDueDate(policy.doc, scheduleMode, index);
+    return { number: index + 1, transaction, dueDate, paid: validFup && dueDate < fupDate };
+  }) : [];
+  const paidCount = schedule.filter((installment) => installment.paid).length;
+  const pendingCount = totalInstallments - paidCount;
+  const indirectEntries = [...new Map([
+    ...manageData.indirectEntries,
+    ...(customer.indirectEntries ?? []),
+  ].filter((entry) => entry.tagType === 'policy' && entry.policyNumber === policy.number).map((entry) => [entry.id, entry])).values()];
+  const linkedTransactionIds = new Set(indirectEntries.map((entry) => entry.linkedTransactionId).filter((id): id is string => Boolean(id)));
+  const legacyIndirectEntries = policyTransactions.filter((transaction) => !linkedTransactionIds.has(transaction.id) && (transaction.category?.startsWith('indirect-') || /indirect\s+(income|expense)/i.test(`${transaction.remarks} ${transaction.referenceNote || ''} ${transaction.receiptType || ''}`)));
+  const statementEntries: PolicyStatementEntry[] = [
+    ...indirectEntries.map((entry) => ({ id: entry.id, date: entry.date, type: entry.type, category: entry.source, amount: entry.amount, account: entry.accountName, note: entry.note || '' })),
+    ...legacyIndirectEntries.map((transaction) => ({
+      id: transaction.id,
+      date: transaction.date,
+      type: transaction.category === 'indirect-income' || /indirect\s+income/i.test(`${transaction.remarks} ${transaction.referenceNote || ''} ${transaction.receiptType || ''}`) ? 'income' as const : 'expense' as const,
+      category: transaction.remarks,
+      amount: transaction.amount,
+      account: transaction.paymentMethod || '—',
+      note: transaction.referenceNote || '',
+    })),
+  ].sort((first, second) => first.date.localeCompare(second.date) || first.id.localeCompare(second.id));
+  const indirectIncome = statementEntries.filter((entry) => entry.type === 'income').reduce((total, entry) => total + entry.amount, 0);
+  const indirectExpenses = statementEntries.filter((entry) => entry.type === 'expense').reduce((total, entry) => total + entry.amount, 0);
+  const indirectNet = indirectIncome - indirectExpenses;
   const formatMode = `${modeCodes[policy.mode] || policy.mode || '—'}`;
   const lapsed = isLapsed(policy);
+  const backToProfile = () => {
+    setProfilePage(null);
+    onPageChange?.('Policy Profile', onBack);
+  };
+  const openInstallmentPage = () => {
+    setProfilePage('installments');
+    onPageChange?.('Installment Summary', backToProfile);
+  };
+  const openIndirectPage = () => {
+    setProfilePage('indirect');
+    onPageChange?.('Policy Indirect Income & Expenses', backToProfile);
+  };
   const backFromEdit = () => {
     setIsEditing(false);
     onPageChange?.('Policy Profile', onBack);
@@ -273,6 +324,12 @@ export function PolicyProfileView({ customer, policy, customers, onBack, onUpdat
   };
 
   if (isEditing) return <PolicyFormPage customers={customers} policy={policy} family={customer} onCancel={backFromEdit} onSave={(updatedPolicy) => savePolicy(updatedPolicy)} />;
+  if (profilePage === 'installments') return <>
+    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} onPrintReceipt={(installment) => installment.transaction ? setReceiptTransaction(installment.transaction) : setUnrecordedInstallment(installment)} />
+    {receiptTransaction && <LICReceiptModal customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
+    {unrecordedInstallment && <FupBasedInstallmentPrintModal customer={customer} policy={policy} installment={unrecordedInstallment} fupDate={fupDate} onClose={() => setUnrecordedInstallment(null)} />}
+  </>;
+  if (profilePage === 'indirect') return <PolicyIndirectPage customer={customer} policy={policy} entries={statementEntries} income={indirectIncome} expenses={indirectExpenses} net={indirectNet} manageData={manageData} onBack={backToProfile} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />;
 
   return <section className="space-y-5">
     <div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-7">
@@ -300,27 +357,181 @@ export function PolicyProfileView({ customer, policy, customers, onBack, onUpdat
       </div>
     </div>
 
-    <div className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
-      <button onClick={() => setShowInstallments((open) => !open)} aria-expanded={showInstallments} className="flex w-full flex-wrap items-center justify-between gap-3 bg-blue-50 px-5 py-4 text-left sm:px-6">
-        <span><span className="block text-xs font-black uppercase tracking-wider text-[#003399]">Installment Summary</span><span className="mt-1 block text-xs text-slate-600">{paidCount} of {totalInstallments} installments paid · {formatMode} · PPT {policy.ppt ?? '—'} yrs</span></span>
-        <span className="flex items-center gap-3"><strong className="text-base font-black text-[#003399]">{currency(paidTotal)}</strong>{showInstallments ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</span>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <button onClick={openInstallmentPage} className="rounded-3xl border-2 border-[#003399] bg-white p-5 text-left shadow-sm transition hover:bg-blue-50 sm:p-6">
+        <span className="flex items-center justify-between gap-3"><span className="text-lg font-black text-slate-950">Installment Summary</span><ChevronRight size={20} className="text-[#003399]" /></span>
+        <span className="mt-4 grid grid-cols-3 gap-2">
+          <SummaryBadge label="Total Installments" value={totalInstallments} />
+          <SummaryBadge label="Paid Count" value={paidCount} color="text-emerald-700" />
+          <SummaryBadge label="Pending Count" value={pendingCount} color="text-amber-700" />
+        </span>
+        <span className="mt-3 block text-xs font-semibold text-slate-500">{formatMode} · PPT {pptYears} years</span>
       </button>
-      {showInstallments && <div className="divide-y divide-slate-100 px-5 sm:px-6">
-        {schedule.map(({ number, transaction, dueDate }) => <div key={number} className="flex flex-wrap items-center justify-between gap-3 py-3">
-          <div><p className="text-sm font-bold text-slate-900">Installment {number}</p><p className="mt-1 text-xs text-slate-500">{transaction ? `Paid ${displayDate(transaction.date)}` : `Due ${displayDate(dueDate)}`} · {currency(transaction?.premiumAmount ?? policy.premium)}</p></div>
-          {transaction ? <button onClick={() => setReceiptTransaction(transaction)} className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white"><ReceiptText size={14} />Paid Up · View Receipt</button> : <span className="rounded-full bg-amber-50 px-3 py-1 text-[10px] font-black text-amber-800">Due</span>}
-        </div>)}
-        {!totalInstallments && <p className="py-6 text-center text-sm text-slate-500">PPT and payment mode are needed to calculate the installment schedule.</p>}
-      </div>}
+      <button onClick={openIndirectPage} className="rounded-3xl border-2 border-[#003399] bg-white p-5 text-left shadow-sm transition hover:bg-blue-50 sm:p-6">
+        <span className="flex items-center justify-between gap-3"><span className="text-lg font-black text-slate-950">Policy Indirect Income &amp; Expenses</span><ChevronRight size={20} className="shrink-0 text-[#003399]" /></span>
+        <span className="mt-4 grid grid-cols-3 gap-2">
+          <SummaryBadge label="Income" value={currency(indirectIncome)} color="text-emerald-700" />
+          <SummaryBadge label="Expenses" value={currency(indirectExpenses)} color="text-red-600" />
+          <SummaryBadge label="Net P/L" value={currency(indirectNet)} color={indirectNet >= 0 ? 'text-emerald-700' : 'text-red-600'} />
+        </span>
+        <span className="mt-3 block text-xs font-semibold text-slate-500">{statementEntries.length} tagged entries</span>
+      </button>
     </div>
-
-    <section className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
-      <p className="text-xs font-black uppercase tracking-[0.16em] text-[#003399]">Manage entries</p>
-      <h3 className="mt-1 text-lg font-black text-slate-950">Indirect Income / Expenses</h3>
-      <div className="mt-3 divide-y divide-slate-100">{indirectEntries.map((entry) => <div key={entry.id} className="flex items-center justify-between gap-3 py-3"><div><p className="text-sm font-bold text-slate-900">Indirect {entry.type === 'income' ? 'Income' : 'Expense'} · {entry.source}</p><p className="text-xs text-slate-500">{displayDate(entry.date)} · {entry.accountName}{entry.note ? ` · ${entry.note}` : ''}</p></div><strong className={`text-sm font-black ${entry.type === 'income' ? 'text-emerald-700' : 'text-red-600'}`}>{currency(entry.amount)}</strong></div>)}{legacyIndirectEntries.map((transaction) => <div key={transaction.id} className="flex items-center justify-between gap-3 py-3"><div><p className="text-sm font-bold text-slate-900">{transaction.category === 'indirect-income' ? 'Indirect Income' : transaction.category === 'indirect-expense' ? 'Indirect Expense' : transaction.remarks}</p><p className="text-xs text-slate-500">{displayDate(transaction.date)} · {transaction.remarks}</p></div><strong className="text-sm font-black text-[#003399]">{currency(transaction.amount)}</strong></div>)}{!indirectEntries.length && !legacyIndirectEntries.length && <p className="py-4 text-sm text-slate-500">No indirect income or expense entries are tagged to this policy.</p>}</div>
-    </section>
-    {receiptTransaction && <LICReceiptModal customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
   </section>;
+}
+
+function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, onPrintReceipt }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; onPrintReceipt: (installment: ScheduledInstallment) => void }) {
+  const today = todayIso();
+  const hasDoc = isIsoDate(policy.doc);
+  return <section className="space-y-5">
+    <PolicySubPageHeading title="Installment Summary" customer={customer} policy={policy} onBack={onBack} />
+    <div className="grid gap-3 sm:grid-cols-3">
+      <SummaryBadge label="Total Installments" value={totalInstallments} />
+      <SummaryBadge label="Paid Count" value={paidCount} color="text-emerald-700" />
+      <SummaryBadge label="Pending Count" value={pendingCount} color="text-amber-700" />
+    </div>
+    {!hasDoc && <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-800">A valid DOC is required to generate dated installments for this policy.</p>}
+    {hasDoc && !totalInstallments && <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-800">Add a valid PPT and mode to generate the installment schedule.</p>}
+    {hasDoc && totalInstallments > 0 && !isIsoDate(policy.nextDue || policy.lpd || '') && <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-bold text-amber-800">A valid FUP date is required to identify paid installments; rows are classified by their due dates.</p>}
+    {schedule.length > 0 && <div className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
+      <div className="grid grid-cols-[1fr_auto] gap-3 bg-blue-50 px-4 py-3 text-xs font-black uppercase tracking-wide text-[#003399] sm:grid-cols-[1.2fr_1fr_1fr_auto]"><span>Installment / Due date</span><span className="hidden sm:block">Premium</span><span className="hidden sm:block">Status</span><span>Action</span></div>
+      <div className="divide-y divide-slate-100">{schedule.map((installment) => {
+        const status = installment.paid ? 'PAID' : installment.dueDate < today ? 'Overdue / Lapsed' : 'Upcoming';
+        const statusClass = installment.paid ? 'bg-emerald-50 text-emerald-700' : installment.dueDate < today ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800';
+        return <div key={installment.number} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[1.2fr_1fr_1fr_auto]">
+          <span><span className="block text-sm font-black text-slate-900">Installment {installment.number}</span><span className="mt-1 block text-xs text-slate-500">Due {displayDate(installment.dueDate)} · {mode}</span><span className="mt-1 block text-xs font-bold text-slate-700 sm:hidden">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</span></span>
+          <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</strong>
+          <span className={`hidden w-fit rounded-full px-3 py-1 text-[10px] font-black sm:inline-flex ${statusClass}`}>{status}</span>
+          {installment.paid
+            ? <button onClick={() => onPrintReceipt(installment)} className="inline-flex items-center justify-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white"><Printer size={14} />Print Receipt</button>
+            : <span className="flex flex-col items-end gap-2 sm:flex-row sm:items-center"><span className={`w-fit rounded-full px-3 py-1 text-[10px] font-black sm:hidden ${statusClass}`}>{status}</span><button onClick={onRecordPayment} className="rounded-lg border-2 border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Record Payment</button></span>}
+        </div>;
+      })}</div>
+    </div>}
+    {!paidCount && !pendingCount && <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">No installments are available for this policy.</p>}
+  </section>;
+}
+
+function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, manageData, onBack, onUpdate, onManageDataUpdate, onToast }: { customer: Customer; policy: Policy; entries: PolicyStatementEntry[]; income: number; expenses: number; net: number; manageData: ManageData; onBack: () => void; onUpdate: PolicyProfileProps['onUpdate']; onManageDataUpdate: PolicyProfileProps['onManageDataUpdate']; onToast: (message: string) => void }) {
+  const [type, setType] = useState<'income' | 'expense'>('income');
+  const [date, setDate] = useState(todayIso);
+  const [category, setCategory] = useState('Service Charge');
+  const [amount, setAmount] = useState('');
+  const [accountId, setAccountId] = useState(manageData.accounts[0]?.id ?? 'cash');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+
+  const saveEntry = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const value = Number(amount.replace(/,/g, ''));
+    const account = manageData.accounts.find((item) => item.id === accountId);
+    if (!date || !category.trim() || !Number.isFinite(value) || value <= 0 || !account) {
+      setError('Enter a date, category, positive amount, and payment account.');
+      return;
+    }
+    const id = `policy-indirect-${Date.now()}`;
+    const entry: IndirectEntry = {
+      id,
+      type,
+      date,
+      amount: value,
+      source: category.trim(),
+      accountId: account.id,
+      accountName: account.name,
+      tagType: 'policy',
+      familyId: customer.id,
+      policyNumber: policy.number,
+      note: note.trim() || undefined,
+    };
+    const ledgerEntry = {
+      id: `account-entry-${id}`,
+      accountId: account.id,
+      date,
+      direction: type === 'income' ? 'credit' as const : 'debit' as const,
+      amount: value,
+      description: `Indirect ${type} · ${entry.source} · Policy ${policy.number}`,
+    };
+    onManageDataUpdate((current) => ({
+      ...current,
+      indirectEntries: [...current.indirectEntries.filter((item) => item.id !== entry.id), entry],
+      accountEntries: [...current.accountEntries.filter((item) => item.id !== ledgerEntry.id), ledgerEntry],
+    }));
+    onUpdate((current) => current.map((item) => item.id === customer.id
+      ? { ...item, indirectEntries: [...(item.indirectEntries ?? []).filter((existing) => existing.id !== entry.id), entry] }
+      : item));
+    setAmount('');
+    setNote('');
+    setError('');
+    onToast(`Policy indirect ${type} saved to Manage and the account ledger.`);
+  };
+
+  return <section className="space-y-5">
+    <PolicySubPageHeading title="Policy Indirect Income & Expenses" customer={customer} policy={policy} onBack={onBack} />
+    <div className="grid gap-3 sm:grid-cols-3">
+      <SummaryBadge label="Indirect Income" value={currency(income)} color="text-emerald-700" />
+      <SummaryBadge label="Indirect Expenses" value={currency(expenses)} color="text-red-600" />
+      <SummaryBadge label="Net Profit / Loss" value={currency(net)} color={net >= 0 ? 'text-emerald-700' : 'text-red-600'} />
+    </div>
+    <section className="manage-print-hide rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
+      <h3 className="mb-4 text-lg font-black text-slate-950">Add Policy Entry</h3>
+      <form onSubmit={saveEntry} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <label className="block text-xs font-bold text-slate-600">Entry Type<select value={type} onChange={(event) => { const next = event.target.value as 'income' | 'expense'; setType(next); setCategory(next === 'income' ? 'Service Charge' : 'Documentation cost'); }} className="field mt-2"><option value="income">Indirect Income</option><option value="expense">Indirect Expense</option></select></label>
+        <label className="block text-xs font-bold text-slate-600">Date<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label>
+        <label className="block text-xs font-bold text-slate-600">Category<input required value={category} onChange={(event) => setCategory(event.target.value)} placeholder="Late fee, service charge, medical fee..." className="field mt-2" /></label>
+        <label className="block text-xs font-bold text-slate-600">Amount (₹)<input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); setAmount(formatAmountInput(event.currentTarget.value)); } }} placeholder="0.00" className="field mt-2" /></label>
+        <label className="block text-xs font-bold text-slate-600">Payment Account<select value={accountId} onChange={(event) => setAccountId(event.target.value)} className="field mt-2">{manageData.accounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></label>
+        <label className="block text-xs font-bold text-slate-600">Note (optional)<input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Additional details" className="field mt-2" /></label>
+        {error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2 lg:col-span-3">{error}</p>}
+        <div className="sm:col-span-2 lg:col-span-3"><button type="submit" className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.25)] hover:bg-[#1E3A8A]"><Save size={16} />Save Entry</button></div>
+      </form>
+    </section>
+    <section className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-5">
+        <div><h3 className="text-lg font-black text-slate-950">Policy Income &amp; Expense Statement</h3><p className="mt-1 text-xs text-slate-500">{entries.length} entries · chronological</p></div>
+        <button onClick={() => window.print()} className="manage-print-hide inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={15} />Print Statement</button>
+      </div>
+      <div className="manage-print-table overflow-x-auto"><table className="w-full min-w-[700px] text-left text-xs">
+        <thead className="bg-blue-50 text-[#003399]"><tr><th className="px-4 py-3 font-black">Date</th><th className="px-4 py-3 font-black">Type</th><th className="px-4 py-3 font-black">Category / Note</th><th className="px-4 py-3 font-black">Payment Account</th><th className="px-4 py-3 text-right font-black">Amount (₹)</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">{entries.map((entry) => <tr key={entry.id}><td className="px-4 py-3">{displayDate(entry.date)}</td><td className={`px-4 py-3 font-black ${entry.type === 'income' ? 'text-emerald-700' : 'text-red-600'}`}>Indirect {entry.type === 'income' ? 'Income' : 'Expense'}</td><td className="px-4 py-3"><span className="font-bold text-slate-900">{entry.category}</span>{entry.note && <span className="mt-1 block text-slate-500">{entry.note}</span>}</td><td className="px-4 py-3">{entry.account}</td><td className="px-4 py-3 text-right font-black">{currency(entry.amount)}</td></tr>)}
+          {!entries.length && <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">No indirect income or expense entries are tagged to this policy.</td></tr>}
+        </tbody>
+      </table></div>
+    </section>
+  </section>;
+}
+
+function PolicySubPageHeading({ title, customer, policy, onBack }: { title: string; customer: Customer; policy: Policy; onBack: () => void }) {
+  return <section>
+    <button onClick={onBack} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy Profile</button>
+    <div className="mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.25)]">
+      <p className="text-xs font-black uppercase tracking-[0.16em] text-blue-100">{title}</p>
+      <h2 className="mt-1 text-xl font-black">{policy.holderName || customer.name}</h2>
+      <p className="mt-1 font-mono text-sm font-bold">Policy No. {policy.number}</p>
+    </div>
+  </section>;
+}
+
+function SummaryBadge({ label, value, color = 'text-slate-950' }: { label: string; value: string | number; color?: string }) {
+  return <span className="flex min-h-16 flex-col justify-center rounded-xl bg-slate-50 px-3 py-2"><span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{label}</span><strong className={`mt-1 break-words text-sm font-black ${color}`}>{value}</strong></span>;
+}
+
+function FupBasedInstallmentPrintModal({ customer, policy, installment, fupDate, onClose }: { customer: Customer; policy: Policy; installment: ScheduledInstallment; fupDate: string; onClose: () => void }) {
+  return createPortal(<div id="policy-installment-print-portal">
+    <div className="policy-installment-print-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+      <article className="policy-installment-print-dialog w-full max-w-xl rounded-2xl border-2 border-[#003399] bg-white p-6 shadow-2xl sm:p-8">
+        <div className="policy-installment-print-actions mb-5 flex items-center justify-between gap-3"><h2 className="text-lg font-black text-[#003399]">Print Installment Record</h2><button onClick={onClose} aria-label="Close installment record" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button></div>
+        <div className="space-y-4 text-sm text-slate-900">
+          <div className="border-b-2 border-[#003399] pb-3 text-center"><p className="text-xs font-black uppercase tracking-widest text-[#003399]">Policy Installment Record</p><p className="mt-1 font-mono font-black">Policy No. {policy.number}</p><p className="font-bold">{policy.holderName || customer.name}</p></div>
+          <p><strong>Installment:</strong> {installment.number}</p>
+          <p><strong>Scheduled Due Date:</strong> {displayDate(installment.dueDate)}</p>
+          <p><strong>Premium Amount:</strong> {currency(policy.premium)}</p>
+          <p><strong>Status:</strong> PAID based on the current FUP ({displayDate(fupDate)}).</p>
+          <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">This FUP-derived record is not an original LIC transaction receipt. No recorded payment date, payment method, or transaction reference is available for this installment.</p>
+        </div>
+        <div className="policy-installment-print-actions mt-6 flex justify-end"><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Printer size={15} />Print Receipt</button></div>
+      </article>
+    </div>
+  </div>, document.body);
 }
 
 function Detail({ label, value }: { label: string; value: string }) {
