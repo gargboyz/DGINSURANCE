@@ -3,7 +3,7 @@ import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, typ
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab, ReopenAppScreen } from '@/ManageTab';
-import { isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
+import { formatAccountDropdownLabel, isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { supabase } from '@/lib/supabaseClient';
 import {
@@ -53,6 +53,7 @@ type FormState = {
   premiumAmount: string;
   lateFee: string;
   extraCharges: string;
+  discountWaived: string;
   taxGst: string;
   referenceNote: string;
   dueFrom: string;
@@ -121,7 +122,7 @@ const seedCustomers: Customer[] = [
 ];
 
 const emptyForm = (branchCode = '164'): FormState => ({
-  amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '',
+  amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', discountWaived: 'false', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '',
 });
 
 const formatCurrencyPrecise = formatCurrency;
@@ -612,15 +613,19 @@ function App() {
     if (!transactionType || !transactionCustomer || !form.policyNumber) return;
     const installments = Math.max(1, Number(form.installments) || 1);
     const premiumAmount = Number(form.premiumAmount || 0);
-    const lateFee = Number(form.lateFee || 0);
-    const extraCharges = Number(form.extraCharges || 0);
-    if (transactionType === 'payout' && [premiumAmount, lateFee, extraCharges].some((value) => !Number.isFinite(value) || value < 0)) {
+    const enteredLateFee = Number(form.lateFee || 0);
+    const enteredExtraCharges = Number(form.extraCharges || 0);
+    const discountWaived = form.discountWaived === 'true';
+    const discountAmount = discountWaived ? enteredLateFee + enteredExtraCharges : 0;
+    const lateFee = discountWaived ? 0 : enteredLateFee;
+    const extraCharges = discountWaived ? 0 : enteredExtraCharges;
+    if (transactionType === 'payout' && [premiumAmount, enteredLateFee, enteredExtraCharges].some((value) => !Number.isFinite(value) || value < 0)) {
       setToast('Premium, late fee, and extra charges must be non-negative amounts.');
       return;
     }
     const amount = transactionType === 'payin'
       ? Number(form.amount)
-      : premiumAmount * installments + lateFee;
+      : premiumAmount * installments + lateFee + extraCharges;
     if (!amount || amount <= 0) {
       setToast('Enter an amount before saving the transaction.');
       return;
@@ -638,6 +643,23 @@ function App() {
       ? { id: `account-${Date.now()}`, ...paymentAccountDefaults(form.paymentMethod) }
       : undefined;
     const paymentAccountId = accountForPayment?.id ?? createdPaymentAccount?.id;
+    const newTransactionId = `tx-${Date.now()}`;
+    const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0 && paymentAccountId
+      ? {
+          id: `discount-${newTransactionId}`,
+          type: 'expense',
+          date: form.date,
+          amount: discountAmount,
+          source: 'Discount / Waived',
+          accountId: paymentAccountId,
+          accountName: accountForPayment?.name ?? createdPaymentAccount?.name ?? 'Cash',
+          tagType: 'policy',
+          familyId: transactionCustomer.id,
+          policyNumber: form.policyNumber,
+          linkedTransactionId: newTransactionId,
+          note: `LIC Pay-Out ${form.transactionId.trim() || 'discount'}`,
+        }
+      : undefined;
     const dueFrom = transactionType === 'payout' ? form.dueFrom : previousFup;
     const dueTo = transactionType === 'payout'
       ? form.dueTo
@@ -650,18 +672,19 @@ function App() {
       } while (customers.some((customer) => customer.transactions.some((transaction) => transaction.transactionId === transactionId)));
     }
     const newTransaction: Transaction = transactionType === 'payin'
-      ? { id: `tx-${Date.now()}`, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
-      : { id: `tx-${Date.now()}`, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
+      ? { id: newTransactionId, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
+      : { id: newTransactionId, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     setCustomers((current) => current.map((customer) => {
       if (customer.id !== transactionCustomer.id) return customer;
       const policies = transactionType === 'payout'
         ? customer.policies.map((policy) => policy.number === form.policyNumber ? { ...policy, nextDue: updatedFup } : policy)
         : customer.policies;
-      return { ...customer, policies, transactions: [newTransaction, ...customer.transactions] };
+      return { ...customer, policies, transactions: [newTransaction, ...customer.transactions], indirectEntries: discountEntry ? [...(customer.indirectEntries ?? []), discountEntry] : customer.indirectEntries };
     }));
     if (paymentAccountId && (transactionType === 'payout' || form.paymentMethod === 'Cash')) setManageData((current) => ({
       ...current,
       accounts: createdPaymentAccount ? [...current.accounts, createdPaymentAccount] : current.accounts,
+      indirectEntries: discountEntry ? [...current.indirectEntries, discountEntry] : current.indirectEntries,
       accountEntries: [...current.accountEntries, {
         id: `account-entry-${newTransaction.id}`,
         accountId: paymentAccountId,
@@ -1156,6 +1179,8 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
   const policy = customer.policies.find((item) => item.number === form.policyNumber);
   const installments = Math.max(1, Number(form.installments) || 1);
   const basicPremium = Number(form.premiumAmount || 0) * installments;
+  const waived = form.discountWaived === 'true';
+  const payableCharges = waived ? 0 : Number(form.lateFee || 0) + Number(form.extraCharges || 0);
   const nextDueDate = policy && form.dueTo ? advancePolicyDueDate(form.dueTo, policy.mode) : '';
   const paymentAccounts = matchingPaymentAccounts(form.paymentMethod, accounts);
   return <div>
@@ -1173,12 +1198,12 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
     <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
-      <Field label="Late Fee / Extra Charges (₹)"><input type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field" /></Field>
+      <div className="text-xs font-bold text-slate-500"><span>Late Fee / Extra Charges (₹)</span><div className="mt-2 flex items-center gap-2"><input aria-label="Late Fee / Extra Charges (₹)" type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field min-w-0 flex-1" /><label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]"><input type="checkbox" checked={waived} onChange={(event) => updateForm('discountWaived', event.target.checked ? 'true' : 'false')} className="accent-[#003399]" />Discount / Waived</label></div></div>
       <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
       <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Google Pay / UPI</option><option>Cash</option><option>Bank / NetBanking</option><option>Card</option></select></Field>
-      <Field label="Banking &amp; Accounts ledger">{paymentAccounts.length ? <select value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field">{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select> : <div className="field flex items-center text-xs text-slate-500">A {form.paymentMethod} passbook will be created on save.</div>}</Field>
+      <Field label="Banking &amp; Accounts ledger">{paymentAccounts.length ? <select value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field">{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select> : <div className="field flex items-center text-xs text-slate-500">A {form.paymentMethod} passbook will be created on save.</div>}</Field>
     </div>
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#003399] px-4 py-3 text-white"><span className="text-xs font-bold text-blue-100">Total Amount · Basic Premium + Late Fee</span><strong className="text-lg font-black">{formatCurrencyPrecise(basicPremium + Number(form.lateFee || 0))}</strong></div>
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#003399] px-4 py-3 text-white"><span className="text-xs font-bold text-blue-100">Total Amount · Basic Premium {waived ? '− Discount / Waived' : '+ Late Fee / Extra Charges'}</span><strong className="text-lg font-black">{formatCurrencyPrecise(basicPremium + payableCharges)}</strong></div>
     <div className="mt-3 flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><Plus size={15} />Attach Receipt / PDF<input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" /></label>

@@ -1,5 +1,6 @@
-import { useMemo, useState, type ChangeEvent, type Dispatch, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent, type Dispatch, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   Banknote,
   BriefcaseBusiness,
@@ -15,6 +16,7 @@ import {
   ShieldCheck,
   TrendingDown,
   TrendingUp,
+  UsersRound,
   Wallet,
 } from 'lucide-react';
 import {
@@ -26,7 +28,7 @@ import {
   type Transaction,
 } from '@/appTypes';
 import { LICReceiptModal } from '@/LICReceiptModal';
-import { isRecord, isValidBackup, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
+import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 
 const today = () => {
@@ -34,6 +36,38 @@ const today = () => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
 const formatDate = (value: string) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`)) : '—';
+
+function currentFinancialYearStart() {
+  const now = new Date();
+  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+}
+
+function financialYearOptions() {
+  const lastYear = Math.max(2026, currentFinancialYearStart());
+  return Array.from({ length: lastYear - 2022 + 1 }, (_, index) => {
+    const start = 2022 + index;
+    return { value: String(start), label: `FY ${start}-${String(start + 1).slice(-2)}${start === 2026 ? '+' : ''}` };
+  });
+}
+
+function isWithinReportDates(date: string, financialYear: string, from: string, to: string) {
+  if (financialYear !== 'all') {
+    const year = Number(financialYear);
+    if (date < `${year}-04-01` || date > `${year + 1}-03-31`) return false;
+  }
+  return (!from || date >= from) && (!to || date <= to);
+}
+
+function downloadCsv(filename: string, columns: string[], rows: unknown[][]) {
+  const escape = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const content = [columns, ...rows].map((row) => row.map(escape).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 function formatAmountOnEnter(event: ReactKeyboardEvent<HTMLInputElement>, commit: (value: string) => void) {
   if (event.key !== 'Enter') return;
@@ -91,11 +125,11 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
   };
 
   if (page === 'receipts') return <ReceiptsPage customers={customers} settings={data.settings} />;
-  if (page === 'banking') return <BankingPage customers={customers} data={data} onDataChange={onDataChange} onToast={onToast} />;
+  if (page === 'banking') return <BankingPage customers={customers} data={data} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
   if (page === 'f2f') return <FamilyTransferPage customers={customers} onCustomersChange={onCustomersChange} onToast={onToast} />;
-  if (page === 'p2p') return <PolicyTransferPage customers={customers} onCustomersChange={onCustomersChange} onToast={onToast} />;
-  if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} />;
-  if (page === 'profit') return <ProfitLossPage customers={customers} entries={data.indirectEntries} />;
+  if (page === 'p2p') return <PolicyTransferPage customers={customers} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
+  if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
+  if (page === 'profit') return <ProfitLossPage customers={customers} entries={data.indirectEntries} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
   if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
 
   return <section className="space-y-5">
@@ -143,14 +177,17 @@ const accountKinds: { value: AccountKind; label: string }[] = [
   { value: 'upi', label: 'UPI ID' },
 ];
 
-type AccountDraft = { name: string; holderName: string; accountNumber: string; ifsc: string; bankName: string; branchName: string; upiId: string };
-const emptyAccountDraft = (): AccountDraft => ({ name: '', holderName: '', accountNumber: '', ifsc: '', bankName: '', branchName: '', upiId: '' });
+type AccountDraft = { name: string; holderName: string; accountNumber: string; ifsc: string; bankName: string; branchName: string; upiId: string; upiApp: NonNullable<FinancialAccount['upiApp']>; cardNumber: string; cardExpiry: string };
+const emptyAccountDraft = (): AccountDraft => ({ name: '', holderName: '', accountNumber: '', ifsc: '', bankName: '', branchName: '', upiId: '', upiApp: 'Google Pay', cardNumber: '', cardExpiry: '' });
 
-function BankingPage({ customers, data, onDataChange, onToast }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onToast: (message: string) => void }) {
+function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onExitToManage }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onToast: (message: string) => void; onPageChange: Props['onPageChange']; onExitToManage: () => void }) {
   const [accountId, setAccountId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [kind, setKind] = useState<AccountKind>('bank');
   const [draft, setDraft] = useState<AccountDraft>(emptyAccountDraft);
+  const [financialYear, setFinancialYear] = useState('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [addingLedgerEntry, setAddingLedgerEntry] = useState(false);
   const [entryDraft, setEntryDraft] = useState({ date: today(), direction: 'credit' as 'credit' | 'debit', amount: '', description: '' });
   const [lookupStatus, setLookupStatus] = useState('');
@@ -177,19 +214,33 @@ function BankingPage({ customers, data, onDataChange, onToast }: { customers: Cu
   };
   const saveAccount = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const name = kind === 'bank' ? `${draft.bankName.trim() || 'Bank'} · ${draft.holderName.trim()}` : kind === 'upi' ? draft.upiId.trim() : draft.name.trim();
-    if (!name || (kind === 'bank' && (!draft.holderName.trim() || !draft.accountNumber.trim() || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(draft.ifsc.trim()) || !draft.bankName.trim() || !draft.branchName.trim())) || (kind === 'upi' && !draft.upiId.trim())) {
-      setError('Complete the required account details, including a valid IFSC and bank / branch names.');
+    const cardDigits = draft.cardNumber.replace(/\D/g, '');
+    const cardName = draft.name.trim();
+    const name = kind === 'bank'
+      ? `${draft.bankName.trim() || 'Bank'} · ${draft.holderName.trim()}`
+      : kind === 'upi'
+        ? draft.upiId.trim()
+        : `${cardName || (kind === 'credit-card' ? 'Credit Card' : 'Debit Card')}${cardName && !/card/i.test(cardName) ? (kind === 'credit-card' ? ' Credit Card' : ' Debit Card') : ''}`;
+    if (!name
+      || (kind === 'bank' && (!draft.holderName.trim() || !draft.accountNumber.trim() || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(draft.ifsc.trim()) || !draft.bankName.trim() || !draft.branchName.trim()))
+      || (kind === 'upi' && !draft.upiId.trim())
+      || ((kind === 'credit-card' || kind === 'debit-card') && (!draft.holderName.trim() || cardDigits.length !== 16 || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(draft.cardExpiry)))) {
+      setError(kind === 'credit-card' || kind === 'debit-card'
+        ? 'Enter the cardholder name, full 16-digit card number, and a valid MM/YY expiry date.'
+        : 'Complete the required account details, including a valid IFSC and bank / branch names.');
       return;
     }
     const nextAccount: FinancialAccount = {
       id: `account-${Date.now()}`, kind, name,
       holderName: draft.holderName.trim() || undefined,
-      accountNumber: draft.accountNumber.trim() || undefined,
+      accountNumber: kind === 'bank' ? draft.accountNumber.trim() || undefined : undefined,
       ifsc: draft.ifsc.trim().toUpperCase() || undefined,
       bankName: draft.bankName.trim() || undefined,
       branchName: draft.branchName.trim() || undefined,
       upiId: kind === 'upi' ? draft.upiId.trim() : undefined,
+      upiApp: kind === 'upi' ? draft.upiApp : undefined,
+      lastSix: kind === 'credit-card' || kind === 'debit-card' ? cardDigits.slice(-6) : undefined,
+      cardExpiry: kind === 'credit-card' || kind === 'debit-card' ? draft.cardExpiry : undefined,
     };
     onDataChange((current) => ({ ...current, accounts: [...current.accounts, nextAccount] }));
     setAdding(false);
@@ -197,7 +248,7 @@ function BankingPage({ customers, data, onDataChange, onToast }: { customers: Cu
     setError('');
     onToast('Account added.');
   };
-  const accountEntries = data.accountEntries.filter((entry) => entry.accountId === account?.id).sort((a, b) => a.date.localeCompare(b.date));
+  const accountEntries = data.accountEntries.filter((entry) => entry.accountId === account?.id).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const saveLedgerEntry = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = Number(entryDraft.amount);
@@ -212,28 +263,48 @@ function BankingPage({ customers, data, onDataChange, onToast }: { customers: Cu
     onToast('Passbook entry saved.');
   };
   let runningBalance = 0;
-  const ledger = accountEntries.map((entry) => {
+  const chronologicalLedger = accountEntries.map((entry) => {
     runningBalance += entry.direction === 'credit' ? entry.amount : -entry.amount;
     return { entry, balance: runningBalance };
-  }).reverse();
+  });
+  const ledger = chronologicalLedger.filter(({ entry }) => isWithinReportDates(entry.date, financialYear, fromDate, toDate)).reverse();
   const cashBalance = (id: string) => data.accountEntries.filter((entry) => entry.accountId === id).reduce((sum, entry) => sum + (entry.direction === 'credit' ? entry.amount : -entry.amount), 0);
+  const changeAccount = (id: string) => {
+    const selected = data.accounts.find((item) => item.id === id);
+    setAccountId(id);
+    if (selected) onPageChange(`${selected.name} Passbook`, () => {
+      setAccountId(null);
+      onPageChange('Banking & Accounts', onExitToManage);
+    });
+  };
+  const backToAccounts = () => {
+    setAccountId(null);
+    onPageChange('Banking & Accounts', onExitToManage);
+  };
+  const exportLedger = () => downloadCsv(`passbook-${account?.id || 'account'}.csv`, ['Date', 'Description', 'Credit (+)', 'Debit (-)', 'Balance'], ledger.map(({ entry, balance }) => [entry.date, entry.description, entry.direction === 'credit' ? formatAmountInput(String(entry.amount)) : '', entry.direction === 'debit' ? formatAmountInput(String(entry.amount)) : '', formatAmountInput(String(balance))]));
 
   if (account) return <section>
-    <button onClick={() => setAccountId(null)} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeftRight size={17} />All Accounts</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={`${account.name} Passbook`} text={`${account.kind === 'cash' ? 'Default cash ledger' : account.kind.replace('-', ' ')} · running balance ${formatCurrency(cashBalance(account.id))}`} /><button onClick={() => { setAddingLedgerEntry((current) => !current); setError(''); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Plus size={15} />Add Ledger Entry</button></div>
-    {account.kind !== 'cash' && <p className="mb-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">{account.bankName ? `${account.bankName} · ${account.branchName || ''}` : account.upiId || (account.accountNumber ? `Account ending ${account.accountNumber.slice(-4)}` : '')}</p>}
-    {addingLedgerEntry && <form onSubmit={saveLedgerEntry} className="mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Date<input type="date" required value={entryDraft.date} onChange={(event) => setEntryDraft((current) => ({ ...current, date: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Direction<select value={entryDraft.direction} onChange={(event) => setEntryDraft((current) => ({ ...current, direction: event.target.value as 'credit' | 'debit' }))} className="field mt-2"><option value="credit">Credit / Incoming</option><option value="debit">Debit / Outgoing</option></select></label><label className="text-xs font-bold text-slate-600">Amount (₹)<input type="text" inputMode="decimal" required value={entryDraft.amount} onChange={(event) => setEntryDraft((current) => ({ ...current, amount: event.target.value }))} onBlur={(event) => { const amount = formatAmountInput(event.currentTarget.value); setEntryDraft((current) => ({ ...current, amount })); }} onKeyDown={(event) => formatAmountOnEnter(event, (amount) => setEntryDraft((current) => ({ ...current, amount })))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Description<input required value={entryDraft.description} onChange={(event) => setEntryDraft((current) => ({ ...current, description: event.target.value }))} className="field mt-2" /></label>{error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2">{error}</p>}<button type="submit" className="h-10 rounded-xl bg-[#003399] text-sm font-black text-white sm:col-span-2">Save Ledger Entry</button></form>}
-    <div className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white">
-      <div className="grid grid-cols-[1fr_80px_80px_100px] gap-2 bg-blue-50 px-3 py-3 text-[10px] font-black uppercase text-[#003399] sm:grid-cols-[1fr_120px_120px_130px]"><span>Date / Description</span><span className="text-right">Credit</span><span className="text-right">Debit</span><span className="text-right">Balance</span></div>
-      {ledger.map(({ entry, balance }) => <div key={entry.id} className="grid grid-cols-[1fr_80px_80px_100px] gap-2 border-t border-slate-100 px-3 py-3 text-xs sm:grid-cols-[1fr_120px_120px_130px]"><span>{formatDate(entry.date)}<span className="mt-1 block text-slate-500">{entry.description}</span></span><span className="text-right font-bold text-emerald-700">{entry.direction === 'credit' ? formatCurrency(entry.amount) : '—'}</span><span className="text-right font-bold text-red-600">{entry.direction === 'debit' ? formatCurrency(entry.amount) : '—'}</span><span className="text-right font-black">{formatCurrency(balance)}</span></div>)}
-      {!ledger.length && <p className="py-10 text-center text-sm text-slate-500">No account entries yet.</p>}
+    <button onClick={backToAccounts} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />All Accounts</button>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={`${account.name} Passbook`} text={`${account.kind === 'cash' ? 'Default cash ledger' : account.kind.replace('-', ' ')} · current balance ${formatCurrency(cashBalance(account.id))}`} /><div className="manage-print-hide flex flex-wrap gap-2"><button onClick={exportLedger} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileDown size={15} />Download</button><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><Printer size={15} />Print</button><button onClick={() => { setAddingLedgerEntry((current) => !current); setError(''); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Plus size={15} />Add Ledger Entry</button></div></div>
+    {account.kind !== 'cash' && <p className="mb-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">{account.kind === 'bank' ? `${account.bankName || account.name} · ${account.branchName || ''} · Account ending ${account.accountNumber?.slice(-6) || '—'}` : account.kind === 'upi' ? `${account.upiApp || 'UPI'} · ${account.upiId || ''}` : `${account.holderName || ''} · Card ending ${account.lastSix || '—'} · Expiry ${account.cardExpiry || '—'}`}</p>}
+    {addingLedgerEntry && <form onSubmit={saveLedgerEntry} className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Date<input type="date" required value={entryDraft.date} onChange={(event) => setEntryDraft((current) => ({ ...current, date: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Direction<select value={entryDraft.direction} onChange={(event) => setEntryDraft((current) => ({ ...current, direction: event.target.value as 'credit' | 'debit' }))} className="field mt-2"><option value="credit">Credit / Incoming</option><option value="debit">Debit / Outgoing</option></select></label><label className="text-xs font-bold text-slate-600">Amount (₹)<input type="text" inputMode="decimal" required value={entryDraft.amount} onChange={(event) => setEntryDraft((current) => ({ ...current, amount: event.target.value }))} onBlur={(event) => { const amount = formatAmountInput(event.currentTarget.value); setEntryDraft((current) => ({ ...current, amount })); }} onKeyDown={(event) => formatAmountOnEnter(event, (amount) => setEntryDraft((current) => ({ ...current, amount })))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Description<input required value={entryDraft.description} onChange={(event) => setEntryDraft((current) => ({ ...current, description: event.target.value }))} className="field mt-2" /></label>{error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2">{error}</p>}<button type="submit" className="h-10 rounded-xl bg-[#003399] text-sm font-black text-white sm:col-span-2">Save Ledger Entry</button></form>}
+    <div className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
+      <label className="text-xs font-bold text-slate-600">Financial Year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)} className="field mt-2"><option value="all">All Financial Years</option>{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
+      <label className="text-xs font-bold text-slate-600">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="field mt-2" /></label>
+      <label className="text-xs font-bold text-slate-600">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="field mt-2" /></label>
+    </div>
+    <div className="manage-print-table overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white">
+      <table className="w-full min-w-[720px] border-collapse text-left text-xs"><thead className="bg-blue-50 text-[10px] font-black uppercase text-[#003399]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Description</th><th className="px-3 py-3 text-right">Credit (+)</th><th className="px-3 py-3 text-right">Debit (-)</th><th className="px-3 py-3 text-right">Balance</th></tr></thead><tbody>
+      {ledger.map(({ entry, balance }) => <tr key={entry.id} className="border-t border-slate-100"><td className="whitespace-nowrap px-3 py-3">{formatDate(entry.date)}</td><td className="px-3 py-3">{entry.description}</td><td className="px-3 py-3 text-right font-bold text-emerald-700">{entry.direction === 'credit' ? formatCurrency(entry.amount) : '—'}</td><td className="px-3 py-3 text-right font-bold text-red-600">{entry.direction === 'debit' ? formatCurrency(entry.amount) : '—'}</td><td className="px-3 py-3 text-right font-black">{formatCurrency(balance)}</td></tr>)}
+      </tbody></table>
+      {!ledger.length && <p className="py-10 text-center text-sm text-slate-500">No account entries in this date range.</p>}
     </div>
   </section>;
 
   return <section>
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title="Banking & Accounts" text="Cash, bank, cards, and UPI accounts with passbook ledgers." /><button onClick={() => { setAdding(true); setError(''); }} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><Plus size={17} />Add Account</button></div>
     <div className="grid gap-3 sm:grid-cols-2">
-      {data.accounts.map((item) => <button key={item.id} onClick={() => setAccountId(item.id)} className="rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-blue-50 text-[#003399]">{item.kind === 'cash' ? <Banknote /> : item.kind === 'bank' ? <Landmark /> : item.kind === 'upi' ? <Wallet /> : <CreditCard />}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black">{item.name}</span><span className="block text-xs capitalize text-slate-500">{item.kind.replace('-', ' ')}</span></span><strong className="text-sm font-black text-[#003399]">{formatCurrency(cashBalance(item.id))}</strong></span></button>)}
+      {data.accounts.map((item) => <button key={item.id} onClick={() => changeAccount(item.id)} className="rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-blue-50 text-[#003399]">{item.kind === 'cash' ? <Banknote /> : item.kind === 'bank' ? <Landmark /> : item.kind === 'upi' ? <Wallet /> : <CreditCard />}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black">{item.name}</span><span className="block text-xs capitalize text-slate-500">{item.kind.replace('-', ' ')}</span></span><strong className="text-sm font-black text-[#003399]">{formatCurrency(cashBalance(item.id))}</strong></span></button>)}
     </div>
     {adding && <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/50 p-4"><form onSubmit={saveAccount} className="max-h-[90vh] w-full max-w-xl space-y-4 overflow-auto rounded-2xl bg-white p-5 shadow-2xl">
       <div className="flex items-center justify-between"><h3 className="text-lg font-black">Add Account</h3><button type="button" onClick={() => setAdding(false)} className="text-sm font-bold text-slate-500">Cancel</button></div>
@@ -245,7 +316,7 @@ function BankingPage({ customers, data, onDataChange, onToast }: { customers: Cu
         <button type="button" onClick={() => void lookupIfsc()} className="mt-5 h-11 rounded-xl border-2 border-[#003399] text-xs font-black text-[#003399]">Lookup IFSC</button>
         <label className="text-xs font-bold text-slate-600">Bank Name<input value={draft.bankName} onChange={(event) => setDraft((current) => ({ ...current, bankName: event.target.value }))} className="field mt-2" /></label>
         <label className="text-xs font-bold text-slate-600">Area Branch Name / City<input value={draft.branchName} onChange={(event) => setDraft((current) => ({ ...current, branchName: event.target.value }))} className="field mt-2" /></label>
-      </div> : kind === 'upi' ? <label className="block text-xs font-bold text-slate-600">UPI ID<input required value={draft.upiId} onChange={(event) => setDraft((current) => ({ ...current, upiId: event.target.value }))} placeholder="name@bank" className="field mt-2" /></label> : <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Card name / label<input required value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Cardholder name<input value={draft.holderName} onChange={(event) => setDraft((current) => ({ ...current, holderName: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600 sm:col-span-2">Last four digits (optional)<input inputMode="numeric" maxLength={4} value={draft.accountNumber} onChange={(event) => setDraft((current) => ({ ...current, accountNumber: event.target.value.replace(/\D/g, '').slice(0, 4) }))} className="field mt-2" /></label></div>}
+      </div> : kind === 'upi' ? <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">UPI App<select value={draft.upiApp} onChange={(event) => setDraft((current) => ({ ...current, upiApp: event.target.value as AccountDraft['upiApp'] }))} className="field mt-2"><option>Google Pay</option><option>PhonePe</option><option>Paytm</option><option>Other UPI</option></select></label><label className="text-xs font-bold text-slate-600">UPI ID<input required value={draft.upiId} onChange={(event) => setDraft((current) => ({ ...current, upiId: event.target.value }))} placeholder="name@bank" className="field mt-2" /></label></div> : <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Bank / Card Name (optional)<input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. SBI" className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Card Holder Name<input required value={draft.holderName} onChange={(event) => setDraft((current) => ({ ...current, holderName: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600 sm:col-span-2">Full 16-Digit Card Number<input required inputMode="numeric" autoComplete="cc-number" maxLength={19} value={draft.cardNumber} onChange={(event) => { const digits = event.target.value.replace(/\D/g, '').slice(0, 16); setDraft((current) => ({ ...current, cardNumber: digits.replace(/(\d{4})(?=\d)/g, '$1 ') })); }} placeholder="1234 5678 9012 3456" className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Expiry Date (MM/YY)<input required inputMode="numeric" autoComplete="cc-exp" maxLength={5} value={draft.cardExpiry} onChange={(event) => { const digits = event.target.value.replace(/\D/g, '').slice(0, 4); const expiry = digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits; setDraft((current) => ({ ...current, cardExpiry: expiry })); }} placeholder="MM/YY" className="field mt-2" /></label><p className="self-end text-[11px] text-slate-500">For safety, only the last six digits are saved. CVV is not collected.</p></div>}
       {lookupStatus && <p className="text-xs font-semibold text-slate-600">{lookupStatus}</p>}{error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
       <button type="submit" className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Save Account</button>
     </form></div>}
@@ -292,19 +363,44 @@ type PolicyChoice = { customer: Customer; policy: Policy };
 const policyKey = (choice: PolicyChoice) => `${choice.customer.id}::${choice.policy.number}`;
 const policyLabel = (choice: PolicyChoice) => `${choice.customer.name} · ${choice.policy.number} · ${choice.policy.holderName || choice.customer.name}`;
 
-function PolicyTransferPage({ customers, onCustomersChange, onToast }: { customers: Customer[]; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void }) {
+function PolicySearchPicker({ label, choices, selectedKey, excludeKey, onSelect }: { label: string; choices: PolicyChoice[]; selectedKey: string; excludeKey?: string; onSelect: (key: string) => void }) {
+  const selected = choices.find((choice) => policyKey(choice) === selectedKey && policyKey(choice) !== excludeKey);
+  const [query, setQuery] = useState(selected ? policyLabel(selected) : '');
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (selectedKey && selectedKey === excludeKey) {
+      onSelect('');
+      setQuery('');
+      setOpen(false);
+    }
+  }, [excludeKey, onSelect, selectedKey]);
+  const matches = choices.filter((choice) => policyKey(choice) !== excludeKey && `${choice.customer.name} ${choice.policy.holderName || ''} ${choice.policy.number}`.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 8);
+  return <label className="relative block text-xs font-bold text-slate-600">{label}<input value={query} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onChange={(event) => { setQuery(event.target.value); onSelect(''); setOpen(true); }} placeholder="Search policy number or holder name" className="field mt-2" autoComplete="off" />
+    {open && query.trim() && <div className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">{matches.map((choice) => <button key={policyKey(choice)} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { onSelect(policyKey(choice)); setQuery(policyLabel(choice)); setOpen(false); }} className="block w-full rounded-lg px-3 py-2 text-left text-xs font-semibold hover:bg-blue-50">{policyLabel(choice)}</button>)}{!matches.length && <p className="px-3 py-2 text-xs text-slate-500">No matching policy.</p>}</div>}
+  </label>;
+}
+
+function PolicyTransferPage({ customers, onDataChange, onCustomersChange, onToast }: { customers: Customer[]; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void }) {
   const choices = customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy })));
   const [fromKey, setFromKey] = useState('');
   const [toKey, setToKey] = useState('');
-  const [transactionId, setTransactionId] = useState('');
+  const [date, setDate] = useState(today);
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const from = choices.find((choice) => policyKey(choice) === fromKey);
   const to = choices.find((choice) => policyKey(choice) === toKey);
   const payments = from?.customer.transactions.filter((transaction) => transaction.type === 'payout' && !transaction.category && transaction.policyNumber === from.policy.number) ?? [];
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const payment = payments.find((transaction) => transaction.id === transactionId);
-    if (!from || !to || fromKey === toKey || !payment) { setError('Choose different source and destination policies and a recorded LIC Pay-Out.'); return; }
+    const value = Number(amount.replace(/,/g, ''));
+    if (!from || !to || fromKey === toKey || !Number.isFinite(value) || value <= 0 || !date) { setError('Choose different source and destination policies, date, and a positive amount.'); return; }
+    const matches = payments.filter((transaction) => transaction.date === date && Math.abs(transaction.amount - value) < 0.005);
+    if (matches.length !== 1) {
+      setError(matches.length ? 'More than one payment matches this date and amount. Update the amount or date to identify one payment.' : 'No recorded LIC Pay-Out matches the selected source policy, date, and amount.');
+      return;
+    }
+    const payment = matches[0];
     const installmentCount = Math.max(1, payment.installments || 1);
     const sourceDate = from.policy.nextDue || from.policy.lpd || from.policy.doc;
     const targetDate = to.policy.nextDue || to.policy.lpd || to.policy.doc;
@@ -315,11 +411,12 @@ function PolicyTransferPage({ customers, onCustomersChange, onToast }: { custome
     const movedTransaction: Transaction = {
       ...payment,
       policyNumber: to.policy.number,
-      remarks: `${payment.remarks} · P2P transfer from Policy ${from.policy.number}`,
+      remarks: `${payment.remarks} · P2P transfer from Policy ${from.policy.number}${note.trim() ? ` · ${note.trim()}` : ''}`,
       dueFrom: previousTargetDate,
       dueTo: advancePolicyDueDate(previousTargetDate, to.policy.mode, installmentCount - 1),
       updatedFup: updatedTargetDate,
     };
+    const movedDiscounts = (from.customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId === payment.id);
     onCustomersChange((current) => current.map((customer) => {
       const policies = customer.policies.map((policy) => {
         if (customer.id === from.customer.id && policy.number === from.policy.number) return { ...policy, nextDue: revertedSourceDate };
@@ -327,27 +424,30 @@ function PolicyTransferPage({ customers, onCustomersChange, onToast }: { custome
         return policy;
       });
       if (from.customer.id === to.customer.id && customer.id === from.customer.id) {
-        return { ...customer, policies, transactions: customer.transactions.map((transaction) => transaction.id === payment.id ? movedTransaction : transaction) };
+        return { ...customer, policies, transactions: customer.transactions.map((transaction) => transaction.id === payment.id ? movedTransaction : transaction), indirectEntries: (customer.indirectEntries ?? []).map((entry) => entry.linkedTransactionId === payment.id ? { ...entry, policyNumber: to.policy.number, familyId: to.customer.id } : entry) };
       }
-      if (customer.id === from.customer.id) return { ...customer, policies, transactions: customer.transactions.filter((transaction) => transaction.id !== payment.id) };
-      if (customer.id === to.customer.id) return { ...customer, policies, transactions: [...customer.transactions, movedTransaction] };
+      if (customer.id === from.customer.id) return { ...customer, policies, transactions: customer.transactions.filter((transaction) => transaction.id !== payment.id), indirectEntries: (customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== payment.id) };
+      if (customer.id === to.customer.id) return { ...customer, policies, transactions: [...customer.transactions, movedTransaction], indirectEntries: [...(customer.indirectEntries ?? []), ...movedDiscounts.map((entry) => ({ ...entry, policyNumber: to.policy.number, familyId: to.customer.id }))] };
       return customer;
     }));
-    setTransactionId('');
+    onDataChange((current) => ({ ...current, indirectEntries: current.indirectEntries.map((entry) => entry.linkedTransactionId === payment.id ? { ...entry, policyNumber: to.policy.number, familyId: to.customer.id } : entry) }));
+    setAmount('');
+    setNote('');
     setError('');
     onToast(`Payment moved to policy ${to.policy.number}; both FUP dates were updated.`);
   };
   return <section><PageHeading title="P2P Transfer" text="Move a mistakenly recorded LIC payment to another policy and adjust both FUP dates." />
     <form onSubmit={save} className="max-w-2xl space-y-4 rounded-2xl border-2 border-[#003399] bg-white p-5">
-      <label className="block text-xs font-bold text-slate-600">From Policy<select required value={fromKey} onChange={(event) => { setFromKey(event.target.value); setTransactionId(''); }} className="field mt-2"><option value="">Select source policy</option>{choices.map((choice) => <option key={policyKey(choice)} value={policyKey(choice)}>{policyLabel(choice)}</option>)}</select></label>
-      <label className="block text-xs font-bold text-slate-600">LIC Pay-Out to move<select required value={transactionId} onChange={(event) => setTransactionId(event.target.value)} className="field mt-2"><option value="">Select recorded payment</option>{payments.map((payment) => <option key={payment.id} value={payment.id}>{formatDate(payment.date)} · {formatCurrency(payment.amount)} · {payment.transactionId || payment.id}</option>)}</select></label>
-      <label className="block text-xs font-bold text-slate-600">To Policy<select required value={toKey} onChange={(event) => setToKey(event.target.value)} className="field mt-2"><option value="">Select destination policy</option>{choices.filter((choice) => policyKey(choice) !== fromKey).map((choice) => <option key={policyKey(choice)} value={policyKey(choice)}>{policyLabel(choice)}</option>)}</select></label>
+      <PolicySearchPicker label="From Policy" choices={choices} selectedKey={fromKey} onSelect={setFromKey} />
+      <PolicySearchPicker label="To Policy" choices={choices} selectedKey={toKey} excludeKey={fromKey} onSelect={setToKey} />
+      <div className="grid gap-4 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Amount (₹)<input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} onKeyDown={(event) => formatAmountOnEnter(event, setAmount)} className="field mt-2" /></label></div>
+      <label className="block text-xs font-bold text-slate-600">Note (optional)<input value={note} onChange={(event) => setNote(event.target.value)} className="field mt-2" /></label>
       {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}<button type="submit" className="h-12 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Transfer Payment &amp; Update FUP</button>
     </form>
   </section>;
 }
 
-function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataChange, onToast }: { type: 'income' | 'expense'; customers: Customer[]; data: ManageData; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onDataChange: Dispatch<SetStateAction<ManageData>>; onToast: (message: string) => void }) {
+function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataChange, onToast, onPageChange, onExitToManage }: { type: 'income' | 'expense'; customers: Customer[]; data: ManageData; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onDataChange: Dispatch<SetStateAction<ManageData>>; onToast: (message: string) => void; onPageChange: Props['onPageChange']; onExitToManage: () => void }) {
   const isIncome = type === 'income';
   const categories = isIncome ? data.incomeCategories : data.expenseCategories;
   const [date, setDate] = useState(today);
@@ -361,7 +461,12 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   const [policyNumber, setPolicyNumber] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  const entries = data.indirectEntries.filter((entry) => entry.type === type).sort((a, b) => b.date.localeCompare(a.date));
+  const [showStatement, setShowStatement] = useState(false);
+  const [financialYear, setFinancialYear] = useState('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const entries = data.indirectEntries.filter((entry) => entry.type === type).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  const filteredEntries = entries.filter((entry) => isWithinReportDates(entry.date, financialYear, fromDate, toDate));
   const selectedFamily = customers.find((customer) => customer.id === familyId);
   const policies = customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy })));
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -409,13 +514,39 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
     setAddingCategory(false);
   };
   const tagName = (entry: IndirectEntry) => entry.tagType === 'policy' ? `Policy ${entry.policyNumber}` : entry.familyId ? customers.find((customer) => customer.id === entry.familyId)?.name || 'Family account' : '—';
+  const pageTitle = isIncome ? 'Indirect Income' : 'Indirect Expenses';
+  const statementTitle = isIncome ? 'Income Statement' : 'Expense Statement';
+  const openStatement = () => {
+    setShowStatement(true);
+    onPageChange(statementTitle, () => {
+      setShowStatement(false);
+      onPageChange(pageTitle, onExitToManage);
+    });
+  };
+  const closeStatement = () => {
+    setShowStatement(false);
+    onPageChange(pageTitle, onExitToManage);
+  };
+  const exportStatement = () => downloadCsv(`${isIncome ? 'income' : 'expense'}-statement.csv`, ['Date', 'Source / Category', 'Account used', 'Amount (₹)', 'Tagged Family / Policy'], filteredEntries.map((entry) => [entry.date, entry.source, entry.accountName, formatAmountInput(String(entry.amount)), tagName(entry)]));
+  if (showStatement) return <section>
+    <button onClick={closeStatement} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />Back to {pageTitle}</button>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={statementTitle} text={`Filtered ${isIncome ? 'income' : 'expense'} entries in the order shown below.`} /><div className="manage-print-hide flex gap-2"><button onClick={exportStatement} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileDown size={15} />Download</button><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print Statement</button></div></div>
+    <div className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
+      <label className="text-xs font-bold text-slate-600">Financial Year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)} className="field mt-2"><option value="all">All Financial Years</option>{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
+      <label className="text-xs font-bold text-slate-600">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="field mt-2" /></label>
+      <label className="text-xs font-bold text-slate-600">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="field mt-2" /></label>
+    </div>
+    <div className="manage-print-table overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[720px] border-collapse text-left text-xs"><thead className="bg-blue-50 text-[10px] font-black uppercase text-[#003399]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Source / Category</th><th className="px-3 py-3">Account used</th><th className="px-3 py-3">Tagged Family / Policy</th><th className="px-3 py-3 text-right">Amount (₹)</th></tr></thead><tbody>
+      {filteredEntries.map((entry) => <tr key={entry.id} className="border-t border-slate-100"><td className="whitespace-nowrap px-3 py-3">{formatDate(entry.date)}</td><td className="px-3 py-3">{entry.source}</td><td className="px-3 py-3">{entry.accountName}</td><td className="px-3 py-3">{tagName(entry)}</td><td className="px-3 py-3 text-right font-black text-[#003399]">{formatCurrency(entry.amount)}</td></tr>)}
+      </tbody></table>{!filteredEntries.length && <p className="py-8 text-center text-sm text-slate-500">No entries in this date range.</p>}</div>
+  </section>;
   return <section>
-    <PageHeading title={isIncome ? 'Indirect Income' : 'Indirect Expenses'} text={`Record and review ${isIncome ? 'income' : 'expenses'} with optional family or policy tagging.`} />
+    <PageHeading title={pageTitle} text={`Record ${isIncome ? 'income' : 'expenses'} with optional family or policy tagging.`} />
     <form onSubmit={save} className="manage-print-hide mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-5 sm:grid-cols-2">
       <label className="text-xs font-bold text-slate-600">Date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label>
       <label className="text-xs font-bold text-slate-600">Amount (₹)<input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} onKeyDown={(event) => formatAmountOnEnter(event, setAmount)} className="field mt-2" /></label>
       <div className="text-xs font-bold text-slate-600">Source / Category<div className="mt-2 flex gap-2"><select value={source} onChange={(event) => { if (event.target.value === '__new') { setAddingCategory(true); return; } setSource(event.target.value); }} className="field flex-1">{categories.map((category) => <option key={category}>{category}</option>)}<option value="__new">+ Add New Source/Category</option></select></div>{addingCategory && <div className="mt-2 flex gap-2"><input autoFocus value={customSource} onChange={(event) => setCustomSource(event.target.value)} placeholder="New category" className="field min-w-0 flex-1" /><button type="button" onClick={addCategory} className="rounded-lg bg-[#003399] px-3 text-xs font-black text-white">Add</button></div>}</div>
-      <label className="text-xs font-bold text-slate-600">Payment Account<select value={accountId} onChange={(event) => setAccountId(event.target.value)} className="field mt-2">{data.accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+      <label className="text-xs font-bold text-slate-600">Payment Account<select value={accountId} onChange={(event) => setAccountId(event.target.value)} className="field mt-2">{data.accounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></label>
       <label className="text-xs font-bold text-slate-600">Tag Account<select value={tagType} onChange={(event) => { setTagType(event.target.value as typeof tagType); setFamilyId(''); setPolicyNumber(''); }} className="field mt-2"><option value="none">None</option><option value="family">Family Account</option><option value="policy">Policy Account</option></select></label>
       {tagType !== 'none' && <label className="text-xs font-bold text-slate-600">{tagType === 'policy' ? 'Family / Policyholder' : 'Family Account'}<select required value={familyId} onChange={(event) => { setFamilyId(event.target.value); setPolicyNumber(''); }} className="field mt-2"><option value="">Select family</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>}
       {tagType === 'policy' && <label className="text-xs font-bold text-slate-600">Policy Account<select required value={policyNumber} onChange={(event) => setPolicyNumber(event.target.value)} className="field mt-2"><option value="">Select policy</option>{selectedFamily?.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.holderName || selectedFamily.name}</option>)}</select></label>}
@@ -423,41 +554,55 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
       {error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2">{error}</p>}
       <button type="submit" className="h-12 rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white sm:col-span-2">Save {isIncome ? 'Income' : 'Expense'}</button>
     </form>
-    <div className="mb-3 flex items-center justify-between"><h3 className="text-lg font-black">{isIncome ? 'Income' : 'Expense'} Statement</h3><button onClick={() => window.print()} className="manage-print-hide inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2 text-xs font-black text-[#003399]"><Printer size={15} />Print Statement</button></div>
-    <div className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white">
-      <div className="grid grid-cols-[1fr_1fr_90px] gap-2 bg-blue-50 px-3 py-3 text-[10px] font-black uppercase text-[#003399] sm:grid-cols-[120px_1fr_1fr_1fr_120px]"><span>Date</span><span>Source / Category</span><span className="hidden sm:block">Account used</span><span className="hidden sm:block">Tagged</span><span className="text-right">Amount (₹)</span></div>
-      {entries.map((entry) => <div key={entry.id} className="grid grid-cols-[1fr_1fr_90px] gap-2 border-t border-slate-100 px-3 py-3 text-xs sm:grid-cols-[120px_1fr_1fr_1fr_120px]"><span>{formatDate(entry.date)}</span><span>{entry.source}<span className="mt-1 block text-[10px] text-slate-500 sm:hidden">{entry.accountName} · {tagName(entry)}</span></span><span className="hidden sm:block">{entry.accountName}</span><span className="hidden sm:block">{tagName(entry)}</span><strong className="text-right text-[#003399]">{formatCurrency(entry.amount)}</strong></div>)}
-      {!entries.length && <p className="py-8 text-center text-sm text-slate-500">No entries recorded yet.</p>}
-    </div>
+    <div className="rounded-2xl border-2 border-[#003399] bg-white p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-black">{isIncome ? 'Income' : 'Expense'} Statement</h3><p className="mt-1 text-sm text-slate-500">{entries.length} recorded entries</p></div><button onClick={openStatement} className="manage-print-hide inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileText size={16} />View {isIncome ? 'Income' : 'Expense'} Statement</button></div></div>
   </section>;
 }
 
-function ProfitLossPage({ customers, entries }: { customers: Customer[]; entries: IndirectEntry[] }) {
-  const current = new Date();
-  const fyStart = current.getMonth() >= 3 ? current.getFullYear() : current.getFullYear() - 1;
-  const [financialYear, setFinancialYear] = useState(String(Math.max(2022, fyStart)));
-  const selectedStart = Number(financialYear);
-  const [from, setFrom] = useState(`${financialYear}-04-01`);
-  const [to, setTo] = useState(`${selectedStart + 1}-03-31`);
-  const years = Array.from({ length: Math.max(5, fyStart - 2022 + 2) }, (_, index) => 2022 + index);
-  const filtered = entries.filter((entry) => entry.date >= from && entry.date <= to);
-  const income = filtered.filter((entry) => entry.type === 'income').reduce((sum, entry) => sum + entry.amount, 0);
-  const expenses = filtered.filter((entry) => entry.type === 'expense').reduce((sum, entry) => sum + entry.amount, 0);
-  const byPolicy = new Map<string, { income: number; expense: number }>();
-  const byFamily = new Map<string, { income: number; expense: number }>();
-  filtered.forEach((entry) => {
-    const value = entry.type === 'income' ? entry.amount : -entry.amount;
-    if (entry.tagType === 'policy') {
-      const key = entry.policyNumber || 'Unspecified policy';
-      const currentValue = byPolicy.get(key) ?? { income: 0, expense: 0 };
-      if (entry.type === 'income') currentValue.income += value; else currentValue.expense += Math.abs(value);
-      byPolicy.set(key, currentValue);
-    }
+type ProfitReport = 'business' | 'indirect' | 'policy' | 'family';
+type ProfitTotals = { label: string; income: number; expense: number };
+
+function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { customers: Customer[]; entries: IndirectEntry[]; onPageChange: Props['onPageChange']; onExitToManage: () => void }) {
+  const defaultYear = String(Math.max(2022, currentFinancialYearStart()));
+  const [financialYear, setFinancialYear] = useState(defaultYear);
+  const [from, setFrom] = useState(`${defaultYear}-04-01`);
+  const [to, setTo] = useState(`${Number(defaultYear) + 1}-03-31`);
+  const [report, setReport] = useState<ProfitReport | null>(null);
+  const reportCards: { key: ProfitReport; title: string; description: string; icon: typeof BriefcaseBusiness }[] = [
+    { key: 'business', title: 'Total Business Profit & Loss', description: 'Policy receipts and payouts plus indirect income, expenses, and discounts.', icon: BriefcaseBusiness },
+    { key: 'indirect', title: 'Indirect Income vs Indirect Expense P&L', description: 'Income less all indirect expenses, including waived discounts.', icon: TrendingUp },
+    { key: 'policy', title: 'Policy-Wise Profit & Loss', description: 'Income, expenses, and discounts grouped by policy.', icon: FileText },
+    { key: 'family', title: 'Family-Wise Profit & Loss', description: 'Income and expenses grouped by family account.', icon: UsersRound },
+  ];
+  const reportTitle = reportCards.find((card) => card.key === report)?.title;
+  const filteredEntries = entries.filter((entry) => isWithinReportDates(entry.date, financialYear, from, to));
+  const filteredTransactions = customers.flatMap((customer) => customer.transactions
+    .filter((transaction) => isWithinReportDates(transaction.date, financialYear, from, to) && transaction.category !== 'family-transfer-in' && transaction.category !== 'family-transfer-out' && transaction.category !== 'indirect-income' && transaction.category !== 'indirect-expense')
+    .map((transaction) => ({ customer, transaction })));
+  const income = filteredEntries.filter((entry) => entry.type === 'income').reduce((sum, entry) => sum + entry.amount, 0);
+  const expenses = filteredEntries.filter((entry) => entry.type === 'expense').reduce((sum, entry) => sum + entry.amount, 0);
+  const payIns = filteredTransactions.filter(({ transaction }) => transaction.type === 'payin').reduce((sum, item) => sum + item.transaction.amount, 0);
+  const payOuts = filteredTransactions.filter(({ transaction }) => transaction.type === 'payout').reduce((sum, item) => sum + item.transaction.amount, 0);
+  const businessIncome = payIns + income;
+  const businessExpenses = payOuts + expenses;
+  const byPolicy = new Map<string, ProfitTotals>();
+  const byFamily = new Map<string, ProfitTotals>();
+  const addTotal = (map: Map<string, ProfitTotals>, key: string, label: string, type: 'income' | 'expense', amount: number) => {
+    const total = map.get(key) ?? { label, income: 0, expense: 0 };
+    total[type] += amount;
+    map.set(key, total);
+  };
+  filteredTransactions.forEach(({ customer, transaction }) => {
+    const type = transaction.type === 'payin' ? 'income' : 'expense';
+    const policyLabel = transaction.policyNumber || 'Unspecified policy';
+    const policyKeyValue = transaction.policyNumber || `unspecified-${customer.id}`;
+    addTotal(byPolicy, policyKeyValue, policyLabel, type, transaction.amount);
+    addTotal(byFamily, customer.id, customer.name, type, transaction.amount);
+  });
+  filteredEntries.forEach((entry) => {
+    if (entry.tagType === 'policy') addTotal(byPolicy, entry.policyNumber || 'unspecified', entry.policyNumber || 'Unspecified policy', entry.type, entry.amount);
     if (entry.familyId) {
-      const familyName = customers.find((customer) => customer.id === entry.familyId)?.name || 'Family account';
-      const currentValue = byFamily.get(familyName) ?? { income: 0, expense: 0 };
-      if (entry.type === 'income') currentValue.income += value; else currentValue.expense += Math.abs(value);
-      byFamily.set(familyName, currentValue);
+      const family = customers.find((customer) => customer.id === entry.familyId);
+      addTotal(byFamily, entry.familyId, family?.name || 'Family account', entry.type, entry.amount);
     }
   });
   const changeYear = (value: string) => {
@@ -465,16 +610,53 @@ function ProfitLossPage({ customers, entries }: { customers: Customer[]; entries
     setFrom(`${value}-04-01`);
     setTo(`${Number(value) + 1}-03-31`);
   };
-  const breakdown = (title: string, values: Map<string, { income: number; expense: number }>) => <div className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white"><h3 className="bg-blue-50 px-4 py-3 text-sm font-black text-[#003399]">{title}</h3><div className="grid grid-cols-[1fr_100px_100px_100px] gap-2 bg-slate-50 px-3 py-2 text-[10px] font-black uppercase text-slate-500"><span>Account</span><span className="text-right">Income</span><span className="text-right">Expense</span><span className="text-right">Net</span></div>{[...values].map(([label, total]) => <div key={label} className="grid grid-cols-[1fr_100px_100px_100px] gap-2 border-t border-slate-100 px-3 py-3 text-xs"><span className="font-bold">{label}</span><span className="text-right text-emerald-700">{formatCurrency(total.income)}</span><span className="text-right text-red-600">{formatCurrency(total.expense)}</span><strong className="text-right">{formatCurrency(total.income - total.expense)}</strong></div>)}{!values.size && <p className="p-4 text-xs text-slate-500">No tagged entries in this range.</p>}</div>;
+  const selectReport = (next: ProfitReport) => {
+    const title = reportCards.find((card) => card.key === next)?.title || 'Profit & Loss';
+    setReport(next);
+    onPageChange(title, () => {
+      setReport(null);
+      onPageChange('Profit & Loss', onExitToManage);
+    });
+  };
+  const backToReports = () => {
+    setReport(null);
+    onPageChange('Profit & Loss', onExitToManage);
+  };
+  const breakdown = (title: string, values: Map<string, ProfitTotals>) => <div className="manage-print-table overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><h3 className="bg-blue-50 px-4 py-3 text-sm font-black text-[#003399]">{title}</h3><table className="w-full min-w-[560px] border-collapse text-left text-xs"><thead className="bg-slate-50 text-[10px] font-black uppercase text-slate-500"><tr><th className="px-3 py-2">Account</th><th className="px-3 py-2 text-right">Income</th><th className="px-3 py-2 text-right">Expense</th><th className="px-3 py-2 text-right">Net</th></tr></thead><tbody>{[...values.values()].sort((a, b) => a.label.localeCompare(b.label)).map((total) => <tr key={total.label} className="border-t border-slate-100"><td className="px-3 py-3 font-bold">{total.label}</td><td className="px-3 py-3 text-right text-emerald-700">{formatCurrency(total.income)}</td><td className="px-3 py-3 text-right text-red-600">{formatCurrency(total.expense)}</td><td className="px-3 py-3 text-right font-black">{formatCurrency(total.income - total.expense)}</td></tr>)}</tbody></table>{!values.size && <p className="p-4 text-xs text-slate-500">No tagged entries in this range.</p>}</div>;
+  const reportBreakdown = () => {
+    if (report === 'policy') return breakdown('Policy-Wise Income, Expense & Net', byPolicy);
+    if (report === 'family') return breakdown('Family-Wise Income, Expense & Net', byFamily);
+    if (report === 'indirect') {
+      const bySource = new Map<string, ProfitTotals>();
+      filteredEntries.forEach((entry) => addTotal(bySource, entry.source, entry.source, entry.type, entry.amount));
+      return breakdown('Income and Expense by Source / Category', bySource);
+    }
+    const businessRows = new Map<string, ProfitTotals>([
+      ['payin', { label: 'Policy Receipts (Pay-In)', income: payIns, expense: 0 }],
+      ['indirect-income', { label: 'Indirect Income', income, expense: 0 }],
+      ['payout', { label: 'LIC Pay-Outs', income: 0, expense: payOuts }],
+      ['indirect-expenses', { label: 'Indirect Expenses & Discounts', income: 0, expense: expenses }],
+    ]);
+    return breakdown('Business Income & Expenses', businessRows);
+  };
+  if (!report) return <section>
+    <PageHeading title="Profit & Loss" text="Choose a report to filter by financial year and date range." />
+    <div className="grid gap-3 sm:grid-cols-2">{reportCards.map(({ key, title, description, icon: Icon }) => <button key={key} onClick={() => selectReport(key)} className="group flex min-h-32 items-center gap-4 rounded-2xl border-2 border-[#003399] bg-white p-5 text-left shadow-sm transition hover:bg-blue-50"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl border-2 border-[#FFD700] bg-[#003399] text-white"><Icon size={21} /></span><span className="min-w-0 flex-1"><span className="block text-sm font-black text-slate-950">{title}</span><span className="mt-1 block text-xs text-slate-500">{description}</span></span><span className="text-xl font-black text-slate-300 group-hover:text-[#003399]">›</span></button>)}</div>
+  </section>;
+  const selectedReportIsBusiness = report === 'business';
+  const groupedTotals = report === 'policy' ? [...byPolicy.values()] : report === 'family' ? [...byFamily.values()] : [];
+  const selectedIncome = selectedReportIsBusiness ? businessIncome : report === 'indirect' ? income : groupedTotals.reduce((sum, total) => sum + total.income, 0);
+  const selectedExpenses = selectedReportIsBusiness ? businessExpenses : report === 'indirect' ? expenses : groupedTotals.reduce((sum, total) => sum + total.expense, 0);
   return <section>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title="Profit & Loss" text="Indirect income and expense summaries by date, policy, and family." /><button onClick={() => window.print()} className="manage-print-hide inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print P&amp;L</button></div>
+    <button onClick={backToReports} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />Back to Profit &amp; Loss</button>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={reportTitle || 'Profit & Loss'} text={`Statement period: ${formatDate(from)} – ${formatDate(to)}`} /><button onClick={() => window.print()} className="manage-print-hide inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print Statement</button></div>
     <div className="manage-print-hide mb-5 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
-      <label className="text-xs font-bold text-slate-600">Financial Year<select value={financialYear} onChange={(event) => changeYear(event.target.value)} className="field mt-2">{years.map((year) => <option key={year} value={year}>FY {year}-{String(year + 1).slice(-2)}</option>)}</select></label>
+      <label className="text-xs font-bold text-slate-600">Financial Year<select value={financialYear} onChange={(event) => changeYear(event.target.value)} className="field mt-2">{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
       <label className="text-xs font-bold text-slate-600">From Date<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="field mt-2" /></label>
       <label className="text-xs font-bold text-slate-600">To Date<input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="field mt-2" /></label>
     </div>
-    <div className="mb-5 grid gap-3 sm:grid-cols-3"><SummaryCard title="Total Indirect Income" value={income} icon={<TrendingUp size={18} />} color="text-emerald-700" /><SummaryCard title="Total Indirect Expenses" value={expenses} icon={<TrendingDown size={18} />} color="text-red-600" /><SummaryCard title="Net Profit / Loss" value={income - expenses} icon={<BriefcaseBusiness size={18} />} color={income >= expenses ? 'text-emerald-700' : 'text-red-600'} /></div>
-    <div className="grid gap-4">{breakdown('Policy-Wise P&L', byPolicy)}{breakdown('Party / Family-Wise P&L', byFamily)}</div>
+    <div className="mb-5 grid gap-3 sm:grid-cols-3"><SummaryCard title={selectedReportIsBusiness ? 'Total Business Revenue' : report === 'indirect' ? 'Total Indirect Income' : 'Total Income'} value={selectedIncome} icon={<TrendingUp size={18} />} color="text-emerald-700" /><SummaryCard title={selectedReportIsBusiness ? 'Total Business Expenses' : report === 'indirect' ? 'Total Indirect Expenses' : 'Total Expenses'} value={selectedExpenses} icon={<TrendingDown size={18} />} color="text-red-600" /><SummaryCard title={selectedReportIsBusiness || report === 'indirect' ? 'Net Profit / Loss' : 'Net Total'} value={selectedIncome - selectedExpenses} icon={<BriefcaseBusiness size={18} />} color={selectedIncome >= selectedExpenses ? 'text-emerald-700' : 'text-red-600'} /></div>
+    {reportBreakdown()}
   </section>;
 }
 

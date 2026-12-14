@@ -14,6 +14,7 @@ export type IndirectEntry = {
   tagType: EntryTagType;
   familyId?: string;
   policyNumber?: string;
+  linkedTransactionId?: string;
   note?: string;
 };
 
@@ -47,6 +48,7 @@ export type Transaction = {
   premiumAmount?: number;
   lateFee?: number;
   extraCharges?: number;
+  discountAmount?: number;
   taxGst?: number;
   referenceNote?: string;
   paymentDateTime?: string;

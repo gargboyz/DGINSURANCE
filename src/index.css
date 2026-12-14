@@ -283,6 +283,20 @@ button {
     display: none !important;
   }
 
+  .manage-print-table {
+    overflow: visible !important;
+    border-color: #64748b !important;
+  }
+
+  .manage-print-table table {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .manage-print-table tr {
+    break-inside: avoid;
+  }
+
   .family-ledger-statement {
     width: 100% !important;
     margin: 0 !important;

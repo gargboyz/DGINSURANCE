@@ -180,7 +180,7 @@ export function LICReceiptModal({ customer, policy, transaction, onClose, settin
               <th className="w-[17%] border border-slate-700 p-1">Plan / PPT / Term / D.O.C. / Agency Code</th>
               <th className="w-[15%] border border-slate-700 p-1">Inst. Premium / Mode / Sum Assured (₹)</th>
               <th className="w-[12%] border border-slate-700 p-1">No of Inst / Due From / Due To</th>
-              <th className="w-[15%] border border-slate-700 p-1">Total Premium / Late Fee / Extra Charges (₹)</th>
+              <th className="w-[15%] border border-slate-700 p-1">Premium / Late Fee / Extra / Waived (₹)</th>
               <th className="w-[13%] border border-slate-700 p-1">CGST / SGST / Total Amt (₹)</th>
               <th className="w-[12%] border border-slate-700 p-1">Collecting Branch / Next Due Date</th>
               </tr></thead>
@@ -189,7 +189,7 @@ export function LICReceiptModal({ customer, policy, transaction, onClose, settin
               <td className="border border-slate-700 p-1">Plan {plan} / PPT {policy.ppt ?? '---'} / Term {policy.term || '---'}<br />{dateDisplay(policy.doc)}<br />{settings.agentCode}</td>
               <td className="border border-slate-700 p-1">Basic {currency(basic)}<br />{modeCodes[policy.mode] || policy.mode || '---'}<br />{policy.sumAssured === undefined ? '---' : currency(policy.sumAssured)}</td>
               <td className="border border-slate-700 p-1">{installments}<br />{monthYear(transaction.dueFrom || policy.nextDue)}<br />{monthYear(transaction.dueTo || transaction.updatedFup || policy.nextDue)}</td>
-              <td className="border border-slate-700 p-1">{currency(basic * installments)}<br />{currency(transaction.lateFee ?? 0)}<br />{currency((transaction.extraCharges ?? 0) + (transaction.taxGst ?? 0))}</td>
+              <td className="border border-slate-700 p-1">{currency(basic * installments)}<br />{currency(transaction.lateFee ?? 0)}<br />{currency((transaction.extraCharges ?? 0) + (transaction.taxGst ?? 0))}<br />{currency(transaction.discountAmount ?? 0)}</td>
               <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(total)}</b></td>
               <td className="border border-slate-700 p-1">{transaction.collectingBranchCode || settings.defaultCollectingBranchCode}<br />{dateDisplay(transaction.updatedFup || policy.nextDue)}</td>
               </tr><tr><td colSpan={5} className="border border-slate-700 p-1 font-black">Total Amount</td><td className="border border-slate-700 p-1 font-black">{currency(total)}</td><td className="border border-slate-700 p-1" /></tr></tbody>
