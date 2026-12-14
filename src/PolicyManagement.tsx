@@ -7,7 +7,6 @@ import {
   Download,
   Eye,
   FileText,
-  FolderOpen,
   Filter,
   MapPin,
   Pencil,
@@ -82,7 +81,9 @@ function policyFromDraft(draft: PolicyDraft): Policy {
 }
 
 function netBalance(customer: Customer) {
-  return customer.transactions.reduce((total, transaction) => total + (transaction.type === 'payin' ? transaction.amount : -transaction.amount), 0);
+  const transactionBalance = customer.transactions.reduce((total, transaction) => total + (transaction.type === 'payin' ? transaction.amount : -transaction.amount), 0);
+  const indirectBalance = (customer.indirectEntries ?? []).reduce((total, entry) => total + (entry.type === 'income' ? entry.amount : -entry.amount), 0);
+  return transactionBalance + indirectBalance;
 }
 
 function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string): PolicyDraft {
@@ -144,8 +145,7 @@ function FamilyCard({ customer, onOpen, onPhoto }: { customer: Customer; onOpen:
 }
 
 function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
-  const [showVault, setShowVault] = useState(false);
-  const [showGallery, setShowGallery] = useState(false);
+  const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showAddPolicy, setShowAddPolicy] = useState(false);
   const [showMergePolicies, setShowMergePolicies] = useState(false);
@@ -154,6 +154,10 @@ function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onS
   const balance = netBalance(customer);
   const selectedRecord = openPolicy ? { customer, policy: customer.policies.find((policy) => policy.number === openPolicy.number) ?? openPolicy } : null;
   const returnToFamily = () => onPageChange?.('Family Account', onBack);
+  const openDocuments = () => {
+    setShowDocuments(true);
+    onPageChange?.('Attach Documents', () => { setShowDocuments(false); returnToFamily(); });
+  };
   const openAddPolicy = () => {
     setShowAddPolicy(true);
     onPageChange?.('Add New Policy', () => { setShowAddPolicy(false); returnToFamily(); });
@@ -180,6 +184,7 @@ function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onS
     returnToFamily();
     onToast('Policy added to the family account.');
   }} />;
+  if (showDocuments) return <FamilyDocumentsPage documents={customer.documents ?? []} onBack={() => { setShowDocuments(false); returnToFamily(); }} onSave={saveDocument} onDelete={deleteDocument} />;
   return <section>
     <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Family Accounts</button>
     <div className="mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-4 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-5">
@@ -190,30 +195,60 @@ function FamilyProfilePage({ customer, customers, onBack, onToast, onUpdate, onS
       <button onClick={() => setShowEdit((open) => !open)} className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-5 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit</button>
     </div>
     {showEdit && <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white shadow-sm sm:p-1"><FamilyAccountModal customers={customers} customer={customer} inline personalOnly onClose={() => setShowEdit(false)} onSave={(form, mergeNumbers) => { onSaveFamily(form, mergeNumbers); setShowEdit(false); }} /></div>}
-    <div className="mb-6 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
-      <div className="mb-4 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={19} /></div><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Customer documents vault</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">KYC & policy files</h3></div></div>
-      <div className="grid gap-3 sm:grid-cols-2"><button onClick={() => setShowVault(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={16} />Add Document</button><button onClick={() => setShowGallery(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><FolderOpen size={16} />All Documents ({(customer.documents ?? []).length})</button></div>
-    </div>
+    <button onClick={openDocuments} className="mb-6 flex w-full items-center gap-3 rounded-2xl border-2 border-[#003399] bg-white px-4 py-3 text-left shadow-sm transition hover:bg-blue-50"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={19} /></span><span className="min-w-0 flex-1"><span className="block text-sm font-black text-slate-900">Attach Documents</span><span className="mt-0.5 block text-xs text-slate-500">{(customer.documents ?? []).length} attached {(customer.documents ?? []).length === 1 ? 'document' : 'documents'}</span></span><ChevronRight size={18} className="text-slate-400" /></button>
     <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Linked policies</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Family policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div>
       <div className="mb-4 flex flex-wrap gap-2"><button onClick={openAddPolicy} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-blue-800"><Plus size={15} />Add Policy</button><button onClick={() => setShowMergePolicies((open) => !open)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] hover:bg-blue-50"><UsersRound size={15} />Merge Existing Policy</button><button onClick={() => onOpenLedger(customer.id)} className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-black text-slate-700 hover:bg-slate-50"><ReceiptText size={15} />Open Ledger</button></div>
       {showMergePolicies && <div className="mb-4 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="max-h-52 space-y-2 overflow-y-auto">{availablePolicies.map(({ source, policy }) => <label key={`${source.id}-${policy.number}`} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!availablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">There are no unlinked policies to merge.</p>}</div><button disabled={!mergeNumbers.length} onClick={mergeSelectedPolicies} className="mt-3 rounded-xl bg-[#003399] px-4 py-2.5 text-xs font-black text-white disabled:opacity-50">Merge selected policies</button></div>}
       <div className="space-y-3">{customer.policies.map((policy) => <button key={policy.number} onClick={() => { setOpenPolicy(policy); onPageChange?.('Policy Profile', () => { setOpenPolicy(null); returnToFamily(); }); }} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="min-w-0"><span className="block font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className="mt-1 block truncate text-xs font-bold text-slate-800">{policy.holderName || customer.name} · {policy.planNumber || policy.plan}</span><span className="mt-1 block text-[11px] text-slate-500">DOB: {policy.dob ? formatShortDate(policy.dob) : 'Not added'}</span></span><span className="text-right"><span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">FUP</span><span className="mt-0.5 block text-xs font-black text-[#003399]">{formatShortDate(policy.nextDue)}</span></span></button>)}{!customer.policies.length && <p className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-xs text-slate-500">No policies linked yet. Add a new policy or merge an existing one.</p>}</div>
     </div>
-    {showVault && <DocumentVaultModal onClose={() => setShowVault(false)} onSave={saveDocument} />}
-    {showGallery && <DocumentsGalleryModal documents={customer.documents ?? []} onClose={() => setShowGallery(false)} onDelete={deleteDocument} />}
-
   </section>;
 }
 
-function DocumentVaultModal({ onClose, onSave }: { onClose: () => void; onSave: (document: CustomerDocument) => void }) {
+function FamilyDocumentsPage({ documents, onBack, onSave, onDelete }: { documents: CustomerDocument[]; onBack: () => void; onSave: (document: CustomerDocument) => void; onDelete: (id: string) => void }) {
   const [label, setLabel] = useState('');
   const [file, setFile] = useState<{ name: string; mimeType: string; dataUrl: string } | null>(null);
-  return <ModalShell title="Add Document" eyebrow="Documents vault" onClose={onClose}><Field label="Document name / label"><input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Aadhaar Card, PAN Card, Policy Bond" className="field" /></Field><label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-6 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={20} />{file ? file.name : 'Choose PDF or JPG / PNG file'}<input type="file" accept="application/pdf,image/jpeg,image/png" className="hidden" onChange={(event) => { const chosen = event.target.files?.[0]; if (!chosen) return; const reader = new FileReader(); reader.onload = () => setFile({ name: chosen.name, mimeType: chosen.type, dataUrl: String(reader.result) }); reader.readAsDataURL(chosen); }} /></label><p className="mt-3 text-xs text-slate-500">Supported files: PDF documents and JPG / PNG images.</p><ModalActions onClose={onClose} primary="Save Document" disabled={!label.trim() || !file} onPrimary={() => onSave({ id: `doc-${Date.now()}`, label: label.trim(), fileName: file?.name ?? '', mimeType: file?.mimeType ?? '', dataUrl: file?.dataUrl ?? '', createdAt: new Date().toISOString() })} /></ModalShell>;
-}
-
-function DocumentsGalleryModal({ documents, onClose, onDelete }: { documents: CustomerDocument[]; onClose: () => void; onDelete: (id: string) => void }) {
-  return <ModalShell title="All Documents" eyebrow="Documents vault" onClose={onClose}><div className="space-y-3">{documents.map((document) => <div key={document.id} className="rounded-2xl border-2 border-[#003399] bg-white p-3"><div className="flex items-center gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black text-slate-900">{document.label}</p><p className="truncate text-xs text-slate-500">{document.fileName}</p></div></div><div className="mt-3 grid grid-cols-3 gap-2"><a href={document.dataUrl} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-[#003399] text-xs font-black text-[#003399] transition hover:bg-blue-50"><Eye size={14} />View</a><a href={document.dataUrl} download={document.fileName || document.label} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-[#003399] text-xs font-black text-[#003399] transition hover:bg-blue-50"><Download size={14} />Download</a><button onClick={() => onDelete(document.id)} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-red-500 text-xs font-black text-red-600 transition hover:bg-red-50"><Trash2 size={14} />Delete</button></div></div>)}{!documents.length && <p className="py-8 text-center text-sm text-slate-500">No documents saved for this family yet.</p>}</div></ModalShell>;
+  const [previewDocument, setPreviewDocument] = useState<CustomerDocument | null>(null);
+  const [fileError, setFileError] = useState('');
+  const chooseFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const chosen = event.target.files?.[0];
+    if (!chosen) return;
+    if (!['application/pdf', 'image/jpeg', 'image/png'].includes(chosen.type)) {
+      setFileError('Choose a PDF, JPG, or PNG file.');
+      event.target.value = '';
+      return;
+    }
+    setFileError('');
+    const reader = new FileReader();
+    reader.onload = () => setFile({ name: chosen.name, mimeType: chosen.type, dataUrl: String(reader.result) });
+    reader.onerror = () => setFileError('Unable to read this document. Please try another file.');
+    reader.readAsDataURL(chosen);
+    event.target.value = '';
+  };
+  const save = () => {
+    if (!label.trim() || !file) return;
+    onSave({ id: `doc-${Date.now()}`, label: label.trim(), fileName: file.name, mimeType: file.mimeType, dataUrl: file.dataUrl, createdAt: new Date().toISOString() });
+    setLabel('');
+    setFile(null);
+  };
+  return <section>
+    <button onClick={onBack} className="manage-print-hide mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Family Account</button>
+    <div className="mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white"><p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-100">Family documents</p><h2 className="mt-1 text-2xl font-black">Attach Documents</h2></div>
+    <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm">
+      <h3 className="text-base font-black text-slate-950">Add Document</h3>
+      <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        <Field label="Document title / name"><input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Aadhaar Card, PAN Card, Policy Bond" className="field" /></Field>
+        <Field label="PDF or image file"><input type="file" accept="application/pdf,image/jpeg,image/png" onChange={chooseFile} className="field file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-xs file:font-bold file:text-[#003399]" /><span className="mt-1 block truncate text-[11px] text-slate-500">{file?.name ?? 'PDF, JPG, or PNG'}</span></Field>
+        <button disabled={!label.trim() || !file} onClick={save} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white disabled:cursor-not-allowed disabled:opacity-50"><Plus size={16} />Add Document</button>
+      </div>
+      {fileError && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{fileError}</p>}
+    </div>
+    <div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm">
+      <div className="mb-4 flex items-center justify-between gap-3"><h3 className="text-base font-black text-slate-950">Attached documents</h3><span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-[#003399]">{documents.length}</span></div>
+      <div className="divide-y divide-slate-100">{documents.map((document) => <div key={document.id} className="flex flex-col gap-3 py-3 first:pt-0 sm:flex-row sm:items-center"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={18} /></div><div className="min-w-0 flex-1"><p className="truncate text-sm font-black text-slate-900">{document.label}</p><p className="truncate text-xs text-slate-500">{document.fileName}</p></div><div className="grid grid-cols-3 gap-2 sm:flex"><button onClick={() => setPreviewDocument(document)} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Eye size={14} />View</button><a href={document.dataUrl} download={document.fileName || document.label} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Download size={14} />Download</a><button onClick={() => onDelete(document.id)} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border-2 border-red-500 px-3 text-xs font-black text-red-600 hover:bg-red-50"><Trash2 size={14} />Delete</button></div></div>)}{!documents.length && <p className="py-8 text-center text-sm text-slate-500">No documents saved for this family yet.</p>}</div>
+    </div>
+    {previewDocument && <ModalShell title={previewDocument.label} eyebrow="Document preview" onClose={() => setPreviewDocument(null)}><div className="max-h-[65vh] overflow-auto rounded-xl bg-slate-100 p-2">{previewDocument.mimeType.startsWith('image/') ? <img src={previewDocument.dataUrl} alt={previewDocument.label} className="mx-auto max-h-[60vh] object-contain" /> : <iframe title={previewDocument.label} src={previewDocument.dataUrl} className="h-[60vh] w-full rounded-lg bg-white" />}</div><div className="mt-4 flex justify-end"><a href={previewDocument.dataUrl} download={previewDocument.fileName || previewDocument.label} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-sm font-black text-[#003399] hover:bg-blue-50"><Download size={15} />Download</a></div></ModalShell>}
+  </section>;
 }
 
 function FamilyAccountModal({ customers, customer, onClose, onSave, inline, personalOnly }: { customers: Customer[]; customer: Customer | null; onClose: () => void; onSave: (form: FamilyForm, mergeNumbers: string[]) => void; inline?: boolean; personalOnly?: boolean }) {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab, ReopenAppScreen } from '@/ManageTab';
@@ -23,6 +23,7 @@ import {
   MapPin,
   Phone,
   Plus,
+  Printer,
   Search,
   SlidersHorizontal,
   UploadCloud,
@@ -65,7 +66,6 @@ const MANAGE_STORAGE_KEY = 'dg-insurance-manage-data';
 const SYNC_UPDATED_AT_KEY = 'dg-insurance-sync-updated-at';
 const CLOUD_STORE_KEY = 'main_advisor_state';
 const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
-const ledgerMonths = ['All Months', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const today = new Date().toISOString().slice(0, 10);
 
 const seedCustomers: Customer[] = [
@@ -249,6 +249,7 @@ function App() {
   const syncTimerRef = useRef<number | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [subPage, setSubPage] = useState<{ title: string; onBack: () => void } | null>(null);
+  const ledgerReturnPageRef = useRef<{ title: string; onBack: () => void } | null>(null);
   const [homeView, setHomeView] = useState<HomeView>('dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
@@ -711,7 +712,14 @@ function App() {
             </section>
           </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} />
         )}
-        {activeTab === 'policies' && <FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => { setProfileCustomerId(null); setLedgerCustomerId(customerId); }} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
+        {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => {
+          const familyPage = subPage;
+          ledgerReturnPageRef.current = familyPage;
+          setProfileCustomerId(null);
+          setLedgerCustomerId(customerId);
+          setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
+        }} onPageChange={handlePageChange} receiptSettings={manageData.settings} /></div>}
+        {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={() => setIsAppLocked(true)} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
@@ -719,7 +727,6 @@ function App() {
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
       {transactionType === 'payout' && <PayoutTransactionModal query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
       {transactionType === 'payin' && <TransactionModal type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={() => undefined} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
-      {ledgerCustomer && activeTab === 'policies' && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => setLedgerCustomerId(null)} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
       {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
     </div>
   );
@@ -830,80 +837,135 @@ function TransactionHistoryView({ transactions, customers, onBack, receiptSettin
   </section>;
 }
 
+type FamilyLedgerRecord =
+  | { kind: 'transaction'; id: string; date: string; createdAt?: string; amount: number; direction: 'credit' | 'debit'; transaction: Transaction }
+  | { kind: 'indirect'; id: string; date: string; createdAt?: string; amount: number; direction: 'credit' | 'debit'; entry: IndirectEntry };
+
 function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSettings }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; receiptSettings: ManageData['settings'] }) {
-  const [month, setMonth] = useState('All Months');
-  const [year, setYear] = useState('All Years');
+  const [period, setPeriod] = useState<'all' | 'this-month' | 'last-month' | 'financial-year' | 'custom'>('all');
+  const [financialYear, setFinancialYear] = useState('2026-27');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
-  const sorted = useMemo(() => [...customer.transactions].sort((first, second) => {
-    const firstKey = `${first.date}T${first.createdAt ?? '00:00:00.000Z'}`;
-    const secondKey = `${second.date}T${second.createdAt ?? '00:00:00.000Z'}`;
-    return firstKey < secondKey ? -1 : firstKey > secondKey ? 1 : 0;
-  }), [customer.transactions]);
-  const ledgerYears = useMemo(() => [...new Set(['All Years', ...sorted.map((transaction) => transaction.date.slice(0, 4))])].sort().reverse(), [sorted]);
-  const filtered = useMemo(() => sorted.filter((transaction) => (month === 'All Months' || Number(transaction.date.slice(5, 7)) === ledgerMonths.indexOf(month)) && (year === 'All Years' || transaction.date.startsWith(year))), [sorted, month, year]);
+  const sorted = useMemo(() => {
+    const records: FamilyLedgerRecord[] = [
+      ...customer.transactions.map((transaction) => ({
+        kind: 'transaction' as const,
+        id: transaction.id,
+        date: transaction.date,
+        createdAt: transaction.createdAt,
+        amount: transaction.amount,
+        direction: transaction.type === 'payin' ? 'credit' as const : 'debit' as const,
+        transaction,
+      })),
+      ...(customer.indirectEntries ?? []).map((entry) => ({
+        kind: 'indirect' as const,
+        id: entry.id,
+        date: entry.date,
+        amount: entry.amount,
+        direction: entry.type === 'income' ? 'credit' as const : 'debit' as const,
+        entry,
+      })),
+    ];
+    return records.sort((first, second) => {
+      const firstKey = `${first.date}T${first.createdAt ?? '00:00:00.000Z'}-${first.id}`;
+      const secondKey = `${second.date}T${second.createdAt ?? '00:00:00.000Z'}-${second.id}`;
+      return firstKey < secondKey ? -1 : firstKey > secondKey ? 1 : 0;
+    });
+  }, [customer.transactions, customer.indirectEntries]);
+  const todayDate = toLocalDateString(new Date());
+  const dateBounds = useMemo(() => {
+    if (period === 'this-month') return { from: `${todayDate.slice(0, 7)}-01`, to: todayDate };
+    if (period === 'last-month') {
+      const start = new Date(`${todayDate.slice(0, 7)}-01T00:00:00`);
+      start.setMonth(start.getMonth() - 1);
+      const from = toLocalDateString(start);
+      const end = new Date(`${todayDate.slice(0, 7)}-01T00:00:00`);
+      end.setDate(0);
+      return { from, to: toLocalDateString(end) };
+    }
+    if (period === 'financial-year') {
+      const startYear = Number(financialYear.slice(0, 4));
+      return { from: `${startYear}-04-01`, to: `${startYear + 1}-03-31` };
+    }
+    if (period === 'custom') return { from: fromDate, to: toDate };
+    return { from: '', to: '' };
+  }, [period, financialYear, fromDate, toDate, todayDate]);
   let running = 0;
-  const computed = sorted.map((transaction) => {
-    running += transaction.type === 'payin' ? transaction.amount : -transaction.amount;
-    return { transaction, net: running };
+  const cumulative = sorted.map((record) => {
+    running += record.direction === 'credit' ? record.amount : -record.amount;
+    return { record, net: running };
   });
-  const firstFiltered = sorted.find((transaction) => filtered.includes(transaction));
-  const firstEntry = firstFiltered ? computed.find(({ transaction }) => transaction === firstFiltered) : undefined;
-  const openingBalance = firstEntry ? firstEntry.net - (firstEntry.transaction.type === 'payin' ? firstEntry.transaction.amount : -firstEntry.transaction.amount) : 0;
-  const rows = [...computed].reverse().filter(({ transaction }) => filtered.includes(transaction));
-  const periodPayin = filtered.filter((transaction) => transaction.type === 'payin').reduce((total, transaction) => total + transaction.amount, 0);
-  const periodPayout = filtered.filter((transaction) => transaction.type === 'payout').reduce((total, transaction) => total + transaction.amount, 0);
-  const payinTotal = periodPayin;
-  const payoutTotal = periodPayout;
-  const closingBalance = rows.length ? rows[0].net : openingBalance;
-  const isFiltered = month !== 'All Months' || year !== 'All Years';
-  const formatStamp = (transaction: Transaction) => {
-    if (!transaction.createdAt) return formatDate(transaction.date);
-    const stamp = new Date(transaction.createdAt);
-    if (Number.isNaN(stamp.getTime())) return formatDate(transaction.date);
-    return `${formatDate(transaction.date)} · ${stamp.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+  const visibleRows = cumulative.filter(({ record }) => (!dateBounds.from || record.date >= dateBounds.from) && (!dateBounds.to || record.date <= dateBounds.to));
+  const firstVisibleIndex = visibleRows.length ? cumulative.findIndex(({ record }) => record.id === visibleRows[0].record.id && record.kind === visibleRows[0].record.kind) : -1;
+  const openingBalance = firstVisibleIndex > 0
+    ? cumulative[firstVisibleIndex - 1].net
+    : firstVisibleIndex < 0 && dateBounds.from
+      ? cumulative.filter(({ record }) => record.date < dateBounds.from).slice(-1)[0]?.net ?? 0
+      : 0;
+  const rows = [...visibleRows].reverse();
+  const payinTotal = visibleRows.filter(({ record }) => record.direction === 'credit').reduce((total, { record }) => total + record.amount, 0);
+  const payoutTotal = visibleRows.filter(({ record }) => record.direction === 'debit').reduce((total, { record }) => total + record.amount, 0);
+  const closingBalance = visibleRows.length ? visibleRows[visibleRows.length - 1].net : openingBalance;
+  const currentBalance = cumulative.length ? cumulative[cumulative.length - 1].net : 0;
+  const isFiltered = period !== 'all';
+  const formatStamp = (record: FamilyLedgerRecord) => {
+    if (!record.createdAt) return formatDate(record.date);
+    const stamp = new Date(record.createdAt);
+    if (Number.isNaN(stamp.getTime())) return formatDate(record.date);
+    return `${formatDate(record.date)} · ${stamp.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
   };
-  return <section>
-    <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to {customer.name}</button>
-    <div className="mb-5 rounded-3xl bg-[#003399] p-5 text-white shadow-md sm:p-6">
-      <p className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-100">Accounting ledger statement</p>
+  return <section className="family-ledger-statement">
+    <button onClick={onBack} className="manage-print-hide mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to {customer.name}</button>
+    <div className="ledger-summary mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-md sm:p-6">
+      <p className="text-[10px] font-black uppercase tracking-[0.2em] text-blue-100">Account Ledger Statement</p>
       <h2 className="mt-1 text-2xl font-black tracking-tight">{customer.name}</h2>
-      <p className="mt-1 text-xs text-blue-100">{customer.phone || 'No mobile added'} · {customer.policies.length} linked policies</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Mobile Number</p><p className="mt-1 text-sm font-bold">{customer.phone || 'No mobile added'}</p></div>
+        <div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Linked Policies</p><p className="mt-1 text-sm font-bold">{customer.policies.length}</p></div>
+        <div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Current Net Balance</p><p className={`mt-1 text-lg font-black ${currentBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{currentBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(currentBalance))}</p></div>
+      </div>
     </div>
     <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Opening Balance</p><p className={`mt-1 text-sm font-black sm:text-lg ${openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</p></div>
-      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Pay-In</p><p className="mt-1 text-sm font-black text-emerald-700 sm:text-lg">{formatCurrency(payinTotal)}</p></div>
-      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Pay-Out</p><p className="mt-1 text-sm font-black text-[#003399] sm:text-lg">{formatCurrency(payoutTotal)}</p></div>
-      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Closing Net Balance</p><p className={`mt-1 text-sm font-black sm:text-lg ${closingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{closingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(closingBalance))}</p></div>
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Credit</p><p className="mt-1 text-sm font-black text-emerald-700 sm:text-lg">{formatCurrency(payinTotal)}</p></div>
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Debit</p><p className="mt-1 text-sm font-black text-red-600 sm:text-lg">{formatCurrency(payoutTotal)}</p></div>
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-3 text-center sm:p-4"><p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Period Closing Balance</p><p className={`mt-1 text-sm font-black sm:text-lg ${closingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{closingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(closingBalance))}</p></div>
     </div>
-    <div className="mb-5 flex flex-col gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:flex-row sm:items-end sm:justify-between">
-      <div className="grid flex-1 gap-3 sm:grid-cols-2">
-        <label className="text-xs font-bold text-slate-500">Month<select value={month} onChange={(event) => setMonth(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">{ledgerMonths.map((item) => <option key={item}>{item}</option>)}</select></label>
-        <label className="text-xs font-bold text-slate-500">Year<select value={year} onChange={(event) => setYear(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">{ledgerYears.map((item) => <option key={item}>{item}</option>)}</select></label>
-      </div>
-      {isFiltered && <button onClick={() => { setMonth('All Months'); setYear('All Years'); }} className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><X size={14} />Clear Filter</button>}
+    <div className="manage-print-hide mb-5 flex flex-col gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:flex-row sm:items-end">
+      <label className="flex-1 text-xs font-bold text-slate-500">Period<select value={period} onChange={(event) => setPeriod(event.target.value as typeof period)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="all">All Time</option><option value="this-month">This Month</option><option value="last-month">Last Month</option><option value="financial-year">Financial Year</option><option value="custom">Custom Date</option></select></label>
+      {period === 'financial-year' && <label className="flex-1 text-xs font-bold text-slate-500">Financial Year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">{FINANCIAL_YEARS.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label>}
+      {period === 'custom' && <><label className="flex-1 text-xs font-bold text-slate-500">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="flex-1 text-xs font-bold text-slate-500">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
+      <button onClick={() => window.print()} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-[#1E3A8A]"><Printer size={15} />Print Statement</button>
     </div>
-    <div className="mb-5 grid gap-3 sm:grid-cols-2">
+    <div className="manage-print-hide mb-5 grid gap-3 sm:grid-cols-2">
       <button onClick={() => onStartTransaction('payin', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowDownToLine size={18} />Record Pay-In</button>
       <button onClick={() => onStartTransaction('payout', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><ArrowUpFromLine size={18} />Record Pay-Out</button>
     </div>
     <div className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
-      <div className="grid grid-cols-[1fr_88px_88px_104px] gap-2 border-b-2 border-[#003399] bg-blue-50 px-3 py-3 text-[10px] font-black uppercase tracking-wider text-[#003399] sm:grid-cols-[1fr_110px_110px_130px] sm:px-5">
-        <span>Description</span><span className="text-right">Pay-In (₹)</span><span className="text-right">Pay-Out (₹)</span><span className="text-right">Net Balance (₹)</span>
+      <div className="ledger-table-header grid grid-cols-[minmax(0,1fr)_70px_70px_92px] gap-2 border-b-2 border-[#003399] bg-blue-50 px-3 py-3 text-[9px] font-black uppercase tracking-wide text-[#003399] sm:grid-cols-[minmax(0,1fr)_110px_110px_130px] sm:px-5 sm:text-[10px]">
+        <span>Description</span><span className="text-right">Credit (₹)</span><span className="text-right">Debit (₹)</span><span className="text-right">Balance (₹)</span>
       </div>
-      {rows.map(({ transaction, net }) => <div key={transaction.id} className="grid grid-cols-[1fr_88px_88px_104px] gap-2 border-b border-slate-100 px-3 py-4 text-xs last:border-b-0 sm:grid-cols-[1fr_110px_110px_130px] sm:px-5">
-        <span className="min-w-0">
-          <span className="block text-sm font-black text-slate-900">{transaction.category === 'family-transfer-in' ? 'F2F Transfer In' : transaction.category === 'family-transfer-out' ? 'F2F Transfer Out' : transaction.type === 'payin' ? `Pay-In${customer.name ? ` — ${customer.name}` : ''}` : `LIC Renewal Premium - Policy No. ${transaction.policyNumber}`}</span>
-          <span className="mt-1 block text-[11px] leading-4 text-slate-500">{formatStamp(transaction)}{transaction.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}{transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}</span>
-          {transaction.type === 'payout' && !transaction.category && <button onClick={() => setReceiptTransaction(transaction)} className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}
-        </span>
-        <span className="text-right text-sm font-black text-emerald-700">{transaction.type === 'payin' ? formatCurrency(transaction.amount) : '—'}</span>
-        <span className="text-right text-sm font-black text-red-600">{transaction.type === 'payout' ? formatCurrency(transaction.amount) : '—'}</span>
-        <span className={`text-right text-sm font-black ${net >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{net < 0 ? '-' : ''}{formatCurrency(Math.abs(net))}</span>
-      </div>)}
-      {rows.length ? isFiltered && <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-3 text-xs font-black text-slate-500 sm:px-5"><span>Opening balance carried forward</span><span className={openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</span></div> : null}
-      {!rows.length && <p className="px-5 py-10 text-center text-sm text-slate-500">No transactions recorded for this period yet. Pick another month or clear the filter.</p>}
+      {rows.map(({ record, net }) => {
+        const transaction = record.kind === 'transaction' ? record.transaction : null;
+        const title = record.kind === 'indirect'
+          ? `${record.entry.type === 'income' ? 'Indirect Income' : 'Indirect Expense'} · ${record.entry.source}`
+          : transaction?.category === 'family-transfer-in' ? 'F2F Transfer In'
+            : transaction?.category === 'family-transfer-out' ? 'F2F Transfer Out'
+              : transaction?.type === 'payin' ? `Pay-In · ${customer.name}` : `LIC Pay-Out · Policy ${transaction?.policyNumber}`;
+        const detail = record.kind === 'indirect'
+          ? `${formatDate(record.date)} · ${record.entry.accountName}${record.entry.tagType === 'policy' ? ` · Policy ${record.entry.policyNumber}` : record.entry.tagType === 'family' ? ` · Family ${customer.name}` : ''}${record.entry.note ? ` · ${record.entry.note}` : ''}`
+          : `${formatStamp(record)}${transaction?.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}${transaction?.remarks ? ` · ${transaction.remarks}` : ''}${transaction?.referenceNote ? ` · ${transaction.referenceNote}` : ''}`;
+        return <div key={`${record.kind}-${record.id}`} className="family-ledger-row grid grid-cols-[minmax(0,1fr)_70px_70px_92px] gap-2 border-b border-slate-100 px-3 py-4 text-xs last:border-b-0 sm:grid-cols-[minmax(0,1fr)_110px_110px_130px] sm:px-5">
+          <span className="min-w-0"><span className="block text-sm font-black text-slate-900">{title}</span><span className="mt-1 block text-[10px] leading-4 text-slate-500 sm:text-[11px]">{detail}</span>{transaction?.type === 'payout' && !transaction.category && <button onClick={() => setReceiptTransaction(transaction)} className="manage-print-hide mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}</span>
+          <span className="text-right text-xs font-black text-emerald-700 sm:text-sm">{record.direction === 'credit' ? formatCurrency(record.amount) : '—'}</span>
+          <span className="text-right text-xs font-black text-red-600 sm:text-sm">{record.direction === 'debit' ? formatCurrency(record.amount) : '—'}</span>
+          <span className={`text-right text-xs font-black sm:text-sm ${net >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{net < 0 ? '-' : ''}{formatCurrency(Math.abs(net))}</span>
+        </div>;
+      })}
+      {rows.length > 0 && isFiltered && <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-3 text-xs font-black text-slate-500 sm:px-5"><span>Opening balance carried forward</span><span className={openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</span></div>}
+      {!rows.length && <p className="px-5 py-10 text-center text-sm text-slate-500">No ledger entries recorded for this period.</p>}
     </div>
-    {customer.indirectEntries?.length ? <section className="mt-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm"><p className="text-xs font-black uppercase tracking-[0.16em] text-[#003399]">Manage entries</p><h3 className="mt-1 text-lg font-black">Indirect Income / Expenses</h3><div className="mt-3 divide-y divide-slate-100">{customer.indirectEntries.map((entry) => <div key={entry.id} className="flex items-center justify-between gap-3 py-3"><span><span className="block text-sm font-bold">{entry.type === 'income' ? 'Indirect Income' : 'Indirect Expense'} · {entry.source}</span><span className="mt-1 block text-xs text-slate-500">{formatDate(entry.date)} · {entry.accountName}{entry.note ? ` · ${entry.note}` : ''}</span></span><strong className={`text-sm font-black ${entry.type === 'income' ? 'text-emerald-700' : 'text-red-600'}`}>{entry.type === 'income' ? '+' : '−'}{formatCurrency(entry.amount)}</strong></div>)}</div></section> : null}
     {receiptTransaction && <LICReceiptModal customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
   </section>;
 }

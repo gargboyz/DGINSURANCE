@@ -283,6 +283,33 @@ button {
     display: none !important;
   }
 
+  .family-ledger-statement {
+    width: 100% !important;
+    margin: 0 !important;
+  }
+
+  .family-ledger-row {
+    break-inside: avoid;
+  }
+
+  .family-ledger-statement .ledger-summary {
+    color: #111 !important;
+    background: #fff !important;
+    border-color: #003399 !important;
+    box-shadow: none !important;
+  }
+
+  .family-ledger-statement .ledger-summary p,
+  .family-ledger-statement .ledger-summary h2 {
+    color: #111 !important;
+  }
+
+  .family-ledger-statement .ledger-table-header {
+    background: #e2e8f0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   #lic-print-portal {
     display: flex !important;
     flex-direction: column !important;
