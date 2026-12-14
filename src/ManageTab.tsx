@@ -6,6 +6,7 @@ import {
   BriefcaseBusiness,
   CreditCard,
   FileDown,
+  FileUp,
   FileText,
   Landmark,
   LockKeyhole,
@@ -28,8 +29,10 @@ import {
   type Transaction,
 } from '@/appTypes';
 import { LICReceiptModal } from '@/LICReceiptModal';
-import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
+import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type AccountLedgerEntry, type FinancialAccount, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
+import { FilePasswordModal } from '@/lib/FilePasswordModal';
 
 const today = () => {
   const date = new Date();
@@ -176,12 +179,15 @@ const accountKinds: { value: AccountKind; label: string }[] = [
   { value: 'upi', label: 'UPI ID' },
 ];
 
-type AccountDraft = { name: string; holderName: string; accountNumber: string; ifsc: string; bankName: string; branchName: string; upiId: string; upiApp: NonNullable<FinancialAccount['upiApp']>; cardNumber: string; cardExpiry: string };
-const emptyAccountDraft = (): AccountDraft => ({ name: '', holderName: '', accountNumber: '', ifsc: '', bankName: '', branchName: '', upiId: '', upiApp: 'Google Pay', cardNumber: '', cardExpiry: '' });
+type AccountDraft = { name: string; holderName: string; accountNumber: string; ifsc: string; bankName: string; branchName: string; upiId: string; upiApp: NonNullable<FinancialAccount['upiApp']>; cardNumber: string; cardExpiry: string; openingBalance: string };
+const emptyAccountDraft = (): AccountDraft => ({ name: '', holderName: '', accountNumber: '', ifsc: '', bankName: '', branchName: '', upiId: '', upiApp: 'Google Pay', cardNumber: '', cardExpiry: '', openingBalance: '0.00' });
 
 function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onExitToManage }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onToast: (message: string) => void; onPageChange: Props['onPageChange']; onExitToManage: () => void }) {
   const [accountId, setAccountId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<FinancialAccount | null>(null);
+  const [selfTransferOpen, setSelfTransferOpen] = useState(false);
+  const [statementImportOpen, setStatementImportOpen] = useState(false);
   const [kind, setKind] = useState<AccountKind>('bank');
   const [draft, setDraft] = useState<AccountDraft>(emptyAccountDraft);
   const [financialYear, setFinancialYear] = useState('all');
@@ -189,6 +195,7 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
   const [toDate, setToDate] = useState('');
   const [addingLedgerEntry, setAddingLedgerEntry] = useState(false);
   const [entryDraft, setEntryDraft] = useState({ date: today(), direction: 'credit' as 'credit' | 'debit', amount: '', description: '' });
+  const [transferDraft, setTransferDraft] = useState({ fromId: '', toId: '', date: today(), amount: '' });
   const [lookupStatus, setLookupStatus] = useState('');
   const [error, setError] = useState('');
   const account = data.accounts.find((item) => item.id === accountId);
@@ -215,6 +222,19 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
     event.preventDefault();
     const cardDigits = draft.cardNumber.replace(/\D/g, '');
     const cardName = draft.name.trim();
+    const openingBalance = Number(draft.openingBalance.replace(/,/g, '').trim() || 0);
+    if (!Number.isFinite(openingBalance)) {
+      setError('Enter a valid signed opening balance.');
+      return;
+    }
+    if (editingAccount?.kind === 'cash') {
+      onDataChange((current) => ({ ...current, accounts: current.accounts.map((item) => item.id === editingAccount.id ? { ...item, openingBalance } : item) }));
+      setAdding(false);
+      setEditingAccount(null);
+      setError('');
+      onToast('Cash opening balance updated.');
+      return;
+    }
     const name = kind === 'bank'
       ? `${draft.bankName.trim() || 'Bank'} · ${draft.holderName.trim()}`
       : kind === 'upi'
@@ -223,14 +243,15 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
     if (!name
       || (kind === 'bank' && (!draft.holderName.trim() || !draft.accountNumber.trim() || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(draft.ifsc.trim()) || !draft.bankName.trim() || !draft.branchName.trim()))
       || (kind === 'upi' && !draft.upiId.trim())
-      || ((kind === 'credit-card' || kind === 'debit-card') && (!draft.holderName.trim() || cardDigits.length !== 16 || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(draft.cardExpiry)))) {
+      || ((kind === 'credit-card' || kind === 'debit-card') && (!draft.holderName.trim() || (cardDigits.length !== 16 && !(editingAccount && cardDigits.length === 0)) || !/^(0[1-9]|1[0-2])\/\d{2}$/.test(draft.cardExpiry)))) {
       setError(kind === 'credit-card' || kind === 'debit-card'
         ? 'Enter the cardholder name, full 16-digit card number, and a valid MM/YY expiry date.'
         : 'Complete the required account details, including a valid IFSC and bank / branch names.');
       return;
     }
     const nextAccount: FinancialAccount = {
-      id: `account-${Date.now()}`, kind, name,
+      ...(editingAccount ?? {}),
+      id: editingAccount?.id ?? `account-${Date.now()}`, kind, name, openingBalance,
       holderName: draft.holderName.trim() || undefined,
       accountNumber: kind === 'bank' ? draft.accountNumber.trim() || undefined : undefined,
       ifsc: draft.ifsc.trim().toUpperCase() || undefined,
@@ -238,14 +259,36 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
       branchName: draft.branchName.trim() || undefined,
       upiId: kind === 'upi' ? draft.upiId.trim() : undefined,
       upiApp: kind === 'upi' ? draft.upiApp : undefined,
-      lastSix: kind === 'credit-card' || kind === 'debit-card' ? cardDigits.slice(-6) : undefined,
+      lastSix: kind === 'credit-card' || kind === 'debit-card' ? cardDigits ? cardDigits.slice(-6) : editingAccount?.lastSix : undefined,
       cardExpiry: kind === 'credit-card' || kind === 'debit-card' ? draft.cardExpiry : undefined,
     };
-    onDataChange((current) => ({ ...current, accounts: [...current.accounts, nextAccount] }));
+    onDataChange((current) => ({ ...current, accounts: editingAccount
+      ? current.accounts.map((item) => item.id === editingAccount.id ? nextAccount : item)
+      : [...current.accounts, nextAccount] }));
     setAdding(false);
+    setEditingAccount(null);
     setDraft(emptyAccountDraft());
     setError('');
-    onToast('Account added.');
+    onToast(editingAccount ? 'Account updated.' : 'Account added.');
+  };
+  const editAccount = (item: FinancialAccount) => {
+    setEditingAccount(item);
+    setKind(item.kind === 'cash' ? 'bank' : item.kind);
+    setDraft({
+      name: item.name,
+      holderName: item.holderName || '',
+      accountNumber: item.accountNumber || '',
+      ifsc: item.ifsc || '',
+      bankName: item.bankName || '',
+      branchName: item.branchName || '',
+      upiId: item.upiId || '',
+      upiApp: item.upiApp || 'Google Pay',
+      cardNumber: '',
+      cardExpiry: item.cardExpiry || '',
+      openingBalance: formatAmountInput(String(item.openingBalance ?? 0)),
+    });
+    setError('');
+    setAdding(true);
   };
   const accountEntries = data.accountEntries.filter((entry) => entry.accountId === account?.id).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   const saveLedgerEntry = (event: FormEvent<HTMLFormElement>) => {
@@ -261,13 +304,23 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
     setError('');
     onToast('Passbook entry saved.');
   };
-  let runningBalance = 0;
+  let runningBalance = account?.openingBalance ?? 0;
   const chronologicalLedger = accountEntries.map((entry) => {
-    runningBalance += entry.direction === 'credit' ? entry.amount : -entry.amount;
+    runningBalance = typeof entry.statementBalance === 'number'
+      ? entry.statementBalance
+      : runningBalance + (entry.direction === 'credit' ? entry.amount : -entry.amount);
     return { entry, balance: runningBalance };
   });
   const ledger = chronologicalLedger.filter(({ entry }) => isWithinReportDates(entry.date, financialYear, fromDate, toDate)).reverse();
-  const cashBalance = (id: string) => data.accountEntries.filter((entry) => entry.accountId === id).reduce((sum, entry) => sum + (entry.direction === 'credit' ? entry.amount : -entry.amount), 0);
+  const cashBalance = (id: string) => {
+    let balance = data.accounts.find((item) => item.id === id)?.openingBalance ?? 0;
+    data.accountEntries.filter((entry) => entry.accountId === id).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)).forEach((entry) => {
+      balance = typeof entry.statementBalance === 'number'
+        ? entry.statementBalance
+        : balance + (entry.direction === 'credit' ? entry.amount : -entry.amount);
+    });
+    return balance;
+  };
   const changeAccount = (id: string) => {
     const selected = data.accounts.find((item) => item.id === id);
     setAccountId(id);
@@ -280,11 +333,48 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
     setAccountId(null);
     onPageChange('Banking & Accounts', onExitToManage);
   };
-  const exportLedger = () => downloadCsv(`passbook-${account?.id || 'account'}.csv`, ['Date', 'Description', 'Credit (+)', 'Debit (-)', 'Balance'], ledger.map(({ entry, balance }) => [entry.date, entry.description, entry.direction === 'credit' ? formatAmountInput(String(entry.amount)) : '', entry.direction === 'debit' ? formatAmountInput(String(entry.amount)) : '', formatAmountInput(String(balance))]));
+  const exportLedger = () => downloadCsv(`statement-${account?.id || 'account'}.csv`, ['Date', 'Description', 'Debit', 'Credit', 'Balance'], [...ledger].reverse().map(({ entry, balance }) => [entry.date, entry.description, entry.direction === 'debit' ? formatAmountInput(String(entry.amount)) : '', entry.direction === 'credit' ? formatAmountInput(String(entry.amount)) : '', formatAmountInput(String(balance))]));
+  const saveSelfTransfer = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const amount = Number(transferDraft.amount.replace(/,/g, '').trim());
+    const from = data.accounts.find((item) => item.id === transferDraft.fromId);
+    const to = data.accounts.find((item) => item.id === transferDraft.toId);
+    if (!from || !to || from.id === to.id || !transferDraft.date || !Number.isFinite(amount) || amount <= 0) {
+      setError('Choose two different accounts and enter a valid date and positive amount.');
+      return;
+    }
+    const id = `self-transfer-${Date.now()}`;
+    onDataChange((current) => ({
+      ...current,
+      accountEntries: [
+        ...current.accountEntries,
+        { id: `${id}-debit`, accountId: from.id, date: transferDraft.date, direction: 'debit', amount, description: `Self Transfer to ${to.name} · ${id}` },
+        { id: `${id}-credit`, accountId: to.id, date: transferDraft.date, direction: 'credit', amount, description: `Self Transfer from ${from.name} · ${id}` },
+      ],
+    }));
+    setSelfTransferOpen(false);
+    setTransferDraft({ fromId: '', toId: '', date: today(), amount: '' });
+    setError('');
+    onToast('Self transfer recorded in both account statements.');
+  };
+  const importStatementRows = (rows: StatementImportRow[]) => {
+    if (!account) return;
+    const id = `statement-import-${account.id}-${Date.now()}`;
+    const entries = rows.flatMap((row, index) => {
+      const common = { date: row.date, description: row.description };
+      const imported: AccountLedgerEntry[] = [];
+      if (row.debit > 0) imported.push({ id: `${id}-${index}-debit`, accountId: account.id, ...common, statementBalance: row.credit > 0 ? undefined : row.balance, direction: 'debit', amount: row.debit });
+      if (row.credit > 0) imported.push({ id: `${id}-${index}-credit`, accountId: account.id, ...common, statementBalance: row.balance, direction: 'credit', amount: row.credit });
+      return imported;
+    });
+    onDataChange((current) => ({ ...current, accountEntries: [...current.accountEntries, ...entries] }));
+    setStatementImportOpen(false);
+    onToast(`${entries.length} statement entries imported to ${account.name}.`);
+  };
 
   if (account) return <section>
     <button onClick={backToAccounts} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />All Accounts</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={`${account.name} Passbook`} text={`${account.kind === 'cash' ? 'Default cash ledger' : account.kind.replace('-', ' ')} · current balance ${formatCurrency(cashBalance(account.id))}`} /><div className="manage-print-hide flex flex-wrap gap-2"><button onClick={exportLedger} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileDown size={15} />Download</button><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><Printer size={15} />Print</button><button onClick={() => { setAddingLedgerEntry((current) => !current); setError(''); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Plus size={15} />Add Ledger Entry</button></div></div>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={`${account.name} Passbook`} text={`${account.kind === 'cash' ? 'Default cash ledger' : account.kind.replace('-', ' ')} · current balance ${formatCurrency(cashBalance(account.id))}`} /><div className="manage-print-hide flex flex-wrap gap-2"><button onClick={() => setStatementImportOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileUp size={15} />Import Statement</button><button onClick={exportLedger} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileDown size={15} />Export Statement</button><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><Printer size={15} />Print</button><button onClick={() => { setAddingLedgerEntry((current) => !current); setError(''); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Plus size={15} />Add Ledger Entry</button></div></div>
     {account.kind !== 'cash' && <p className="mb-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">{account.kind === 'bank' ? `${account.bankName || account.name} · ${account.branchName || ''} · Account ending ${account.accountNumber?.slice(-6) || '—'}` : account.kind === 'upi' ? `${account.upiApp || 'UPI'} · ${account.upiId || ''}` : `${account.holderName || ''} · Card ending ${account.lastSix || '—'} · Expiry ${account.cardExpiry || '—'}`}</p>}
     {addingLedgerEntry && <form onSubmit={saveLedgerEntry} className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Date<input type="date" required value={entryDraft.date} onChange={(event) => setEntryDraft((current) => ({ ...current, date: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Direction<select value={entryDraft.direction} onChange={(event) => setEntryDraft((current) => ({ ...current, direction: event.target.value as 'credit' | 'debit' }))} className="field mt-2"><option value="credit">Credit / Incoming</option><option value="debit">Debit / Outgoing</option></select></label><label className="text-xs font-bold text-slate-600">Amount (₹)<input type="text" inputMode="decimal" required value={entryDraft.amount} onChange={(event) => setEntryDraft((current) => ({ ...current, amount: event.target.value }))} onBlur={(event) => { const amount = formatAmountInput(event.currentTarget.value); setEntryDraft((current) => ({ ...current, amount })); }} onKeyDown={(event) => formatAmountOnEnter(event, (amount) => setEntryDraft((current) => ({ ...current, amount })))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Description<input required value={entryDraft.description} onChange={(event) => setEntryDraft((current) => ({ ...current, description: event.target.value }))} className="field mt-2" /></label>{error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2">{error}</p>}<button type="submit" className="h-10 rounded-xl bg-[#003399] text-sm font-black text-white sm:col-span-2">Save Ledger Entry</button></form>}
     <div className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
@@ -295,32 +385,150 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
     <div className="manage-print-table overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white">
       <table className="w-full min-w-[720px] border-collapse text-left text-xs"><thead className="bg-blue-50 text-[10px] font-black uppercase text-[#003399]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Description</th><th className="px-3 py-3 text-right">Credit (+)</th><th className="px-3 py-3 text-right">Debit (-)</th><th className="px-3 py-3 text-right">Balance</th></tr></thead><tbody>
       {ledger.map(({ entry, balance }) => <tr key={entry.id} className="border-t border-slate-100"><td className="whitespace-nowrap px-3 py-3">{formatDate(entry.date)}</td><td className="px-3 py-3">{entry.description}</td><td className="px-3 py-3 text-right font-bold text-emerald-700">{entry.direction === 'credit' ? formatCurrency(entry.amount) : '—'}</td><td className="px-3 py-3 text-right font-bold text-red-600">{entry.direction === 'debit' ? formatCurrency(entry.amount) : '—'}</td><td className="px-3 py-3 text-right font-black">{formatCurrency(balance)}</td></tr>)}
+      <tr className="border-t-2 border-[#003399] bg-blue-50 font-black text-[#003399]"><td colSpan={4} className="px-3 py-3">Opening Balance</td><td className="px-3 py-3 text-right">{formatCurrency(account.openingBalance ?? 0)}</td></tr>
       </tbody></table>
       {!ledger.length && <p className="py-10 text-center text-sm text-slate-500">No account entries in this date range.</p>}
     </div>
+    {statementImportOpen && <StatementImportModal account={account} onClose={() => setStatementImportOpen(false)} onImport={importStatementRows} />}
   </section>;
 
   return <section>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title="Banking & Accounts" text="Cash, bank, cards, and UPI accounts with passbook ledgers." /><button onClick={() => { setAdding(true); setError(''); }} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><Plus size={17} />Add Account</button></div>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title="Banking & Accounts" text="Cash, bank, cards, and UPI accounts with passbook ledgers." /><div className="flex flex-wrap gap-2"><button disabled={data.accounts.length < 2} onClick={() => { setTransferDraft({ fromId: data.accounts[0]?.id || '', toId: data.accounts[1]?.id || '', date: today(), amount: '' }); setSelfTransferOpen(true); setError(''); }} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-sm font-black text-[#003399] disabled:cursor-not-allowed disabled:opacity-50"><ArrowLeftRight size={17} />Self Transfer</button><button onClick={() => { setEditingAccount(null); setKind('bank'); setDraft(emptyAccountDraft()); setAdding(true); setError(''); }} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><Plus size={17} />Add Account</button></div></div>
     <div className="grid gap-3 sm:grid-cols-2">
-      {data.accounts.map((item) => <button key={item.id} onClick={() => changeAccount(item.id)} className="rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-blue-50 text-[#003399]">{item.kind === 'cash' ? <Banknote /> : item.kind === 'bank' ? <Landmark /> : item.kind === 'upi' ? <Wallet /> : <CreditCard />}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black">{item.name}</span><span className="block text-xs capitalize text-slate-500">{item.kind.replace('-', ' ')}</span></span><strong className="text-sm font-black text-[#003399]">{formatCurrency(cashBalance(item.id))}</strong></span></button>)}
+      {data.accounts.map((item) => <article key={item.id} className="rounded-2xl border-2 border-[#003399] bg-white p-4 transition hover:bg-blue-50"><div className="flex items-center gap-3"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]">{item.kind === 'cash' ? <Banknote /> : item.kind === 'bank' ? <Landmark /> : item.kind === 'upi' ? <Wallet /> : <CreditCard />}</span><button onClick={() => changeAccount(item.id)} className="min-w-0 flex-1 text-left"><span className="block truncate text-sm font-black">{item.name}</span><span className="block text-xs capitalize text-slate-500">{item.kind.replace('-', ' ')}</span></button><strong className="text-sm font-black text-[#003399]">{formatCurrency(cashBalance(item.id))}</strong><button onClick={() => editAccount(item)} className="rounded-lg border border-[#003399] px-2.5 py-1.5 text-xs font-black text-[#003399] hover:bg-white">Edit</button></div></article>)}
     </div>
     {adding && <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/50 p-4"><form onSubmit={saveAccount} className="max-h-[90vh] w-full max-w-xl space-y-4 overflow-auto rounded-2xl bg-white p-5 shadow-2xl">
-      <div className="flex items-center justify-between"><h3 className="text-lg font-black">Add Account</h3><button type="button" onClick={() => setAdding(false)} className="text-sm font-bold text-slate-500">Cancel</button></div>
-      <label className="block text-xs font-bold text-slate-600">Account type<select value={kind} onChange={(event) => { setKind(event.target.value as AccountKind); setDraft(emptyAccountDraft()); setError(''); }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm">{accountKinds.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-      {kind === 'bank' ? <div className="grid gap-3 sm:grid-cols-2">
+      <div className="flex items-center justify-between"><h3 className="text-lg font-black">{editingAccount ? 'Edit Account' : 'Add Account'}</h3><button type="button" onClick={() => { setAdding(false); setEditingAccount(null); }} className="text-sm font-bold text-slate-500">Cancel</button></div>
+      {editingAccount?.kind === 'cash' ? <p className="rounded-xl bg-blue-50 p-3 text-sm font-bold text-[#003399]">Default cash account</p> : <label className="block text-xs font-bold text-slate-600">Account type<select value={kind} onChange={(event) => { setKind(event.target.value as AccountKind); setDraft((current) => ({ ...emptyAccountDraft(), openingBalance: current.openingBalance })); setError(''); }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm">{accountKinds.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
+      {editingAccount?.kind === 'cash' ? null : kind === 'bank' ? <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-xs font-bold text-slate-600 sm:col-span-2">Account Holder Name<input required value={draft.holderName} onChange={(event) => setDraft((current) => ({ ...current, holderName: event.target.value }))} className="field mt-2" /></label>
         <label className="text-xs font-bold text-slate-600 sm:col-span-2">Account Number<input required inputMode="numeric" value={draft.accountNumber} onChange={(event) => setDraft((current) => ({ ...current, accountNumber: event.target.value.replace(/\s/g, '') }))} className="field mt-2" /></label>
         <label className="text-xs font-bold text-slate-600">IFSC Code<input required value={draft.ifsc} onChange={(event) => setDraft((current) => ({ ...current, ifsc: event.target.value.toUpperCase() }))} onBlur={() => { if (draft.ifsc.trim()) void lookupIfsc(); }} className="field mt-2 uppercase" /></label>
         <button type="button" onClick={() => void lookupIfsc()} className="mt-5 h-11 rounded-xl border-2 border-[#003399] text-xs font-black text-[#003399]">Lookup IFSC</button>
         <label className="text-xs font-bold text-slate-600">Bank Name<input value={draft.bankName} onChange={(event) => setDraft((current) => ({ ...current, bankName: event.target.value }))} className="field mt-2" /></label>
         <label className="text-xs font-bold text-slate-600">Area Branch Name / City<input value={draft.branchName} onChange={(event) => setDraft((current) => ({ ...current, branchName: event.target.value }))} className="field mt-2" /></label>
-      </div> : kind === 'upi' ? <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">UPI App<select value={draft.upiApp} onChange={(event) => setDraft((current) => ({ ...current, upiApp: event.target.value as AccountDraft['upiApp'] }))} className="field mt-2"><option>Google Pay</option><option>PhonePe</option><option>Paytm</option><option>Other UPI</option></select></label><label className="text-xs font-bold text-slate-600">UPI ID<input required value={draft.upiId} onChange={(event) => setDraft((current) => ({ ...current, upiId: event.target.value }))} placeholder="name@bank" className="field mt-2" /></label></div> : <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Bank / Card Name (optional)<input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. SBI" className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Card Holder Name<input required value={draft.holderName} onChange={(event) => setDraft((current) => ({ ...current, holderName: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600 sm:col-span-2">Full 16-Digit Card Number<input required inputMode="numeric" autoComplete="cc-number" maxLength={19} value={draft.cardNumber} onChange={(event) => { const digits = event.target.value.replace(/\D/g, '').slice(0, 16); setDraft((current) => ({ ...current, cardNumber: digits.replace(/(\d{4})(?=\d)/g, '$1 ') })); }} placeholder="1234 5678 9012 3456" className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Expiry Date (MM/YY)<input required inputMode="numeric" autoComplete="cc-exp" maxLength={5} value={draft.cardExpiry} onChange={(event) => { const digits = event.target.value.replace(/\D/g, '').slice(0, 4); const expiry = digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits; setDraft((current) => ({ ...current, cardExpiry: expiry })); }} placeholder="MM/YY" className="field mt-2" /></label><p className="self-end text-[11px] text-slate-500">For safety, only the last six digits are saved. CVV is not collected.</p></div>}
+      </div> : kind === 'upi' ? <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">UPI App<select value={draft.upiApp} onChange={(event) => setDraft((current) => ({ ...current, upiApp: event.target.value as AccountDraft['upiApp'] }))} className="field mt-2"><option>Google Pay</option><option>PhonePe</option><option>Paytm</option><option>Other UPI</option></select></label><label className="text-xs font-bold text-slate-600">UPI ID<input required value={draft.upiId} onChange={(event) => setDraft((current) => ({ ...current, upiId: event.target.value }))} placeholder="name@bank" className="field mt-2" /></label></div> : <div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Bank / Card Name (optional)<input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. SBI" className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Card Holder Name<input required value={draft.holderName} onChange={(event) => setDraft((current) => ({ ...current, holderName: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600 sm:col-span-2">Full 16-Digit Card Number<input required={!editingAccount} inputMode="numeric" autoComplete="cc-number" maxLength={19} value={draft.cardNumber} onChange={(event) => { const digits = event.target.value.replace(/\D/g, '').slice(0, 16); setDraft((current) => ({ ...current, cardNumber: digits.replace(/(\d{4})(?=\d)/g, '$1 ') })); }} placeholder={editingAccount ? `Leave blank to keep card ending ${editingAccount.lastSix || '—'}` : '1234 5678 9012 3456'} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Expiry Date (MM/YY)<input required inputMode="numeric" autoComplete="cc-exp" maxLength={5} value={draft.cardExpiry} onChange={(event) => { const digits = event.target.value.replace(/\D/g, '').slice(0, 4); const expiry = digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits; setDraft((current) => ({ ...current, cardExpiry: expiry })); }} placeholder="MM/YY" className="field mt-2" /></label><p className="self-end text-[11px] text-slate-500">For safety, only the last six digits are saved. CVV is not collected.</p></div>}
+      <label className="block text-xs font-bold text-slate-600">Opening Balance (+ / -)<input type="text" inputMode="decimal" value={draft.openingBalance} onChange={(event) => setDraft((current) => ({ ...current, openingBalance: event.target.value }))} onBlur={(event) => setDraft((current) => ({ ...current, openingBalance: formatAmountInput(event.currentTarget.value) }))} onKeyDown={(event) => formatAmountOnEnter(event, (openingBalance) => setDraft((current) => ({ ...current, openingBalance })))} placeholder="+0.00 or -0.00" className="field mt-2" /></label>
       {lookupStatus && <p className="text-xs font-semibold text-slate-600">{lookupStatus}</p>}{error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
-      <button type="submit" className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Save Account</button>
+      <button type="submit" className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">{editingAccount ? 'Save Account Changes' : 'Save Account'}</button>
     </form></div>}
+    {selfTransferOpen && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><section className="w-full max-w-md rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl"><div className="mb-4 flex items-center justify-between"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">Move between your accounts</p><h3 className="text-lg font-black">Self Transfer</h3></div><button onClick={() => setSelfTransferOpen(false)} className="text-sm font-bold text-slate-500">Cancel</button></div>
+      <form onSubmit={saveSelfTransfer} className="space-y-4">
+        <label className="block text-xs font-bold text-slate-600">From Account<select required value={transferDraft.fromId} onChange={(event) => setTransferDraft((current) => ({ ...current, fromId: event.target.value, toId: current.toId === event.target.value ? '' : current.toId }))} className="field mt-2">{data.accounts.filter((item) => item.id !== transferDraft.toId).map((item) => <option key={item.id} value={item.id}>{formatAccountDropdownLabel(item)}</option>)}</select></label>
+        <label className="block text-xs font-bold text-slate-600">To Account<select required value={transferDraft.toId} onChange={(event) => setTransferDraft((current) => ({ ...current, toId: event.target.value, fromId: current.fromId === event.target.value ? '' : current.fromId }))} className="field mt-2"><option value="">Select destination account</option>{data.accounts.filter((item) => item.id !== transferDraft.fromId).map((item) => <option key={item.id} value={item.id}>{formatAccountDropdownLabel(item)}</option>)}</select></label>
+        <label className="block text-xs font-bold text-slate-600">Transfer Date<input type="date" required value={transferDraft.date} onChange={(event) => setTransferDraft((current) => ({ ...current, date: event.target.value }))} className="field mt-2" /></label>
+        <label className="block text-xs font-bold text-slate-600">Amount (₹)<input type="text" inputMode="decimal" required value={transferDraft.amount} onChange={(event) => setTransferDraft((current) => ({ ...current, amount: event.target.value }))} onBlur={(event) => setTransferDraft((current) => ({ ...current, amount: formatAmountInput(event.currentTarget.value) }))} placeholder="0.00" className="field mt-2" /></label>
+        {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
+        <button type="submit" className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Record Self Transfer</button>
+      </form>
+    </section></div>}
     <p className="mt-5 text-xs text-slate-500">{customers.length} family accounts available for financial tagging.</p>
   </section>;
+}
+
+type StatementImportRow = { date: string; description: string; debit: number; credit: number; balance?: number };
+
+function StatementImportModal({ account, onClose, onImport }: { account: FinancialAccount; onClose: () => void; onImport: (rows: StatementImportRow[]) => void }) {
+  const [fileName, setFileName] = useState('');
+  const [rows, setRows] = useState<StatementImportRow[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [passwordFile, setPasswordFile] = useState<File | null>(null);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const parseFile = async (file: File, password?: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const content = await readImportFile(file, password);
+      const importedRows = parseStatementRows(content.rows);
+      if (!importedRows.length) throw new Error('No statement rows found. Include Date, Description, Debit, Credit, and Balance columns.');
+      setRows(importedRows);
+      setPasswordOpen(false);
+      setPasswordFile(null);
+      setPasswordError('');
+    } catch (reason) {
+      if (reason instanceof ImportPasswordError) {
+        setPasswordFile(file);
+        setPasswordError(reason.message);
+        setPasswordOpen(true);
+      } else {
+        setError(reason instanceof Error ? reason.message : 'Unable to read this statement file.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  const handleFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setRows([]);
+    setError('');
+    void parseFile(file);
+    event.target.value = '';
+  };
+  return <>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><section className="w-full max-w-xl rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
+      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">{account.name}</p><h3 className="text-lg font-black">Import Statement</h3></div><button onClick={onClose} className="text-sm font-bold text-slate-500">Close</button></div>
+      <p className="mt-2 text-xs leading-5 text-slate-500">Imports only Date, Description, Debit, Credit, and Balance from PDF, Excel, or CSV statements.</p>
+      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#003399] px-4 py-5 text-sm font-black text-[#003399] hover:bg-blue-50"><FileUp size={18} />{fileName || 'Choose statement file'}<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={handleFile} disabled={busy} className="hidden" /></label>
+      {busy && <p className="mt-3 text-xs font-bold text-[#003399]">Reading statement…</p>}
+      {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
+      {!!rows.length && <div className="mt-4 flex items-center justify-between rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800"><span>{rows.length} valid statement rows</span><button onClick={() => onImport(rows)} className="rounded-lg border-2 border-[#FFD700] bg-[#003399] px-4 py-2 text-xs font-black text-white">Import Rows</button></div>}
+    </section></div>
+    {passwordOpen && passwordFile && <FilePasswordModal fileName={passwordFile.name} error={passwordError} onCancel={() => { setPasswordOpen(false); setPasswordFile(null); }} onSubmit={(password) => { setPasswordError(''); void parseFile(passwordFile, password); }} />}
+  </>;
+}
+
+function parseStatementRows(sourceRows: unknown[][]): StatementImportRow[] {
+  const normalize = (value: unknown) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const headerIndex = sourceRows.findIndex((row) => {
+    const headers = row.map(normalize);
+    return headers.some((item) => ['date', 'transactiondate', 'valuedate'].includes(item))
+      && headers.some((item) => ['description', 'particulars', 'narration', 'details', 'transactiondetails'].includes(item))
+      && headers.some((item) => ['debit', 'withdrawal', 'withdrawals', 'dr'].includes(item))
+      && headers.some((item) => ['credit', 'deposit', 'deposits', 'cr'].includes(item));
+  });
+  if (headerIndex < 0) return [];
+  const headers = sourceRows[headerIndex].map(normalize);
+  const findColumn = (aliases: string[]) => headers.findIndex((header) => aliases.includes(header));
+  const dateColumn = findColumn(['date', 'transactiondate', 'valuedate']);
+  const descriptionColumn = findColumn(['description', 'particulars', 'narration', 'details', 'transactiondetails']);
+  const debitColumn = findColumn(['debit', 'withdrawal', 'withdrawals', 'dr']);
+  const creditColumn = findColumn(['credit', 'deposit', 'deposits', 'cr']);
+  const balanceColumn = findColumn(['balance', 'runningbalance', 'closingbalance']);
+  return sourceRows.slice(headerIndex + 1).flatMap((row) => {
+    const date = normalizeStatementDate(row[dateColumn]);
+    const debit = normalizeStatementAmount(row[debitColumn]);
+    const credit = normalizeStatementAmount(row[creditColumn]);
+    if (!date || (debit <= 0 && credit <= 0)) return [];
+    const balance = balanceColumn < 0 || String(row[balanceColumn] ?? '').trim() === '' ? undefined : normalizeStatementAmount(row[balanceColumn], true);
+    return [{ date, description: String(row[descriptionColumn] ?? '').trim() || 'Imported statement entry', debit, credit, balance }];
+  });
+}
+
+function normalizeStatementDate(value: unknown) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const date = new Date(Date.UTC(1899, 11, 30) + value * 86400000);
+    if (!Number.isNaN(date.getTime())) return date.toISOString().slice(0, 10);
+  }
+  const text = String(value ?? '').trim();
+  const iso = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  const indian = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (indian) return `${indian[3]}-${indian[2].padStart(2, '0')}-${indian[1].padStart(2, '0')}`;
+  return '';
+}
+
+function normalizeStatementAmount(value: unknown, allowNegative = false) {
+  const text = String(value ?? '').trim();
+  if (!text) return 0;
+  const parenthesized = /^\(.*\)$/.test(text);
+  const amount = Number(text.replace(/[₹,\s()]/g, '').replace(/[^0-9.+-]/g, ''));
+  if (!Number.isFinite(amount)) return 0;
+  return allowNegative ? (parenthesized ? -Math.abs(amount) : amount) : Math.abs(amount);
 }
 
 function FamilyTransferPage({ customers, onCustomersChange, onToast }: { customers: Customer[]; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void }) {

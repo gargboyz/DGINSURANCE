@@ -20,8 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { addMonthsPreservingDay, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { FilePasswordModal, ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { type ManageData } from '@/manageData';
 import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
@@ -30,11 +31,12 @@ type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
 type ClearDataResult = { localSaved: boolean; cloudSynced: boolean };
 type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings; onClearAllData?: () => Promise<ClearDataResult> };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
-type FamilyForm = { name: string; relation: string; address: string; pinCode: string; phone: string; email: string; policies: PolicyDraft[] };
+type FamilyForm = { name: string; relation: string; address: string; pinCode: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
 type PolicyImportSummary = { added: number; duplicates: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
+type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; doc: string; mode: string; nextDue: string; basicPremium: string };
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
@@ -89,7 +91,7 @@ function policyFromDraft(draft: PolicyDraft): Policy {
 function netBalance(customer: Customer) {
   const transactionBalance = customer.transactions.reduce((total, transaction) => total + (transaction.type === 'payin' ? transaction.amount : -transaction.amount), 0);
   const indirectBalance = (customer.indirectEntries ?? []).reduce((total, entry) => total + (entry.type === 'income' ? entry.amount : -entry.amount), 0);
-  return transactionBalance + indirectBalance;
+  return (customer.openingBalance ?? 0) + transactionBalance + indirectBalance;
 }
 
 function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string): PolicyDraft {
@@ -120,7 +122,7 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
     const movedIndirectEntries = customers.flatMap((customer) => (customer.indirectEntries ?? []).filter((entry) => entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber)));
     const previousTarget = customers.find((customer) => customer.id === targetId);
     const targetEntries = [...(previousTarget?.indirectEntries ?? []), ...movedIndirectEntries];
-    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
+    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
     onUpdate((current) => {
       const withoutMoved = current.filter((customer) => customer.id !== targetId).map((customer) => ({ ...customer, policies: customer.policies.filter((policy) => !movedNumbers.has(policy.number)), transactions: customer.transactions.filter((transaction) => !movedNumbers.has(transaction.policyNumber)), indirectEntries: (customer.indirectEntries ?? []).filter((entry) => !(entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber))) }));
       return editingCustomer ? [...withoutMoved, target] : [...withoutMoved, target];
@@ -131,12 +133,31 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   };
 
   const profileCustomer = customers.find((customer) => customer.id === profileId) ?? null;
+  const deleteFamily = (customer: Customer) => {
+    if (!window.confirm(`Delete family account ${customer.name}? This will also remove its linked policies, transactions, documents, and tagged records.`)) return;
+    const policyNumbers = new Set(customer.policies.map((policy) => policy.number));
+    const transactionIds = new Set(customer.transactions.map((transaction) => transaction.id));
+    const linkedEntryIds = new Set([...manageData.indirectEntries, ...(customer.indirectEntries ?? [])]
+      .filter((entry) => entry.familyId === customer.id || Boolean(entry.policyNumber && policyNumbers.has(entry.policyNumber)) || Boolean(entry.linkedTransactionId && transactionIds.has(entry.linkedTransactionId)))
+      .map((entry) => entry.id));
+    const linkedLedgerIds = new Set([
+      ...[...transactionIds].map((id) => `account-entry-${id}`),
+      ...[...linkedEntryIds].map((id) => `account-entry-${id}`),
+    ]);
+    onUpdate((current) => current.filter((item) => item.id !== customer.id));
+    onManageDataUpdate((current) => ({
+      ...current,
+      indirectEntries: current.indirectEntries.filter((entry) => !linkedEntryIds.has(entry.id)),
+      accountEntries: current.accountEntries.filter((entry) => !linkedLedgerIds.has(entry.id) && !entry.id.startsWith(`legacy-${customer.id}-`)),
+    }));
+    onToast(`Family account ${customer.name} and its linked records were deleted.`);
+  };
   useEffect(() => { if (profileId && !customers.some((customer) => customer.id === profileId)) setProfileId(null); }, [customers, profileId]);
   if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} receiptSettings={receiptSettings} />;
   return <section>
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div>
+    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Families: {customers.length}</span><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div></div>
     <div className="relative mb-6"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-14 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
-    <div className="space-y-4">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} onPhoto={(photo) => saveFamilyProfile(customer.id, { profilePhoto: photo })} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
+    <div className="space-y-4">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} onPhoto={(photo) => saveFamilyProfile(customer.id, { profilePhoto: photo })} onEdit={() => setEditingCustomer(customer)} onDelete={() => deleteFamily(customer)} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
     {(isCreating || editingCustomer) && <FamilyAccountModal customers={customers} customer={editingCustomer} onClose={() => { setEditingCustomer(null); setIsCreating(false); }} onSave={saveFamily} />}
   </section>;
 }
@@ -146,8 +167,8 @@ function Avatar({ customer, size, onPhoto }: { customer: Customer; size: 'sm' | 
   return <div className={`relative shrink-0 ${size === 'lg' ? 'h-16 w-16' : 'h-14 w-14'}`}><div className={`${dims} grid place-items-center overflow-hidden rounded-full border-2 border-[#FFD700] bg-blue-50 font-black text-[#003399] shadow-[0_0_12px_rgba(250,204,21,0.35)]`}>{customer.profilePhoto ? <img src={customer.profilePhoto} alt={customer.name} className="h-full w-full object-cover" /> : initials(customer.name)}</div>{onPhoto && <label className="absolute -bottom-1 -right-1 cursor-pointer rounded-full border-2 border-white bg-[#003399] p-1.5 text-white transition hover:bg-[#1E3A8A]" title="Upload profile photo"><Camera size={11} /><input type="file" accept="image/png,image/jpeg" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => onPhoto(String(reader.result)); reader.readAsDataURL(file); }} /></label>}</div>;
 }
 
-function FamilyCard({ customer, onOpen, onPhoto }: { customer: Customer; onOpen: () => void; onPhoto: (photo: string) => void }) {
-  return <article onClick={onOpen} className="cursor-pointer rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"><div className="flex items-center gap-4"><Avatar customer={customer} size="sm" onPhoto={onPhoto} /><div className="min-w-0 flex-1"><h3 className="truncate text-base font-black text-slate-950">{customer.name}</h3><p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={12} className="mt-0.5 shrink-0" /><span className="line-clamp-2">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></p></div><ChevronRight size={18} className="shrink-0 text-slate-300" /></div></article>;
+function FamilyCard({ customer, onOpen, onPhoto, onEdit, onDelete }: { customer: Customer; onOpen: () => void; onPhoto: (photo: string) => void; onEdit: () => void; onDelete: () => void }) {
+  return <article className="rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"><div className="flex items-center gap-4"><Avatar customer={customer} size="sm" onPhoto={onPhoto} /><button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-4 text-left"><span className="min-w-0 flex-1"><span className="block truncate text-base font-black text-slate-950">{customer.name}</span><span className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500"><Phone size={12} />{customer.phone || 'No mobile added'}</span><span className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={12} className="mt-0.5 shrink-0" /><span className="line-clamp-2">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></span></span><ChevronRight size={18} className="shrink-0 text-slate-300" /></button><div className="flex shrink-0 gap-2"><button onClick={onEdit} className="rounded-lg border border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Edit</button><button onClick={onDelete} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-black text-red-700 hover:bg-red-100">Delete</button></div></div></article>;
 }
 
 function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
@@ -258,7 +279,7 @@ function FamilyDocumentsPage({ documents, onBack, onSave, onDelete }: { document
 }
 
 function FamilyAccountModal({ customers, customer, onClose, onSave, inline, personalOnly }: { customers: Customer[]; customer: Customer | null; onClose: () => void; onSave: (form: FamilyForm, mergeNumbers: string[]) => void; inline?: boolean; personalOnly?: boolean }) {
-  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', pinCode: customer.pinCode || '', phone: customer.phone, email: customer.email || '', policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', pinCode: '', phone: '', email: '', policies: [] });
+  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', pinCode: customer.pinCode || '', phone: customer.phone, email: customer.email || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', pinCode: '', phone: '', email: '', openingBalance: '0.00', policies: [] });
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeSearch, setMergeSearch] = useState('');
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
@@ -271,6 +292,11 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   };
   const save = () => {
     const invalidAmount = !personalOnly && form.policies.some((policy) => [policy.basicPremium, policy.sumAssured].some((value) => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0)));
+    const openingBalance = Number(form.openingBalance.replace(/,/g, '').trim() || 0);
+    if (!Number.isFinite(openingBalance)) {
+      setAmountError('Enter a valid signed opening balance.');
+      return;
+    }
     if (invalidAmount) {
       setAmountError('Premium and sum assured must be non-negative amounts.');
       return;
@@ -278,7 +304,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     setAmountError('');
     onSave(form, personalOnly ? [] : mergeNumbers);
   };
-  const personalFields = <section><SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Main party name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field><Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field><Field label="Mobile number"><input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="field" /></Field><Field label="Pin code"><input value={form.pinCode} onChange={(event) => update('pinCode', event.target.value)} placeholder="143001" className="field" /></Field><Field label="Full address (village / mohalla, P.O., district)" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="Village / Mohalla, Post Office, District" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field><Field label="Email ID (optional)" wide><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field></div></section>;
+  const personalFields = <section><SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Main party name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field><Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field><Field label="Mobile number"><input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="field" /></Field><Field label="Pin code"><input value={form.pinCode} onChange={(event) => update('pinCode', event.target.value)} placeholder="143001" className="field" /></Field><Field label="Full address (village / mohalla, P.O., district)" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="Village / Mohalla, Post Office, District" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field><Field label="Email ID (optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field><Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field></div></section>;
   const policyFields = <section><SectionHeading number="02" title="Link / add policies" text="Merge existing policies or add new policy details under this family." /><button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Merge Existing Policies {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>{mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search available policies" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div><div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div></div>}<div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div><button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button></section>;
   const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
@@ -299,11 +325,16 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [isLapsedView, setIsLapsedView] = useState(false);
+  const [selectedLapsedKey, setSelectedLapsedKey] = useState<string | null>(null);
+  const [isLapsedImportOpen, setIsLapsedImportOpen] = useState(false);
   const allPolicies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy }))), [customers]);
   const plans = useMemo(() => [...new Set(allPolicies.map(({ policy }) => policy.planNumber || policy.plan))].filter(Boolean).sort(), [allPolicies]);
   const inforceCount = allPolicies.filter(({ policy }) => !policyIsLapsed(policy)).length;
   const lapsedCount = allPolicies.length - inforceCount;
   const selectedRecord = selectedKey ? allPolicies.find(({ policy }) => policy.number === selectedKey) ?? null : null;
+  const lapsedRecords = allPolicies.filter(({ policy }) => policyIsLapsed(policy));
+  const selectedLapsedRecord = selectedLapsedKey ? lapsedRecords.find(({ customer, policy }) => `${customer.id}:${policy.number}` === selectedLapsedKey) ?? null : null;
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     return allPolicies.filter(({ customer, policy }) => {
@@ -333,6 +364,67 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       setSelectedKey(null);
       onPageChange?.(null);
     });
+  };
+  const openLapsedPolicies = () => {
+    setIsLapsedView(true);
+    onPageChange?.('Lapsed Policies', () => {
+      setIsLapsedView(false);
+      setSelectedLapsedKey(null);
+      onPageChange?.(null);
+    });
+  };
+  const importLapsedPolicies = (rows: LapsedImportRow[]) => {
+    const now = Date.now();
+    const uniqueRows = [...new Map(rows.map((row) => [row.number, row])).values()];
+    const currentNumbers = new Set(allPolicies.map(({ policy }) => policy.number));
+    const added = uniqueRows.filter((row) => !currentNumbers.has(row.number)).length;
+    const updated = uniqueRows.length - added;
+    onUpdate((current) => {
+      const next = current.map((customer) => ({ ...customer, policies: [...customer.policies] }));
+      uniqueRows.forEach((row, index) => {
+        const existingCustomer = next.find((customer) => customer.policies.some((policy) => policy.number === row.number));
+        const existingPolicy = existingCustomer?.policies.find((policy) => policy.number === row.number);
+        const mode = importModeNames[row.mode] || (modes.includes(row.mode) ? row.mode : '');
+        const premium = Number(row.basicPremium.replace(/,/g, ''));
+        const term = Number(row.term) || existingPolicy?.term || 25;
+        const doc = row.doc || existingPolicy?.doc || '';
+        const policy: Policy = {
+          ...(existingPolicy ?? { number: row.number, plan: 'LIC Policy', mode: 'Yearly', doc: '', premium: 0, nextDue: '' }),
+          number: row.number,
+          holderName: row.holderName || existingPolicy?.holderName,
+          planNumber: row.planNumber || existingPolicy?.planNumber || '',
+          plan: row.planNumber ? `Plan ${row.planNumber}` : existingPolicy?.plan || 'LIC Policy',
+          term,
+          ppt: existingPolicy?.ppt ?? term,
+          doc,
+          mode: mode || existingPolicy?.mode || 'Yearly',
+          nextDue: row.nextDue || existingPolicy?.nextDue || '',
+          lpd: row.nextDue || existingPolicy?.lpd || '',
+          premium: row.basicPremium.trim() && Number.isFinite(premium) ? premium : existingPolicy?.premium ?? 0,
+        };
+        if (existingPolicy && existingCustomer) {
+          existingCustomer.policies = existingCustomer.policies.map((item) => item.number === row.number ? policy : item);
+          return;
+        }
+        const target = next.find((customer) => customer.name.trim().toLowerCase() === row.holderName.trim().toLowerCase());
+        if (target) target.policies.push(policy);
+        else next.push({
+          id: `family-lapsed-${now}-${index}-${row.number}`,
+          name: row.holderName,
+          phone: '',
+          city: '',
+          address: '',
+          pinCode: '',
+          email: '',
+          openingBalance: 0,
+          policies: [policy],
+          transactions: [],
+        });
+      });
+      return next;
+    });
+    setIsLapsedImportOpen(false);
+    onToast(`Lapsed list import complete: ${added} added, ${updated} updated.`);
   };
   const saveNewPolicy = (policy: Policy, familyFields: PolicyFamilyFields) => {
     onUpdate((current) => {
@@ -461,11 +553,18 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     }
   };
 
+  if (selectedLapsedRecord) return <LapsedPolicyDetailPage customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} />;
+  if (isLapsedView) return <section>
+    <button onClick={() => { setIsLapsedView(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-red-600">Policy recovery</p><h2 className="text-2xl font-black tracking-tight text-slate-950">Lapsed Policies</h2><p className="mt-1 text-sm text-slate-500">{lapsedRecords.length} lapsed policies</p></div><button onClick={() => setIsLapsedImportOpen(true)} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><UploadCloud size={16} />Import Lapsed List</button></div>
+    <div className="space-y-3">{lapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!lapsedRecords.length && <EmptyState icon={<FileText size={28} />} title="No lapsed policies found" text="Import a lapsed list or check policy FUP dates." />}</div>
+    {isLapsedImportOpen && <LapsedPolicyImportModal onClose={() => setIsLapsedImportOpen(false)} onImport={importLapsedPolicies} />}
+  </section>;
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="flex flex-wrap gap-2">{onClearAllData && <button onClick={() => setIsResetConfirmOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-3 text-xs font-black text-red-700 transition hover:bg-red-50 sm:px-4">Reset / Clear All Demo &amp; Imported Policies</button>}<button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div></div>
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="flex flex-wrap gap-2">{onClearAllData && <button onClick={() => setIsResetConfirmOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-3 text-xs font-black text-red-700 transition hover:bg-red-50 sm:px-4">Reset / Clear All Demo &amp; Imported Policies</button>}<button onClick={openLapsedPolicies} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white transition hover:bg-[#1E3A8A]"><FileText size={16} />Lapsed Policies</button><button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div></div>
     <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <SummaryCount label="Total Policies" value={allPolicies.length} />
@@ -512,6 +611,170 @@ function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => vo
     <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className={`text-xs font-black ${lapsed ? 'text-red-600' : 'text-emerald-700'}`}>({lapsed ? 'Lapsed' : 'Inforce'})</span></span><span className="mt-2 block truncate text-sm font-bold text-slate-900">{policy.holderName || customer.name}</span></span>
     <span className="shrink-0 text-right"><span className="block text-lg font-black text-slate-950 sm:text-xl">{formatCurrency(policy.premium)}</span><span className="mt-1 block text-[11px] font-semibold text-slate-500">{modeCodes[policy.mode] || policy.mode || '—'} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}</span></span>
   </button>;
+}
+
+function LapsedPolicyDetailPage({ customer, policy, onBack }: { customer: Customer; policy: Policy; onBack: () => void }) {
+  const calculation = calculateLapsedRevival(policy);
+  const mode = modeCodes[policy.mode] || policy.mode || '—';
+  return <section className="space-y-5">
+    <button onClick={onBack} className="inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Lapsed Policies</button>
+    <div className="rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.3)]">
+      <p className="text-xs font-black uppercase tracking-[0.18em] text-blue-100">Lapsed Policy Details</p>
+      <h2 className="mt-1 text-2xl font-black">{policy.holderName || customer.name}</h2>
+      <p className="mt-1 font-mono text-sm font-bold">Policy No. {policy.number}</p>
+    </div>
+    <section className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
+      <h3 className="mb-4 text-lg font-black text-slate-950">Policy Information</h3>
+      <div className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-3 lg:grid-cols-4">
+        <PolicyDetailField label="Policyholder" value={policy.holderName || customer.name} />
+        <PolicyDetailField label="Policy Number" value={policy.number} />
+        <PolicyDetailField label="DOC" value={formatShortDate(policy.doc)} />
+        <PolicyDetailField label="Plan / Term" value={`${policy.planNumber || policy.plan || '—'} / ${policy.term ?? '—'} years`} />
+        <PolicyDetailField label="Mode" value={mode} />
+        <PolicyDetailField label="FUP (Stopped)" value={formatShortDate(policy.nextDue || policy.lpd || '')} />
+        <PolicyDetailField label="Basic Premium" value={formatCurrency(policy.premium)} />
+      </div>
+    </section>
+    <section className="rounded-3xl border-2 border-[#FFD700] bg-white p-5 shadow-sm sm:p-6">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-[0.16em] text-red-600">Revival estimate</p><h3 className="mt-1 text-lg font-black text-slate-950">Lapsed &amp; Revival Calculation</h3></div><span className="rounded-full bg-amber-50 px-3 py-1.5 text-xs font-black text-amber-800">Simple interest · 1% monthly</span></div>
+      {!calculation.valid && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-900">A valid DOC, FUP, PPT, and payment mode are required to calculate missed premiums.</p>}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <RevivalMetric label="Stopped FUP through today" value={`${formatShortDate(calculation.fup)} → ${formatShortDate(calculation.today)}`} />
+        <RevivalMetric label="Missed Installments Count" value={calculation.missedCount} />
+        <RevivalMetric label="Elapsed Months" value={calculation.elapsedMonths} />
+        <RevivalMetric label="Total Base Installments Amount (Without Interest)" value={formatCurrency(calculation.baseAmount)} />
+        <RevivalMetric label="Estimated Interest at 1% per month (₹1 per ₹100)" value={formatCurrency(calculation.interest)} />
+        <div className="rounded-2xl border-2 border-[#003399] bg-blue-50 p-4"><p className="text-[10px] font-black uppercase tracking-wide text-[#003399]">Grand Total Payable Amount (With 1% Monthly Interest)</p><p className="mt-2 text-xl font-black text-[#003399]">{formatCurrency(calculation.totalAmount)}</p></div>
+      </div>
+      <p className="mt-4 text-[11px] leading-5 text-slate-500">Estimate uses simple interest: each missed installment accrues 1% of its basic premium for each completed month since its due date. This is an estimate, not an official LIC revival quote.</p>
+    </section>
+  </section>;
+}
+
+function PolicyDetailField({ label, value }: { label: string; value: string }) {
+  return <div className="min-w-0"><p className="text-slate-400">{label}</p><p className="mt-1 break-words font-bold text-slate-800">{value}</p></div>;
+}
+
+function RevivalMetric({ label, value }: { label: string; value: string | number }) {
+  return <div className="rounded-2xl bg-slate-50 p-4"><p className="text-[10px] font-black uppercase tracking-wide text-slate-500">{label}</p><p className="mt-2 break-words text-base font-black text-slate-900">{value}</p></div>;
+}
+
+function calculateLapsedRevival(policy: Policy) {
+  const today = currentDate();
+  const fup = policy.nextDue || policy.lpd || '';
+  const normalizedMode = importModeNames[policy.mode] || policy.mode;
+  const interval = ({ Monthly: 1, Quarterly: 3, 'Half-yearly': 6, Yearly: 12 } as Record<string, number>)[normalizedMode] || 0;
+  const ppt = typeof policy.ppt === 'number' && Number.isFinite(policy.ppt) ? policy.ppt : policy.term ?? 0;
+  const pptYears = Math.max(0, Math.floor(ppt));
+  const totalInstallments = interval && pptYears ? Math.min(1200, pptYears * (12 / interval)) : 0;
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(policy.doc) && /^\d{4}-\d{2}-\d{2}$/.test(fup) && interval > 0 && totalInstallments > 0;
+  const completedMonths = (from: string, to: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || from >= to) return 0;
+    const start = new Date(`${from}T00:00:00`);
+    const end = new Date(`${to}T00:00:00`);
+    let months = (end.getFullYear() - start.getFullYear()) * 12 + end.getMonth() - start.getMonth();
+    if (end.getDate() < start.getDate()) months -= 1;
+    return Math.max(0, months);
+  };
+  const missed = valid
+    ? Array.from({ length: totalInstallments }, (_, index) => advancePolicyDueDate(policy.doc, normalizedMode, index))
+      .filter((dueDate) => dueDate >= fup && dueDate <= today)
+    : [];
+  const premium = Number.isFinite(policy.premium) && policy.premium > 0 ? policy.premium : 0;
+  const baseAmount = missed.length * premium;
+  const interest = missed.reduce((total, dueDate) => total + premium * 0.01 * completedMonths(dueDate, today), 0);
+  return {
+    valid,
+    today,
+    fup,
+    missedCount: missed.length,
+    elapsedMonths: valid ? completedMonths(fup, today) : 0,
+    baseAmount: Math.round(baseAmount * 100) / 100,
+    interest: Math.round(interest * 100) / 100,
+    totalAmount: Math.round((baseAmount + interest) * 100) / 100,
+  };
+}
+
+function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; onImport: (rows: LapsedImportRow[]) => void }) {
+  const [fileName, setFileName] = useState('');
+  const [rows, setRows] = useState<LapsedImportRow[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [passwordFile, setPasswordFile] = useState<File | null>(null);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const parseFile = async (file: File, password?: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const content = await readImportFile(file, password);
+      const parsed = parseLapsedImportRows(content.rows, content.text);
+      if (!parsed.length) throw new Error('No lapsed policies found. Include Policy No., Name, DOC, Plan/Term, Mode, FUP, and Basic Premium columns.');
+      setRows(parsed);
+      setPasswordOpen(false);
+      setPasswordFile(null);
+      setPasswordError('');
+    } catch (reason) {
+      if (reason instanceof ImportPasswordError) {
+        setPasswordFile(file);
+        setPasswordError(reason.message);
+        setPasswordOpen(true);
+      } else setError(reason instanceof Error ? reason.message : 'Unable to read this lapsed list.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const handleFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setRows([]);
+    setError('');
+    void parseFile(file);
+    event.target.value = '';
+  };
+  return <>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><section className="w-full max-w-2xl rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
+      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">PDF · Excel · CSV</p><h3 className="text-lg font-black">Import Lapsed List</h3></div><button onClick={onClose} className="text-sm font-bold text-slate-500">Close</button></div>
+      <p className="mt-2 text-xs leading-5 text-slate-500">Only Policy No., Name, DOC, Plan/Term, Mode, FUP, and Basic Premium are imported. Password-protected PDF and Excel files will prompt for their password.</p>
+      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#003399] px-4 py-5 text-sm font-black text-[#003399] hover:bg-blue-50"><UploadCloud size={18} />{fileName || 'Choose lapsed-list file'}<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={handleFile} disabled={busy} className="hidden" /></label>
+      {busy && <p className="mt-3 text-xs font-bold text-[#003399]">Reading lapsed list…</p>}
+      {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
+      {!!rows.length && <><p className="mt-4 rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">{rows.length} lapsed policy rows ready to import.</p><div className="mt-3 max-h-56 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[700px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Policy No.', 'Name', 'DOC', 'Plan / Term', 'Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody>{rows.slice(0, 20).map((row, index) => <tr key={`${row.number}-${index}`} className="border-t"><td className="px-3 py-2 font-mono">{row.number}</td><td className="px-3 py-2">{row.holderName}</td><td className="px-3 py-2">{row.doc || '—'}</td><td className="px-3 py-2">{row.planNumber} / {row.term}</td><td className="px-3 py-2">{row.mode}</td><td className="px-3 py-2">{row.nextDue || '—'}</td><td className="px-3 py-2">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div><button onClick={() => onImport(rows)} className="mt-4 h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Import {rows.length} Lapsed Policies</button></>}
+    </section></div>
+    {passwordOpen && passwordFile && <FilePasswordModal fileName={passwordFile.name} error={passwordError} onCancel={() => { setPasswordOpen(false); setPasswordFile(null); }} onSubmit={(password) => { setPasswordError(''); void parseFile(passwordFile, password); }} />}
+  </>;
+}
+
+function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): LapsedImportRow[] {
+  const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
+  const headerIndex = sourceRows.findIndex((row) => row.some((value) => ['policyno', 'policynumber', 'policy'].includes(normalize(value)))
+    && row.some((value) => ['name', 'nameofassured', 'assuredname', 'holdername', 'policyholdername'].includes(normalize(value))));
+  if (headerIndex >= 0) {
+    const headers = sourceRows[headerIndex].map((value) => String(value ?? '').trim());
+    const rows = sourceRows.slice(headerIndex + 1).map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ''])));
+    return rows.map(toImportRow).filter((row) => row.number && row.holderName).map((row) => ({
+      number: row.number.trim(),
+      holderName: row.holderName.trim(),
+      planNumber: row.planNumber,
+      term: row.term,
+      doc: row.doc,
+      mode: row.mode,
+      nextDue: row.nextDue,
+      basicPremium: row.basicPremium,
+    }));
+  }
+  const dueList = parseLicDueListText(sourceText);
+  return dueList.rows.filter((row) => row.number && row.holderName).map((row) => ({
+    number: row.number.trim(),
+    holderName: row.holderName.trim(),
+    planNumber: row.planNumber,
+    term: row.term,
+    doc: row.doc,
+    mode: row.mode,
+    nextDue: row.nextDue,
+    basicPremium: row.basicPremium,
+  }));
 }
 
 function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImport: (batch: PolicyImportBatch, reportProgress: (current: number, total: number) => void) => Promise<PolicyImportSummary> }) {
@@ -786,7 +1049,7 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
     return entries.find(([key, value]) => normalizedKeys.includes(normalizeHeader(key)) && value !== undefined && value !== null && String(value).trim())?.[1];
   };
   const text = (keys: string[]) => String(valueFor(keys) ?? '').trim();
-  const planValue = text(['plannumber', 'plan', 'plntm', 'plantableterm']);
+  const planValue = text(['plannumber', 'plan', 'plntm', 'plantableterm', 'plantterm', 'planterm']);
   const planTerm = planValue.match(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/);
   const term = text(['term', 'policyterm']) || planTerm?.[2] || '25';
   const ppt = text(['ppt', 'premiumspayingterm', 'premiumpayingterm']) || term;
@@ -800,7 +1063,7 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
     doc,
     nextDue: normalizeFupDate(valueFor(['fup']), doc),
     mode: normalizePolicyMode(text(['mode', 'paymentmode', 'mod'])) || 'YLY',
-    basicPremium: normalizeImportAmount(text(['instprem'])),
+    basicPremium: normalizeImportAmount(text(['instprem', 'basicpremium', 'basicprem', 'premium', 'installmentpremium'])),
     dob: '',
     mobile: '',
     branchCode: '',

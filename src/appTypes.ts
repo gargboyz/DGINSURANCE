@@ -97,6 +97,7 @@ export type Customer = {
   name: string;
   phone: string;
   city: string;
+  openingBalance?: number;
   relation?: string;
   address?: string;
   pinCode?: string;

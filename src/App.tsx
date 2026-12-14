@@ -154,6 +154,7 @@ function sampleDocuments(): CustomerDocument[] {
 function normalizeCustomers(savedCustomers: Customer[]) {
   return savedCustomers.map((customer) => ({
     ...customer,
+    openingBalance: Number.isFinite(customer.openingBalance) ? customer.openingBalance : 0,
     relation: customer.relation || '',
     address: customer.address && customer.address !== customer.city ? customer.address : '',
     pinCode: customer.pinCode || '',
@@ -1038,7 +1039,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
     if (period === 'custom') return { from: fromDate, to: toDate };
     return { from: '', to: '' };
   }, [period, financialYear, fromDate, toDate, todayDate]);
-  let running = 0;
+  let running = customer.openingBalance ?? 0;
   const cumulative = sorted.map((record) => {
     running += record.direction === 'credit' ? record.amount : -record.amount;
     return { record, net: running };
@@ -1048,13 +1049,13 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
   const openingBalance = firstVisibleIndex > 0
     ? cumulative[firstVisibleIndex - 1].net
     : firstVisibleIndex < 0 && dateBounds.from
-      ? cumulative.filter(({ record }) => record.date < dateBounds.from).slice(-1)[0]?.net ?? 0
-      : 0;
+      ? cumulative.filter(({ record }) => record.date < dateBounds.from).slice(-1)[0]?.net ?? customer.openingBalance ?? 0
+      : customer.openingBalance ?? 0;
   const rows = [...visibleRows].reverse();
   const payinTotal = visibleRows.filter(({ record }) => record.direction === 'credit').reduce((total, { record }) => total + record.amount, 0);
   const payoutTotal = visibleRows.filter(({ record }) => record.direction === 'debit').reduce((total, { record }) => total + record.amount, 0);
   const closingBalance = visibleRows.length ? visibleRows[visibleRows.length - 1].net : openingBalance;
-  const currentBalance = cumulative.length ? cumulative[cumulative.length - 1].net : 0;
+  const currentBalance = cumulative.length ? cumulative[cumulative.length - 1].net : customer.openingBalance ?? 0;
   const isFiltered = period !== 'all';
   const formatStamp = (record: FamilyLedgerRecord) => {
     if (!record.createdAt) return formatDate(record.date);
