@@ -1127,35 +1127,36 @@ function LoginScreen({ identifier, onIdentifierChange, pin, onPinChange, showPin
   error: string;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
-  return <main className="login-screen-enter grid min-h-screen place-items-center bg-[#003399] px-4 py-8 text-slate-900">
-    <section className="w-full max-w-md rounded-3xl border-2 border-[#FFD700] bg-white p-6 shadow-2xl sm:p-8">
+  return <main className="login-screen-enter relative grid min-h-screen place-items-center overflow-hidden border border-[#FFD700]/35 bg-[#0f144a] px-4 py-8 text-white shadow-[inset_0_0_36px_rgba(250,204,21,0.06)]">
+    <div aria-hidden="true" className="pointer-events-none absolute inset-3 rounded-3xl border border-[#FFD700]/45 sm:inset-5" />
+    <section className="relative z-10 w-full max-w-md px-2 py-4 sm:px-8">
       <header className="mb-7 text-center">
-        <div className="mx-auto grid h-24 w-24 place-items-center rounded-2xl border-2 border-[#FFD700] bg-blue-50 p-2"><img src="/app-logo.png.png" alt="DG Insurance emblem" className="max-h-full max-w-full object-contain" /></div>
-        <p className="mt-5 text-xs font-black uppercase tracking-[0.2em] text-[#003399]">DG Insurance Advisor</p>
-        <h1 className="mt-1 text-2xl font-black tracking-tight text-slate-950">Welcome back</h1>
-        <p className="mt-2 text-sm text-slate-500">Enter your identifier and 4-digit PIN to unlock your app.</p>
+        <div className="mx-auto grid h-32 w-32 place-items-center rounded-3xl border-2 border-[#FFD700] bg-[#0f144a] p-3 shadow-[0_0_14px_rgba(255,215,0,0.8),0_0_38px_rgba(255,215,0,0.35)]"><img src="/app-logo.png" alt="DG Insurance emblem" className="max-h-full max-w-full object-contain" /></div>
+        <h1 className="mt-6 text-3xl font-black uppercase tracking-[0.12em] text-[#FFD700]">DG INSURANCE</h1>
+        <h2 className="mt-2 text-xl font-bold text-white">Welcome Back</h2>
+        <p className="mt-2 text-sm text-blue-100">Enter your identifier and 4-digit PIN to unlock your app.</p>
       </header>
       <form onSubmit={onSubmit} className="space-y-4">
-        <label className="block text-xs font-bold text-slate-600">Mobile Number / Email / Agency Code
-          <input aria-required="true" autoComplete="username" value={identifier} onChange={(event) => onIdentifierChange(event.target.value)} placeholder="Mobile number, email, or LIC agency code" className="mt-2 h-12 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none transition focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
+        <label className="block text-xs font-bold text-white">Mobile Number / Email / Agency Code
+          <input aria-required="true" autoComplete="username" value={identifier} onChange={(event) => onIdentifierChange(event.target.value)} placeholder="Mobile number, email, or LIC agency code" className="mt-2 h-12 w-full rounded-xl border-2 border-[#FFD700] bg-white px-3 text-sm text-[#0f144a] outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-[#FFD700]/25" />
         </label>
-        <label className="block text-xs font-bold text-slate-600">4-Digit PIN
+        <label className="block text-xs font-bold text-white">4-Digit PIN
           <span className="relative mt-2 block">
-            <KeyRound size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input aria-required="true" autoComplete="current-password" inputMode="numeric" maxLength={4} type={showPin ? 'text' : 'password'} value={pin} onChange={(event) => onPinChange(event.target.value)} placeholder="••••" className="h-12 w-full rounded-xl border border-slate-200 pl-10 pr-12 text-base tracking-[0.4em] outline-none transition focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
-            <button type="button" onClick={onTogglePin} aria-label={showPin ? 'Hide PIN' : 'Show PIN'} className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-500 hover:bg-slate-100">{showPin ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+            <KeyRound size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input aria-required="true" autoComplete="current-password" inputMode="numeric" maxLength={4} type={showPin ? 'text' : 'password'} value={pin} onChange={(event) => onPinChange(event.target.value)} placeholder="••••" className="h-12 w-full rounded-xl border-2 border-[#FFD700] bg-white pl-10 pr-12 text-base tracking-[0.4em] text-[#0f144a] outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-[#FFD700]/25" />
+            <button type="button" onClick={onTogglePin} aria-label={showPin ? 'Hide PIN' : 'Show PIN'} className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-600 hover:bg-slate-100">{showPin ? <EyeOff size={18} /> : <Eye size={18} />}</button>
           </span>
         </label>
         {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{error}</p>}
-        <button type="submit" className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white transition hover:bg-[#1E3A8A]"><KeyRound size={17} />Unlock App</button>
+        <button type="submit" className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#0f144a] px-4 text-sm font-black text-white transition hover:bg-[#1b236b]"><KeyRound size={17} />LOGIN</button>
       </form>
-      <p className="mt-5 text-center text-[11px] font-medium text-slate-400">Your last-used valid identifier is remembered on this device.</p>
+      <p className="mt-5 text-center text-[11px] font-medium text-blue-100/70">Your last-used valid identifier is remembered on this device.</p>
     </section>
   </main>;
 }
 
 function SplashScreen() {
-  return <div className="splash-screen relative grid min-h-screen place-items-center overflow-hidden px-8 text-center"><div className="splash-glow splash-glow-one" /><div className="splash-glow splash-glow-two" /><div className="splash-frame splash-frame-top"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="splash-frame splash-frame-bottom"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-left"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-right"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="relative z-10 flex w-full max-w-sm flex-col items-center"><div className="splash-logo-wrap"><img src="/app-logo.png.png" alt="DG Insurance and Financial Benefactor" className="h-auto w-full" /></div><p className="mt-8 text-sm font-black uppercase tracking-[0.24em] text-[#FACC15]">Welcome to DG Insurance</p><h1 className="mt-2 text-xl font-black tracking-tight text-white sm:text-2xl">DG Insurance Policy Manage Data</h1><div className="mt-7 h-1.5 w-40 overflow-hidden rounded-full bg-white/20"><div className="splash-loader h-full w-1/2 rounded-full bg-[#FACC15]" /></div></div></div>;
+  return <div className="splash-screen relative grid min-h-screen place-items-center overflow-hidden px-8 text-center"><div className="splash-glow splash-glow-one" /><div className="splash-glow splash-glow-two" /><div className="splash-frame splash-frame-top"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="splash-frame splash-frame-bottom"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-left"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-right"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="relative z-10 flex w-full max-w-sm flex-col items-center"><div className="splash-logo-wrap"><img src="/app-logo.png" alt="DG Insurance and Financial Benefactor" className="h-auto w-full" /></div><p className="mt-8 text-sm font-black uppercase tracking-[0.24em] text-[#FACC15]">Welcome to DG Insurance</p><h1 className="mt-2 text-xl font-black tracking-tight text-white sm:text-2xl">DG Insurance Policy Manage Data</h1><div className="mt-7 h-1.5 w-40 overflow-hidden rounded-full bg-white/20"><div className="splash-loader h-full w-1/2 rounded-full bg-[#FACC15]" /></div></div></div>;
 }
 
 function Metric({ label, value, icon, color }: { label: string; value: string; icon: ReactNode; color: string }) {

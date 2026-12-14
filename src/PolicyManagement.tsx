@@ -521,11 +521,25 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
   const [progressCount, setProgressCount] = useState(0);
   const [progressTotal, setProgressTotal] = useState(0);
   const [summary, setSummary] = useState<PolicyImportSummary | null>(null);
+  const [rowsPerPage, setRowsPerPage] = useState<'10' | '25' | '50' | 'all'>('10');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
+  const pageSize = rowsPerPage === 'all' ? Math.max(batch?.rows.length ?? 0, 1) : Number(rowsPerPage);
+  const pageCount = Math.max(1, Math.ceil((batch?.rows.length ?? 0) / pageSize));
+  const pageStart = (currentPage - 1) * pageSize;
+  const pageRows = (batch?.rows ?? []).slice(pageStart, pageStart + pageSize).map((row, offset) => ({ row, index: pageStart + offset }));
+  const pageIndices = pageRows.map(({ index }) => index);
+  const isPageSelected = pageIndices.length > 0 && pageIndices.every((index) => selectedRows.includes(index));
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, pageCount));
+  }, [pageCount]);
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
     setBatch(null);
+    setSelectedRows([]);
+    setCurrentPage(1);
     setError('');
     setSummary(null);
     setProgress(4);
@@ -572,6 +586,19 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
   };
   const total = (batch?.rows.length ?? 0) + (batch?.invalidRows.length ?? 0);
   const busy = phase !== 'idle';
+  const togglePageSelection = () => setSelectedRows((current) => {
+    if (isPageSelected) return current.filter((index) => !pageIndices.includes(index));
+    return [...new Set([...current, ...pageIndices])];
+  });
+  const removeSelectedRows = () => {
+    if (!batch || !selectedRows.length) return;
+    const selected = new Set(selectedRows);
+    const rows = batch.rows.filter((_, index) => !selected.has(index));
+    setBatch({ ...batch, rows });
+    setSelectedRows([]);
+    const nextPageSize = rowsPerPage === 'all' ? Math.max(rows.length, 1) : Number(rowsPerPage);
+    setCurrentPage((page) => Math.min(page, Math.max(1, Math.ceil(rows.length / nextPageSize))));
+  };
   return <ModalShell title={summary ? 'Import Summary' : 'Bulk Import Policies'} eyebrow={summary ? 'Completed' : 'Preview before adding'} onClose={onClose} wide>
     {summary ? <>
       <div className="grid gap-3 sm:grid-cols-3">
@@ -591,9 +618,21 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
       {phase === 'parsing' && <ImportProgress progress={progress} label="Reading import file..." />}
       {phase === 'importing' && <ImportProgress progress={progress} label={`Importing policies... ${progressCount} / ${progressTotal}`} />}
       {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
-      {batch && (batch.rows.length > 0 || batch.invalidRows.length > 0) && <div className="mt-4 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">{batch.rows.length} valid policy rows{batch.invalidRows.length ? ` · ${batch.invalidRows.length} invalid rows` : ''}{batch.branchCode ? ` · Branch Code ${batch.branchCode}` : ''}</div>}
+      {batch && <div className="mt-4 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">{batch.rows.length} valid policy rows{batch.invalidRows.length ? ` · ${batch.invalidRows.length} invalid rows` : ''}{batch.branchCode ? ` · Branch Code ${batch.branchCode}` : ''}</div>}
       {!!batch?.invalidRows.length && <details className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3"><summary className="cursor-pointer text-xs font-black text-amber-800">{batch.invalidRows.length} rows missing a policy number or holder name</summary><div className="mt-2 max-h-32 space-y-1 overflow-y-auto">{batch.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-amber-800">{row}</p>)}</div></details>}
-      {!!batch?.rows.length && <div className="mt-5 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 10).map((row, index) => <tr key={`${row.number}-${row.holderName}-${index}`}><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table>{batch.rows.length > 10 && <p className="px-3 py-3 text-xs text-slate-500">Showing first 10 of {batch.rows.length} rows.</p>}</div>}
+      {!!batch?.rows.length && <>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-600">Rows per page<select value={rowsPerPage} onChange={(event) => { setRowsPerPage(event.target.value as '10' | '25' | '50' | 'all'); setCurrentPage(1); }} disabled={busy} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-bold text-slate-800"><option value="10">10</option><option value="25">25</option><option value="50">50</option><option value="all">All</option></select></label>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setCurrentPage((page) => Math.max(1, page - 1))} disabled={busy || currentPage <= 1} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#003399] px-3 text-xs font-black text-[#003399] enabled:hover:bg-blue-50 disabled:opacity-40"><ArrowLeft size={14} />Previous</button>
+            <span className="min-w-20 text-center text-xs font-bold text-slate-600">Page {currentPage} of {pageCount}</span>
+            <button type="button" onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))} disabled={busy || currentPage >= pageCount} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#003399] px-3 text-xs font-black text-[#003399] enabled:hover:bg-blue-50 disabled:opacity-40">Next<ChevronRight size={14} /></button>
+          </div>
+          {!!selectedRows.length && <button type="button" onClick={removeSelectedRows} disabled={busy} className="inline-flex h-10 items-center justify-center rounded-xl border-2 border-red-600 bg-red-600 px-4 text-xs font-black text-white transition hover:bg-red-700 disabled:opacity-50">Remove Selected ({selectedRows.length})</button>}
+        </div>
+        <div className="mt-3 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[820px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={isPageSelected} onChange={togglePageSelection} disabled={busy || !pageIndices.length} className="h-4 w-4 accent-[#003399]" />Select Page</label></th><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}><td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div>
+        <p className="mt-2 text-right text-xs text-slate-500">Showing {pageRows.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageRows.length, batch.rows.length)} of {batch.rows.length} valid rows</p>
+      </>}
       <ModalActions onClose={onClose} primary={phase === 'importing' ? 'Importing...' : `Import ${batch?.rows.length || ''} Policies`} onPrimary={() => void startImport()} disabled={busy || !batch || total === 0} />
     </>}
   </ModalShell>;
