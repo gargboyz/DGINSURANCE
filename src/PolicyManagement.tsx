@@ -9,6 +9,7 @@ import {
   FileText,
   Filter,
   MapPin,
+  MessageCircle,
   Pencil,
   Phone,
   Plus,
@@ -37,7 +38,7 @@ type PolicyImportRow = { number: string; holderName: string; planNumber: string;
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
 type PolicyImportSummary = { added: number; duplicates: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
-type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; doc: string; mode: string; nextDue: string; basicPremium: string };
+type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
@@ -388,6 +389,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
         const mode = importModeNames[row.mode] || (modes.includes(row.mode) ? row.mode : '');
         const premium = Number(row.basicPremium.replace(/,/g, ''));
         const term = Number(row.term) || existingPolicy?.term || 25;
+        const ppt = Number(row.ppt) || existingPolicy?.ppt || term;
         const doc = row.doc || existingPolicy?.doc || '';
         const policy: Policy = {
           ...(existingPolicy ?? { number: row.number, plan: 'LIC Policy', mode: 'Yearly', doc: '', premium: 0, nextDue: '' }),
@@ -396,12 +398,13 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
           planNumber: row.planNumber || existingPolicy?.planNumber || '',
           plan: row.planNumber ? `Plan ${row.planNumber}` : existingPolicy?.plan || 'LIC Policy',
           term,
-          ppt: existingPolicy?.ppt ?? term,
+          ppt,
           doc,
           mode: mode || existingPolicy?.mode || 'Yearly',
           nextDue: row.nextDue || existingPolicy?.nextDue || '',
           lpd: row.nextDue || existingPolicy?.lpd || '',
           premium: row.basicPremium.trim() && Number.isFinite(premium) ? premium : existingPolicy?.premium ?? 0,
+          mobile: row.mobile || existingPolicy?.mobile || '',
         };
         if (existingPolicy && existingCustomer) {
           existingCustomer.policies = existingCustomer.policies.map((item) => item.number === row.number ? policy : item);
@@ -412,7 +415,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
         else next.push({
           id: `family-lapsed-${now}-${index}-${row.number}`,
           name: row.holderName,
-          phone: '',
+          phone: row.mobile,
           city: '',
           address: '',
           pinCode: '',
@@ -608,15 +611,20 @@ function policyIsLapsed(policy: Policy) {
 function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => void }) {
   const { customer, policy } = record;
   const lapsed = policyIsLapsed(policy);
-  return <button onClick={onOpen} className="flex w-full items-center justify-between gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:bg-blue-50 hover:shadow-md sm:p-5">
-    <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className={`text-xs font-black ${lapsed ? 'text-red-600' : 'text-emerald-700'}`}>({lapsed ? 'Lapsed' : 'Inforce'})</span></span><span className="mt-2 block truncate text-sm font-bold text-slate-900">{policy.holderName || customer.name}</span></span>
-    <span className="shrink-0 text-right"><span className="block text-lg font-black text-slate-950 sm:text-xl">{formatCurrency(policy.premium)}</span><span className="mt-1 block text-[11px] font-semibold text-slate-500">{modeCodes[policy.mode] || policy.mode || '—'} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}</span></span>
-  </button>;
+  const mobile = policy.mobile || customer.phone || '';
+  return <article className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white shadow-sm transition hover:shadow-md">
+    <button onClick={onOpen} className="flex w-full items-center justify-between gap-4 p-4 text-left transition hover:bg-blue-50 sm:p-5">
+      <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className={`text-xs font-black ${lapsed ? 'text-red-600' : 'text-emerald-700'}`}>({lapsed ? 'Lapsed' : 'Inforce'})</span></span><span className="mt-2 block truncate text-sm font-bold text-slate-900">{policy.holderName || customer.name}</span></span>
+      <span className="shrink-0 text-right"><span className="block text-lg font-black text-slate-950 sm:text-xl">{formatCurrency(policy.premium)}</span><span className="mt-1 block text-[11px] font-semibold text-slate-500">{modeCodes[policy.mode] || policy.mode || '—'} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}</span></span>
+    </button>
+    {lapsed && <div className="border-t border-blue-100 bg-blue-50/50 px-4 py-3 sm:px-5"><MobileContactActions mobile={mobile} /></div>}
+  </article>;
 }
 
 function LapsedPolicyDetailPage({ customer, policy, onBack }: { customer: Customer; policy: Policy; onBack: () => void }) {
   const calculation = calculateLapsedRevival(policy);
   const mode = modeCodes[policy.mode] || policy.mode || '—';
+  const mobile = policy.mobile || customer.phone || '';
   return <section className="space-y-5">
     <button onClick={onBack} className="inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Lapsed Policies</button>
     <div className="rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.3)]">
@@ -635,6 +643,7 @@ function LapsedPolicyDetailPage({ customer, policy, onBack }: { customer: Custom
         <PolicyDetailField label="FUP (Stopped)" value={formatShortDate(policy.nextDue || policy.lpd || '')} />
         <PolicyDetailField label="Basic Premium" value={formatCurrency(policy.premium)} />
       </div>
+      <div className="mt-4 border-t border-slate-100 pt-4"><MobileContactActions mobile={mobile} /></div>
     </section>
     <section className="rounded-3xl border-2 border-[#FFD700] bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-[0.16em] text-red-600">Revival estimate</p><h3 className="mt-1 text-lg font-black text-slate-950">Lapsed &amp; Revival Calculation</h3></div><span className="rounded-full bg-amber-50 px-3 py-1.5 text-xs font-black text-amber-800">Simple interest · 1% monthly</span></div>
@@ -654,6 +663,25 @@ function LapsedPolicyDetailPage({ customer, policy, onBack }: { customer: Custom
 
 function PolicyDetailField({ label, value }: { label: string; value: string }) {
   return <div className="min-w-0"><p className="text-slate-400">{label}</p><p className="mt-1 break-words font-bold text-slate-800">{value}</p></div>;
+}
+
+function MobileContactActions({ mobile }: { mobile: string }) {
+  const normalizedMobile = normalizeIndianMobile(mobile);
+  return <div className="flex flex-wrap items-center justify-between gap-3">
+    <p className="text-xs font-bold text-slate-700"><span className="mr-2 text-[10px] font-black uppercase tracking-wide text-[#003399]">Mobile Number</span>{mobile || 'Not available'}</p>
+    {normalizedMobile && <div className="flex flex-wrap gap-2">
+      <a href={`tel:+91${normalizedMobile}`} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#003399] bg-white px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Phone size={14} />Call</a>
+      <a href={`https://wa.me/91${normalizedMobile}`} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white hover:bg-[#1E3A8A]"><MessageCircle size={14} />WhatsApp</a>
+    </div>}
+  </div>;
+}
+
+function normalizeIndianMobile(value: string) {
+  const digits = value.replace(/\D/g, '');
+  const mobile = digits.length === 12 && digits.startsWith('91') ? digits.slice(2)
+    : digits.length === 11 && digits.startsWith('0') ? digits.slice(1)
+      : digits;
+  return /^[6-9]\d{9}$/.test(mobile) ? mobile : '';
 }
 
 function RevivalMetric({ label, value }: { label: string; value: string | number }) {
@@ -710,7 +738,7 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
     try {
       const content = await readImportFile(file, password);
       const parsed = parseLapsedImportRows(content.rows, content.text);
-      if (!parsed.length) throw new Error('No lapsed policies found. Include Policy No., Name, DOC, Plan/Term, Mode, FUP, and Basic Premium columns.');
+      if (!parsed.length) throw new Error('No lapsed policies found. Include Policy No., Name, DOC, Plan/Term, Frequency or Mode, FUP, and Basic Premium columns.');
       setRows(parsed);
       setPasswordOpen(false);
       setPasswordFile(null);
@@ -737,11 +765,11 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
   return <>
     <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><section className="w-full max-w-2xl rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
       <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">PDF · Excel · CSV</p><h3 className="text-lg font-black">Import Lapsed List</h3></div><button onClick={onClose} className="text-sm font-bold text-slate-500">Close</button></div>
-      <p className="mt-2 text-xs leading-5 text-slate-500">Only Policy No., Name, DOC, Plan/Term, Mode, FUP, and Basic Premium are imported. Password-protected PDF and Excel files will prompt for their password.</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500">Policy No., Name, DOC, Plan/Term, PPT, Frequency or Mode, FUP, Basic Premium, and Mobile are imported. Password-protected PDF and Excel files will prompt for their password.</p>
       <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#003399] px-4 py-5 text-sm font-black text-[#003399] hover:bg-blue-50"><UploadCloud size={18} />{fileName || 'Choose lapsed-list file'}<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={handleFile} disabled={busy} className="hidden" /></label>
       {busy && <p className="mt-3 text-xs font-bold text-[#003399]">Reading lapsed list…</p>}
       {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
-      {!!rows.length && <><p className="mt-4 rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">{rows.length} lapsed policy rows ready to import.</p><div className="mt-3 max-h-56 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[700px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Policy No.', 'Name', 'DOC', 'Plan / Term', 'Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody>{rows.slice(0, 20).map((row, index) => <tr key={`${row.number}-${index}`} className="border-t"><td className="px-3 py-2 font-mono">{row.number}</td><td className="px-3 py-2">{row.holderName}</td><td className="px-3 py-2">{row.doc || '—'}</td><td className="px-3 py-2">{row.planNumber} / {row.term}</td><td className="px-3 py-2">{row.mode}</td><td className="px-3 py-2">{row.nextDue || '—'}</td><td className="px-3 py-2">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div><button onClick={() => onImport(rows)} className="mt-4 h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Import {rows.length} Lapsed Policies</button></>}
+      {!!rows.length && <><p className="mt-4 rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">{rows.length} lapsed policy rows ready to import.</p><div className="mt-3 max-h-56 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[940px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Policy No.', 'Name', 'Mobile', 'DOC', 'Plan / Term', 'PPT', 'Frequency / Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody>{rows.slice(0, 20).map((row, index) => <tr key={`${row.number}-${index}`} className="border-t"><td className="px-3 py-2 font-mono">{row.number}</td><td className="px-3 py-2">{row.holderName}</td><td className="px-3 py-2">{row.mobile || '—'}</td><td className="px-3 py-2">{row.doc || '—'}</td><td className="px-3 py-2">{row.planNumber} / {row.term}</td><td className="px-3 py-2">{row.ppt}</td><td className="px-3 py-2">{row.mode}</td><td className="px-3 py-2">{row.nextDue || '—'}</td><td className="px-3 py-2">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div><button onClick={() => onImport(rows)} className="mt-4 h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Import {rows.length} Lapsed Policies</button></>}
     </section></div>
     {passwordOpen && passwordFile && <FilePasswordModal fileName={passwordFile.name} error={passwordError} onCancel={() => { setPasswordOpen(false); setPasswordFile(null); }} onSubmit={(password) => { setPasswordError(''); void parseFile(passwordFile, password); }} />}
   </>;
@@ -750,19 +778,24 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
 function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): LapsedImportRow[] {
   const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
   const headerIndex = sourceRows.findIndex((row) => row.some((value) => ['policyno', 'policynumber', 'policy'].includes(normalize(value)))
-    && row.some((value) => ['name', 'nameofassured', 'assuredname', 'holdername', 'policyholdername'].includes(normalize(value))));
+    && row.some((value) => ['name', 'customer', 'customername', 'nameofassured', 'assuredname', 'holdername', 'policyholder', 'policyholdername'].includes(normalize(value))));
   if (headerIndex >= 0) {
     const headers = sourceRows[headerIndex].map((value) => String(value ?? '').trim());
     const rows = sourceRows.slice(headerIndex + 1).map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ''])));
-    return rows.map(toImportRow).filter((row) => row.number && row.holderName).map((row) => ({
+    return rows.map((record) => {
+      const row = toImportRow(record);
+      return { ...row, mobile: extractLapsedMobile(record, row.number) };
+    }).filter((row) => row.number && row.holderName).map((row) => ({
       number: row.number.trim(),
       holderName: row.holderName.trim(),
       planNumber: row.planNumber,
       term: row.term,
+      ppt: row.ppt,
       doc: row.doc,
       mode: row.mode,
       nextDue: row.nextDue,
       basicPremium: row.basicPremium,
+      mobile: row.mobile,
     }));
   }
   const dueList = parseLicDueListText(sourceText);
@@ -771,10 +804,12 @@ function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): Lap
     holderName: row.holderName.trim(),
     planNumber: row.planNumber,
     term: row.term,
+    ppt: row.ppt,
     doc: row.doc,
     mode: row.mode,
     nextDue: row.nextDue,
     basicPremium: row.basicPremium,
+    mobile: row.mobile,
   }));
 }
 
@@ -1003,10 +1038,10 @@ function extractBranchCode(text: string) {
 
 function normalizePolicyMode(value: string) {
   const normalized = value.replace(/[^a-z]/gi, '').toUpperCase();
-  if (['MLY', 'MONTHLY', 'MTHLY'].includes(normalized)) return 'MLY';
-  if (['QLY', 'QUARTERLY', 'QTRLY'].includes(normalized)) return 'QLY';
-  if (['HLY', 'HALFYEARLY'].includes(normalized)) return 'HLY';
-  if (['YLY', 'YEARLY', 'ANNUAL'].includes(normalized)) return 'YLY';
+  if (['M', 'MLY', 'MONTHLY', 'MTHLY'].includes(normalized)) return 'MLY';
+  if (['Q', 'QLY', 'QUARTERLY', 'QTRLY'].includes(normalized)) return 'QLY';
+  if (['H', 'HLY', 'HALFYEARLY'].includes(normalized)) return 'HLY';
+  if (['Y', 'YLY', 'YEARLY', 'ANNUAL'].includes(normalized)) return 'YLY';
   return '';
 }
 
@@ -1050,25 +1085,46 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
     return entries.find(([key, value]) => normalizedKeys.includes(normalizeHeader(key)) && value !== undefined && value !== null && String(value).trim())?.[1];
   };
   const text = (keys: string[]) => String(valueFor(keys) ?? '').trim();
-  const planValue = text(['plannumber', 'plan', 'plntm', 'plantableterm', 'plantterm', 'planterm']);
+  const planValue = text(['plannumber', 'plan', 'plntm', 'plantable', 'plantableterm', 'plantterm', 'planterm']);
   const planTerm = planValue.match(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/);
   const term = text(['term', 'policyterm']) || planTerm?.[2] || '25';
   const ppt = text(['ppt', 'premiumspayingterm', 'premiumpayingterm']) || term;
   const doc = normalizeImportDate(valueFor(['doc', 'docdate', 'startdate', 'dateofcommencement']));
+  const fupValue = valueFor(['fup', 'fupduedate', 'fupstoppeddue', 'fupstoppedduedate', 'stoppeddue', 'lastunpaidpremiumdate'])
+    ?? entries.find(([key, value]) => normalizeHeader(key).startsWith('fup') && value !== undefined && value !== null && String(value).trim())?.[1];
   return {
     number: text(['policynumber', 'policyno', 'policy', 'number']),
-    holderName: text(['policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']),
+    holderName: text(['customername', 'customer', 'policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']),
     planNumber: planTerm?.[1] || planValue.replace(/^plan\s*/i, ''),
     term,
     ppt,
     doc,
-    nextDue: normalizeFupDate(valueFor(['fup']), doc),
-    mode: normalizePolicyMode(text(['mode', 'paymentmode', 'mod'])) || 'YLY',
+    nextDue: normalizeFupDate(fupValue, doc),
+    mode: normalizePolicyMode(text(['mode', 'frequency', 'paymentmode', 'mod'])) || 'YLY',
     basicPremium: normalizeImportAmount(text(['instprem', 'basicpremium', 'basicprem', 'premium', 'installmentpremium'])),
     dob: '',
     mobile: '',
     branchCode: '',
   };
+}
+
+function extractLapsedMobile(record: Record<string, unknown>, policyNumber: string) {
+  const mobileHeaders = ['mobile', 'mobileno', 'mobilenumber', 'phone', 'phoneno', 'phonenumber', 'contact', 'contactno', 'contactnumber', 'cell', 'cellphone'];
+  const entries = Object.entries(record);
+  const labeled = entries.find(([key]) => mobileHeaders.includes(normalizeHeader(key)))?.[1];
+  return normalizeIndianMobile(String(labeled ?? ''))
+    || extractIndianMobile(String(labeled ?? ''), [policyNumber])
+    || extractIndianMobile(entries.map(([, value]) => String(value ?? '')).join(' '), [policyNumber]);
+}
+
+function extractIndianMobile(value: string, excludedNumbers: string[] = []) {
+  const excluded = new Set(excludedNumbers.map((number) => number.replace(/\D/g, '')));
+  const matches = value.matchAll(/(?:^|\D)(?:\+?91[\s-]?)?([6-9](?:[\s-]?\d){9})(?=$|\D)/g);
+  for (const match of matches) {
+    const mobile = match[1].replace(/\D/g, '');
+    if (!excluded.has(mobile)) return mobile;
+  }
+  return '';
 }
 
 function normalizeImportAmount(value: string) {
@@ -1097,10 +1153,14 @@ function parseLicDueListText(text: string, branchCode = extractBranchCode(text))
   };
   lines.forEach((line) => {
     if (isSummaryOrHeader(line)) return;
-    const policies = [...line.matchAll(/\d{8,10}/g)].filter((match) => {
+    const candidates = [...line.matchAll(/\d{8,10}/g)].filter((match) => {
       const start = match.index ?? 0;
       const end = start + match[0].length;
       return !/\d/.test(line[start - 1] || '') && !/\d/.test(line[end] || '');
+    });
+    const policies = candidates.filter((match, index) => {
+      if (index === 0) return true;
+      return !(match[0].length === 10 && /^[6-9]/.test(match[0]));
     });
     if (policies.length) {
       finishCurrent();
@@ -1134,10 +1194,17 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   const monthYearDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{4}\b/g)].filter((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
   const planMatches = [...afterNumber.matchAll(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/g)];
   const planMatch = planMatches.find((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
-  const modeMatch = /\b(?:Hly|Qly|Mly|Yly|HLY|QLY|MLY|YLY)\b/i.exec(afterNumber);
+  const modeMatch = /\b(?:half[\s-]*yearly|monthly|quarterly|yearly|annual|Hly|Qly|Mly|Yly|HLY|QLY|MLY|YLY)\b/i.exec(afterNumber);
+  const singleModeMatch = planMatch
+    ? /(?:^|[|\s])([HQMY])(?=$|[|\s])/i.exec(afterNumber.slice(planMatch.index! + planMatch[0].length))
+    : null;
+  const modeValue = modeMatch?.[0] || singleModeMatch?.[1] || '';
+  const modeIndex = modeMatch?.index ?? (singleModeMatch && planMatch
+    ? planMatch.index! + planMatch[0].length + singleModeMatch.index! + singleModeMatch[0].lastIndexOf(singleModeMatch[1])
+    : undefined);
   const premiumMatches = [...afterNumber.matchAll(/\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})\b/g)];
   const firstPremiumMatch = premiumMatches[0];
-  const anchors = [fullDates[0]?.index, planMatch?.index, modeMatch?.index, monthYearDates[0]?.index, firstPremiumMatch?.index].filter((index): index is number => index !== undefined);
+  const anchors = [fullDates[0]?.index, planMatch?.index, modeIndex, monthYearDates[0]?.index, firstPremiumMatch?.index].filter((index): index is number => index !== undefined);
   const nameEnd = anchors.length ? Math.min(...anchors) : afterNumber.length;
   const holderName = afterNumber.slice(0, nameEnd).replace(/(?:s\.?\s*no\.?|serial\s*(?:no|number))\s*[:#-]?\s*\d{1,3}/gi, ' ').replace(/\b\d{1,3}\b/g, ' ').replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
   const nextDueToken = monthYearDates.length ? monthYearDates[0][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
@@ -1154,10 +1221,10 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
     ppt: term,
     doc,
     nextDue,
-    mode: normalizePolicyMode(modeMatch?.[0] || '') || 'YLY',
+    mode: normalizePolicyMode(modeValue) || 'YLY',
     basicPremium: premium,
     dob: '',
-    mobile: '',
+    mobile: extractIndianMobile(afterNumber, [number]),
     branchCode: '',
   };
 }
