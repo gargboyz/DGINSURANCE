@@ -22,7 +22,8 @@ import {
 import * as XLSX from 'xlsx';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
-import { FilePasswordModal, ImportPasswordError, readImportFile } from '@/lib/importFiles';
+import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
+import { FilePasswordModal } from '@/lib/FilePasswordModal';
 import { type ManageData } from '@/manageData';
 import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
