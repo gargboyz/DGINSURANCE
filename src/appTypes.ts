@@ -67,6 +67,7 @@ export type Policy = {
   doc: string;
   premium: number;
   nextDue: string;
+  status?: 'Lapsed' | 'Inforce';
   holderName?: string;
   planNumber?: string;
   servicingBranchCode?: string;
@@ -97,6 +98,7 @@ export type Customer = {
   name: string;
   phone: string;
   city: string;
+  accountHidden?: boolean;
   openingBalance?: number;
   relation?: string;
   address?: string;
@@ -113,16 +115,24 @@ export type SearchResult = { customer: Customer; policy?: Policy };
 
 export const modeIntervals: Record<string, number> = {
   Yearly: 12,
+  YLY: 12,
   'Half-yearly': 6,
+  HLY: 6,
   Quarterly: 3,
+  QLY: 3,
   Monthly: 1,
+  MLY: 1,
 };
 
 export const installmentsPerYear: Record<string, number> = {
   Yearly: 1,
+  YLY: 1,
   'Half-yearly': 2,
+  HLY: 2,
   Quarterly: 4,
+  QLY: 4,
   Monthly: 12,
+  MLY: 12,
 };
 
 export function addMonthsPreservingDay(value: string, months: number) {

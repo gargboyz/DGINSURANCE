@@ -50,6 +50,8 @@ function policyStatusDate(policy: Policy) {
 }
 
 function isLapsed(policy: Policy) {
+  if (policy.status === 'Lapsed') return true;
+  if (policy.status === 'Inforce') return false;
   const due = policyStatusDate(policy);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return false;
   const now = new Date();
@@ -316,9 +318,23 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   };
   const deletePolicy = () => {
     if (!window.confirm(`Delete policy ${policy.number}? Its linked transactions will also be removed.`)) return;
+    const transactionIds = new Set(policyTransactions.map((transaction) => transaction.id));
+    const linkedEntries = [...manageData.indirectEntries, ...(customer.indirectEntries ?? [])].filter((entry) => entry.policyNumber === policy.number
+      || Boolean(entry.linkedTransactionId && transactionIds.has(entry.linkedTransactionId)));
+    const linkedEntryIds = new Set(linkedEntries.map((entry) => entry.id));
+    const linkedLedgerIds = new Set([
+      ...[...transactionIds].map((id) => `account-entry-${id}`),
+      ...[...linkedEntryIds].map((id) => `account-entry-${id}`),
+      ...[...transactionIds].map((id) => `legacy-${customer.id}-${id}`),
+    ]);
     onUpdate((current) => current.map((item) => item.id === customer.id
-      ? { ...item, policies: item.policies.filter((existing) => existing.number !== policy.number), transactions: item.transactions.filter((transaction) => transaction.policyNumber !== policy.number) }
+      ? { ...item, policies: item.policies.filter((existing) => existing.number !== policy.number), transactions: item.transactions.filter((transaction) => !transactionIds.has(transaction.id)), indirectEntries: (item.indirectEntries ?? []).filter((entry) => !linkedEntryIds.has(entry.id)) }
       : item));
+    onManageDataUpdate((current) => ({
+      ...current,
+      indirectEntries: current.indirectEntries.filter((entry) => !linkedEntryIds.has(entry.id)),
+      accountEntries: current.accountEntries.filter((entry) => !linkedLedgerIds.has(entry.id)),
+    }));
     onToast('Policy deleted.');
     onBack();
   };
@@ -338,7 +354,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
         <div className="flex flex-wrap gap-2">
           {onStartTransaction && <button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white"><ArrowUpFromLine size={15} />Record Pay-Out</button>}
           <button onClick={() => { setIsEditing(true); onPageChange?.('Edit Policy', backFromEdit); }} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 py-2.5 text-xs font-black text-[#003399]"><Pencil size={15} />Edit</button>
-          <button onClick={deletePolicy} className="inline-flex items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-4 py-2.5 text-xs font-black text-red-700"><Trash2 size={15} />Delete</button>
+          <button onClick={deletePolicy} className="inline-flex items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-4 py-2.5 text-xs font-black text-red-700"><Trash2 size={15} />Delete Policy</button>
         </div>
       </div>
       <div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-3 lg:grid-cols-4">

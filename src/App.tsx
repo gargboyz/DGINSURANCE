@@ -620,7 +620,35 @@ function App() {
     const paymentMethod = type === 'payout' ? 'Google Pay / UPI' : 'UPI / GPay';
     const paymentAccountId = matchingPaymentAccounts(paymentMethod, manageData.accounts)[0]?.id ?? '';
     const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
-    setForm({ ...emptyForm(manageData.settings.defaultCollectingBranchCode), paymentMethod, paymentAccountId, policyNumber: policyNumber ?? '', collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode, premiumAmount: type === 'payout' && policy?.premium ? formatAmountInput(String(policy.premium)) : '', dueFrom, dueTo: dueFrom });
+    const policyIsLapsed = Boolean(policy && (policy.status === 'Lapsed'
+      || (policy.status !== 'Inforce' && /^\d{4}-\d{2}-\d{2}$/.test(dueFrom) && toLocalDateString(new Date()) > addMonthsPreservingDay(dueFrom, 6))));
+    let revivalInstallments = 1;
+    let dueTo = dueFrom;
+    if (type === 'payout' && policyIsLapsed && policy && /^\d{4}-\d{2}-\d{2}$/.test(dueFrom)) {
+      const localToday = toLocalDateString(new Date());
+      let nextUnpaidDue = dueFrom;
+      let missedCount = 0;
+      while (nextUnpaidDue <= localToday && missedCount < 1200) {
+        missedCount += 1;
+        nextUnpaidDue = advancePolicyDueDate(dueFrom, policy.mode, missedCount);
+      }
+      if (missedCount) {
+        revivalInstallments = missedCount;
+        dueTo = advancePolicyDueDate(dueFrom, policy.mode, missedCount - 1);
+      }
+    }
+    setForm({
+      ...emptyForm(manageData.settings.defaultCollectingBranchCode),
+      paymentMethod,
+      paymentAccountId,
+      policyNumber: policyNumber ?? '',
+      collectingBranchCode: policy?.servicingBranchCode || manageData.settings.defaultCollectingBranchCode,
+      receiptType: type === 'payout' && policyIsLapsed ? 'Revival Premium Receipt' : 'Renewal Premium',
+      installments: String(revivalInstallments),
+      premiumAmount: type === 'payout' && policy?.premium ? formatAmountInput(String(policy.premium)) : '',
+      dueFrom,
+      dueTo,
+    });
     setReceiptAttachment(null);
   };
 
@@ -706,7 +734,7 @@ function App() {
     setCustomers((current) => current.map((customer) => {
       if (customer.id !== transactionCustomer.id) return customer;
       const policies = transactionType === 'payout'
-        ? customer.policies.map((policy) => policy.number === form.policyNumber ? { ...policy, nextDue: updatedFup } : policy)
+        ? customer.policies.map((policy) => policy.number === form.policyNumber ? { ...policy, nextDue: updatedFup, status: 'Inforce' as const } : policy)
         : customer.policies;
       return { ...customer, policies, transactions: [newTransaction, ...customer.transactions], indirectEntries: discountEntry ? [...(customer.indirectEntries ?? []), discountEntry] : customer.indirectEntries };
     }));
@@ -736,7 +764,7 @@ function App() {
         policies: customer.policies.map((policy) => {
           if (policy.number !== policyNumber) return policy;
           const currentFup = policy.nextDue || policy.lpd || policy.doc;
-          return { ...policy, nextDue: advancePolicyDueDate(currentFup, policy.mode) };
+          return { ...policy, nextDue: advancePolicyDueDate(currentFup, policy.mode), status: 'Inforce' as const };
         }),
       };
     }));
@@ -923,7 +951,7 @@ function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Cust
     <div className="space-y-3">
       {policies.map(({ customer, policy, dueDate }) => {
         const lapsedAfter = addMonthsPreservingDay(dueDate, 6);
-        const isLapsed = /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && today > lapsedAfter;
+        const isLapsed = policy.status === 'Lapsed' || (policy.status !== 'Inforce' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && today > lapsedAfter);
         return <article key={`${customer.id}-${policy.number}`} className="rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">

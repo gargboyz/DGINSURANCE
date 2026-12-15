@@ -82,12 +82,12 @@ function draftFromPolicy(policy: Policy, fallbackHolder: string): PolicyDraft {
   return { number: policy.number, holderName: policy.holderName || fallbackHolder, planNumber: policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '', term: String(term), ppt: String(ppt), doc: policy.doc, dom: policy.dom || schedule.dom, lpd: policy.lpd || schedule.lpd, mode, basicPremium: policy.premium ? formatAmountInput(String(policy.premium)) : '', sumAssured: policy.sumAssured ? formatAmountInput(String(policy.sumAssured)) : '', dob: dobFromIso(policy.dob || '') };
 }
 
-function policyFromDraft(draft: PolicyDraft): Policy {
+function policyFromDraft(draft: PolicyDraft, existing?: Policy): Policy {
   const term = Number(draft.term) || 0;
   const ppt = Number(draft.ppt) || 0;
   const mode = draft.mode || 'Yearly';
   const schedule = calculatePolicyDates(draft.doc, term, ppt, mode);
-  return { number: draft.number.trim(), plan: draft.planNumber.trim() ? `Plan ${draft.planNumber.trim()}` : 'LIC Policy', mode, doc: draft.doc, premium: Number(draft.basicPremium) || 0, nextDue: draft.lpd || schedule.lpd, holderName: draft.holderName.trim(), planNumber: draft.planNumber.trim(), term, ppt, dom: draft.dom || schedule.dom, lpd: draft.lpd || schedule.lpd, totalInstallments: schedule.totalInstallments, sumAssured: draft.sumAssured ? Number(draft.sumAssured) : undefined, dob: dobToIso(draft.dob) };
+  return { ...existing, number: draft.number.trim(), plan: draft.planNumber.trim() ? `Plan ${draft.planNumber.trim()}` : 'LIC Policy', mode, doc: draft.doc, premium: Number(draft.basicPremium) || 0, nextDue: draft.lpd || schedule.lpd, holderName: draft.holderName.trim(), planNumber: draft.planNumber.trim(), term, ppt, dom: draft.dom || schedule.dom, lpd: draft.lpd || schedule.lpd, totalInstallments: schedule.totalInstallments, sumAssured: draft.sumAssured ? Number(draft.sumAssured) : undefined, dob: dobToIso(draft.dob) };
 }
 
 function netBalance(customer: Customer) {
@@ -108,74 +108,99 @@ function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string):
 
 export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: ViewProps) {
   const [query, setQuery] = useState('');
-  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [profileId, setProfileId] = useState<string | null>(null);
-  const saveFamilyProfile = (customerId: string, patch: Partial<Customer>) => onUpdate((current) => current.map((customer) => customer.id === customerId ? { ...customer, ...patch } : customer));
   const term = query.trim().toLowerCase();
-  const filtered = useMemo(() => customers.filter((customer) => !term || [customer.name, customer.phone, customer.address, customer.pinCode, ...customer.policies.map((policy) => `${policy.number} ${policy.holderName || ''}`)].some((value) => value?.toLowerCase().includes(term))), [customers, term]);
+  const accountCustomers = useMemo(() => customers.filter((customer) => !customer.accountHidden), [customers]);
+  const filtered = useMemo(() => accountCustomers.filter((customer) => !term || [customer.name, customer.phone, customer.address, customer.pinCode, ...customer.policies.map((policy) => `${policy.number} ${policy.holderName || ''}`)].some((value) => value?.toLowerCase().includes(term))), [accountCustomers, term]);
 
   const saveFamily = (form: FamilyForm, mergeNumbers: string[], existingId?: string) => {
-    const targetId = existingId ?? editingCustomer?.id ?? `family-${Date.now()}`;
+    const targetId = existingId ?? `family-${Date.now()}`;
     const selected = customers.flatMap((customer) => customer.policies.map((policy) => ({ customerId: customer.id, policy }))).filter(({ policy, customerId }) => customerId !== targetId && mergeNumbers.includes(policy.number));
-    const addedPolicies = [...form.policies.filter((draft) => draft.number.trim()).map(policyFromDraft), ...selected.map(({ policy }) => policy)].filter((policy, index, all) => all.findIndex((item) => item.number === policy.number) === index);
+    const previousTarget = customers.find((customer) => customer.id === targetId);
+    const addedPolicies = [...form.policies.filter((draft) => draft.number.trim()).map((draft) => policyFromDraft(draft, previousTarget?.policies.find((policy) => policy.number === draft.number.trim()))), ...selected.map(({ policy }) => policy)].filter((policy, index, all) => all.findIndex((item) => item.number === policy.number) === index);
     const movedNumbers = new Set(selected.map(({ policy }) => policy.number));
     const movedTransactions = customers.flatMap((customer) => customer.transactions.filter((transaction) => movedNumbers.has(transaction.policyNumber)));
     const movedIndirectEntries = customers.flatMap((customer) => (customer.indirectEntries ?? []).filter((entry) => entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber)));
-    const previousTarget = customers.find((customer) => customer.id === targetId);
     const targetEntries = [...(previousTarget?.indirectEntries ?? []), ...movedIndirectEntries];
-    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
+    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
     onUpdate((current) => {
       const withoutMoved = current.filter((customer) => customer.id !== targetId).map((customer) => ({ ...customer, policies: customer.policies.filter((policy) => !movedNumbers.has(policy.number)), transactions: customer.transactions.filter((transaction) => !movedNumbers.has(transaction.policyNumber)), indirectEntries: (customer.indirectEntries ?? []).filter((entry) => !(entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber))) }));
-      return editingCustomer ? [...withoutMoved, target] : [...withoutMoved, target];
+      return [...withoutMoved, target];
     });
-    setEditingCustomer(null);
     setIsCreating(false);
-    onToast(editingCustomer ? 'Family account updated.' : 'Family account created.');
+    onToast(existingId ? 'Family account updated.' : 'Family account created.');
   };
 
-  const profileCustomer = customers.find((customer) => customer.id === profileId) ?? null;
-  const deleteFamily = (customer: Customer) => {
-    if (!window.confirm(`Delete family account ${customer.name}? This will also remove its linked policies, transactions, documents, and tagged records.`)) return;
-    const policyNumbers = new Set(customer.policies.map((policy) => policy.number));
-    const transactionIds = new Set(customer.transactions.map((transaction) => transaction.id));
-    const linkedEntryIds = new Set([...manageData.indirectEntries, ...(customer.indirectEntries ?? [])]
-      .filter((entry) => entry.familyId === customer.id || Boolean(entry.policyNumber && policyNumbers.has(entry.policyNumber)) || Boolean(entry.linkedTransactionId && transactionIds.has(entry.linkedTransactionId)))
-      .map((entry) => entry.id));
-    const linkedLedgerIds = new Set([
-      ...[...transactionIds].map((id) => `account-entry-${id}`),
-      ...[...linkedEntryIds].map((id) => `account-entry-${id}`),
-    ]);
-    onUpdate((current) => current.filter((item) => item.id !== customer.id));
-    onManageDataUpdate((current) => ({
-      ...current,
-      indirectEntries: current.indirectEntries.filter((entry) => !linkedEntryIds.has(entry.id)),
-      accountEntries: current.accountEntries.filter((entry) => !linkedLedgerIds.has(entry.id) && !entry.id.startsWith(`legacy-${customer.id}-`)),
-    }));
-    onToast(`Family account ${customer.name} and its linked records were deleted.`);
+  const profileCustomer = accountCustomers.find((customer) => customer.id === profileId) ?? null;
+  const deleteAccount = (customer: Customer, selectedPolicyNumbers: string[]) => {
+    const policyNumbers = new Set(selectedPolicyNumbers);
+    if (!policyNumbers.size) {
+      onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, accountHidden: true } : item));
+      onToast(`Account ${customer.name} was removed. Its policies remain in the Policy List.`);
+    } else {
+      const deleteCustomer = customer.policies.length > 0 && customer.policies.every((policy) => policyNumbers.has(policy.number));
+      const transactionsToRemove = customer.transactions.filter((transaction) => deleteCustomer || policyNumbers.has(transaction.policyNumber));
+      const transactionIds = new Set(transactionsToRemove.map((transaction) => transaction.id));
+      const allEntries = [...manageData.indirectEntries, ...(customer.indirectEntries ?? [])];
+      const entriesToRemove = allEntries.filter((entry) => deleteCustomer && entry.familyId === customer.id
+        || Boolean(entry.policyNumber && policyNumbers.has(entry.policyNumber))
+        || Boolean(entry.linkedTransactionId && transactionIds.has(entry.linkedTransactionId)));
+      const entryIds = new Set(entriesToRemove.map((entry) => entry.id));
+      const ledgerIds = new Set([
+        ...[...transactionIds].map((id) => `account-entry-${id}`),
+        ...[...entryIds].map((id) => `account-entry-${id}`),
+        ...[...transactionIds].map((id) => `legacy-${customer.id}-${id}`),
+      ]);
+      const remainingPolicies = customer.policies.filter((policy) => !policyNumbers.has(policy.number));
+      onUpdate((current) => current.flatMap((item) => {
+        if (item.id !== customer.id) return [item];
+        if (!remainingPolicies.length) return [];
+        return [{
+          ...item,
+          accountHidden: true,
+          policies: item.policies.filter((policy) => !policyNumbers.has(policy.number)),
+          transactions: item.transactions.filter((transaction) => !transactionIds.has(transaction.id)),
+          indirectEntries: (item.indirectEntries ?? []).filter((entry) => !entryIds.has(entry.id)),
+        }];
+      }));
+      onManageDataUpdate((current) => ({
+        ...current,
+        indirectEntries: current.indirectEntries.filter((entry) => !entryIds.has(entry.id)),
+        accountEntries: current.accountEntries.filter((entry) => !ledgerIds.has(entry.id) && !(deleteCustomer && entry.id.startsWith(`legacy-${customer.id}-`))),
+      }));
+      onToast(deleteCustomer
+        ? `Account ${customer.name} and its linked policies were deleted.`
+        : `Account ${customer.name} was removed; unselected policies remain in the Policy List.`);
+    }
+    setProfileId(null);
+    onPageChange?.(null);
   };
-  useEffect(() => { if (profileId && !customers.some((customer) => customer.id === profileId)) setProfileId(null); }, [customers, profileId]);
-  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} receiptSettings={receiptSettings} />;
+  useEffect(() => { if (profileId && !accountCustomers.some((customer) => customer.id === profileId)) setProfileId(null); }, [accountCustomers, profileId]);
+  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} receiptSettings={receiptSettings} />;
   return <section>
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Families: {customers.length}</span><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div></div>
-    <div className="relative mb-6"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-14 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
-    <div className="space-y-4">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} onPhoto={(photo) => saveFamilyProfile(customer.id, { profilePhoto: photo })} onEdit={() => setEditingCustomer(customer)} onDelete={() => deleteFamily(customer)} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
-    {(isCreating || editingCustomer) && <FamilyAccountModal customers={customers} customer={editingCustomer} onClose={() => { setEditingCustomer(null); setIsCreating(false); }} onSave={saveFamily} />}
+    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div></div>
+    <div className="relative mb-4"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-12 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
+    <div className="space-y-2">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
+    {isCreating && <FamilyAccountModal customers={customers} customer={null} onClose={() => setIsCreating(false)} onSave={saveFamily} />}
   </section>;
 }
 
 function Avatar({ customer, size, onPhoto }: { customer: Customer; size: 'sm' | 'lg'; onPhoto?: (photo: string) => void }) {
-  const dims = size === 'lg' ? 'h-16 w-16 text-xl' : 'h-14 w-14 text-base';
-  return <div className={`relative shrink-0 ${size === 'lg' ? 'h-16 w-16' : 'h-14 w-14'}`}><div className={`${dims} grid place-items-center overflow-hidden rounded-full border-2 border-[#FFD700] bg-blue-50 font-black text-[#003399] shadow-[0_0_12px_rgba(250,204,21,0.35)]`}>{customer.profilePhoto ? <img src={customer.profilePhoto} alt={customer.name} className="h-full w-full object-cover" /> : initials(customer.name)}</div>{onPhoto && <label className="absolute -bottom-1 -right-1 cursor-pointer rounded-full border-2 border-white bg-[#003399] p-1.5 text-white transition hover:bg-[#1E3A8A]" title="Upload profile photo"><Camera size={11} /><input type="file" accept="image/png,image/jpeg" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => onPhoto(String(reader.result)); reader.readAsDataURL(file); }} /></label>}</div>;
+  const dims = size === 'lg' ? 'h-16 w-16 text-xl' : 'h-10 w-10 text-sm';
+  return <div className={`relative shrink-0 ${size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'}`}><div className={`${dims} grid place-items-center overflow-hidden rounded-full border-2 border-[#FFD700] bg-blue-50 font-black text-[#003399] shadow-[0_0_12px_rgba(250,204,21,0.35)]`}>{customer.profilePhoto ? <img src={customer.profilePhoto} alt={customer.name} className="h-full w-full object-cover" /> : initials(customer.name)}</div>{onPhoto && <label className="absolute -bottom-1 -right-1 cursor-pointer rounded-full border-2 border-white bg-[#003399] p-1 text-white transition hover:bg-[#1E3A8A]" title="Upload profile photo"><Camera size={10} /><input type="file" accept="image/png,image/jpeg" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => onPhoto(String(reader.result)); reader.readAsDataURL(file); }} /></label>}</div>;
 }
 
-function FamilyCard({ customer, onOpen, onPhoto, onEdit, onDelete }: { customer: Customer; onOpen: () => void; onPhoto: (photo: string) => void; onEdit: () => void; onDelete: () => void }) {
-  return <article className="rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm transition hover:shadow-md sm:p-5"><div className="flex items-center gap-4"><Avatar customer={customer} size="sm" onPhoto={onPhoto} /><button onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-4 text-left"><span className="min-w-0 flex-1"><span className="block truncate text-base font-black text-slate-950">{customer.name}</span><span className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500"><Phone size={12} />{customer.phone || 'No mobile added'}</span><span className="mt-1 flex items-start gap-1.5 text-xs text-slate-500"><MapPin size={12} className="mt-0.5 shrink-0" /><span className="line-clamp-2">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></span></span><ChevronRight size={18} className="shrink-0 text-slate-300" /></button><div className="flex shrink-0 gap-2"><button onClick={onEdit} className="rounded-lg border border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Edit</button><button onClick={onDelete} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-black text-red-700 hover:bg-red-100">Delete</button></div></div></article>;
+function FamilyCard({ customer, onOpen }: { customer: Customer; onOpen: () => void }) {
+  return <article className="rounded-2xl border-2 border-[#003399] bg-white p-2.5 shadow-sm transition hover:shadow-md sm:p-3"><button onClick={onOpen} className="flex w-full items-center gap-2.5 text-left"><Avatar customer={customer} size="sm" /><span className="flex min-w-0 flex-1 items-center gap-2.5"><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-950">{customer.name}</span><span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500"><Phone size={11} />{customer.phone || 'No mobile added'}</span><span className="mt-0.5 flex items-start gap-1.5 text-[11px] text-slate-500"><MapPin size={11} className="mt-0.5 shrink-0" /><span className="line-clamp-1">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></span></span><ChevronRight size={16} className="shrink-0 text-slate-300" /></span></button></article>;
 }
 
-function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
+function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deleteMode, setDeleteMode] = useState<'account-only' | 'account-and-policies'>('account-only');
+  const [deletePolicyNumbers, setDeletePolicyNumbers] = useState<string[]>([]);
   const [showAddPolicy, setShowAddPolicy] = useState(false);
   const [showMergePolicies, setShowMergePolicies] = useState(false);
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
@@ -206,6 +231,15 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
   };
   const saveDocument = (document: CustomerDocument) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, documents: [document, ...(item.documents ?? [])] } : item)); onToast(`${document.label} added to the vault.`); };
   const deleteDocument = (id: string) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, documents: (item.documents ?? []).filter((document) => document.id !== id) } : item)); onToast('Document deleted.'); };
+  const openDeleteAccount = () => {
+    setDeleteMode('account-only');
+    setDeletePolicyNumbers(customer.policies.map((policy) => policy.number));
+    setShowDeleteAccount(true);
+  };
+  const confirmDeleteAccount = () => {
+    onDeleteAccount(customer, deleteMode === 'account-and-policies' ? deletePolicyNumbers : []);
+    setShowDeleteAccount(false);
+  };
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
   if (showAddPolicy) return <PolicyFormPage customers={customers} family={customer} onCancel={returnToFamily} onSave={(policy) => {
     onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, policies: [...item.policies.filter((existing) => existing.number !== policy.number), policy] } : item));
@@ -221,7 +255,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
         <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, customer.address || `Full address not added${customer.city ? ` · City: ${customer.city}` : ''}`, customer.pinCode ? `Pin Code ${customer.pinCode}` : ''].filter(Boolean).join(', ')}</span></p></div></div>
         <div className="rounded-2xl bg-white/10 px-4 py-3 sm:min-w-48 sm:text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Total family net balance</p><p className={`mt-1 text-xl font-black ${balance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{balance < 0 ? '-' : ''}{formatCurrency(Math.abs(balance))}</p></div>
       </div>
-      <button onClick={() => setShowEdit((open) => !open)} className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-5 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit</button>
+      <button onClick={() => setShowEdit((open) => !open)} className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-5 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit Profile</button>
     </div>
     {showEdit && <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white shadow-sm sm:p-1"><FamilyAccountModal customers={customers} customer={customer} inline personalOnly onClose={() => setShowEdit(false)} onSave={(form, mergeNumbers) => { onSaveFamily(form, mergeNumbers); setShowEdit(false); }} /></div>}
     <button onClick={openDocuments} className="mb-6 flex w-full items-center gap-3 rounded-2xl border-2 border-[#003399] bg-white px-4 py-3 text-left shadow-sm transition hover:bg-blue-50"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={19} /></span><span className="min-w-0 flex-1"><span className="block text-sm font-black text-slate-900">Attach Documents</span><span className="mt-0.5 block text-xs text-slate-500">{(customer.documents ?? []).length} attached {(customer.documents ?? []).length === 1 ? 'document' : 'documents'}</span></span><ChevronRight size={18} className="text-slate-400" /></button>
@@ -231,6 +265,30 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
       {showMergePolicies && <div className="mb-4 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="max-h-52 space-y-2 overflow-y-auto">{availablePolicies.map(({ source, policy }) => <label key={`${source.id}-${policy.number}`} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!availablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">There are no unlinked policies to merge.</p>}</div><button disabled={!mergeNumbers.length} onClick={mergeSelectedPolicies} className="mt-3 rounded-xl bg-[#003399] px-4 py-2.5 text-xs font-black text-white disabled:opacity-50">Merge selected policies</button></div>}
       <div className="space-y-3">{customer.policies.map((policy) => <button key={policy.number} onClick={() => { setOpenPolicy(policy); onPageChange?.('Policy Profile', () => { setOpenPolicy(null); returnToFamily(); }); }} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="min-w-0"><span className="block font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className="mt-1 block truncate text-xs font-bold text-slate-800">{policy.holderName || customer.name} · {policy.planNumber || policy.plan}</span><span className="mt-1 block text-[11px] text-slate-500">DOB: {policy.dob ? formatShortDate(policy.dob) : 'Not added'}</span></span><span className="text-right"><span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">FUP</span><span className="mt-0.5 block text-xs font-black text-[#003399]">{formatShortDate(policy.nextDue)}</span></span></button>)}{!customer.policies.length && <p className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-xs text-slate-500">No policies linked yet. Add a new policy or merge an existing one.</p>}</div>
     </div>
+    <div className="flex justify-end"><button onClick={openDeleteAccount} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-5 text-sm font-black text-red-700 transition hover:bg-red-100"><Trash2 size={16} />Delete Account</button></div>
+    {showDeleteAccount && <ModalShell title="Delete Account" eyebrow="Choose what to remove" onClose={() => setShowDeleteAccount(false)}>
+      <div className="space-y-3">
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border-2 border-[#003399] bg-white p-4">
+          <input type="radio" name="delete-account-mode" checked={deleteMode === 'account-only'} onChange={() => setDeleteMode('account-only')} className="mt-1 h-4 w-4 accent-[#003399]" />
+          <span><span className="block text-sm font-black text-[#003399]">Delete Only Account</span><span className="mt-1 block text-xs leading-5 text-slate-600">Remove this account from Accounts while keeping all linked policies and records in Policy List.</span></span>
+        </label>
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border-2 border-[#FFD700] bg-blue-50/40 p-4">
+          <input type="radio" name="delete-account-mode" checked={deleteMode === 'account-and-policies'} onChange={() => setDeleteMode('account-and-policies')} className="mt-1 h-4 w-4 accent-[#003399]" />
+          <span><span className="block text-sm font-black text-[#003399]">Delete Account + Linked Policies</span><span className="mt-1 block text-xs leading-5 text-slate-600">Choose individual policies to delete. Any unchecked policies remain in Policy List.</span></span>
+        </label>
+      </div>
+      {deleteMode === 'account-and-policies' && <div className="mt-4 max-h-60 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
+        {customer.policies.map((policy) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-lg bg-slate-50 p-3">
+          <input type="checkbox" checked={deletePolicyNumbers.includes(policy.number)} onChange={() => setDeletePolicyNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" />
+          <span className="min-w-0"><span className="block font-mono text-xs font-black text-[#003399]">{policy.number}</span><span className="mt-0.5 block truncate text-xs text-slate-600">{policy.holderName || customer.name} · {policy.planNumber || policy.plan}</span></span>
+        </label>)}
+        {!customer.policies.length && <p className="py-3 text-center text-xs text-slate-500">This account has no linked policies.</p>}
+      </div>}
+      <div className="mt-6 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end">
+        <button onClick={() => setShowDeleteAccount(false)} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button>
+        <button onClick={confirmDeleteAccount} className="rounded-xl border-2 border-red-700 bg-red-700 px-5 py-3 text-sm font-black text-white hover:bg-red-800">{deleteMode === 'account-only' ? 'Delete Only Account' : 'Delete Account + Linked Policies'}</button>
+      </div>
+    </ModalShell>}
   </section>;
 }
 
@@ -306,7 +364,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     setAmountError('');
     onSave(form, personalOnly ? [] : mergeNumbers);
   };
-  const personalFields = <section><SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Main party name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field><Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field><Field label="Mobile number"><input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="field" /></Field><Field label="Pin code"><input value={form.pinCode} onChange={(event) => update('pinCode', event.target.value)} placeholder="143001" className="field" /></Field><Field label="Full address (village / mohalla, P.O., district)" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="Village / Mohalla, Post Office, District" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field><Field label="Email ID (optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field><Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field></div></section>;
+  const personalFields = <section><SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field><Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field><Field label="Mobile Number"><input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="field" /></Field><Field label="Pin Code"><input value={form.pinCode} onChange={(event) => update('pinCode', event.target.value)} placeholder="143001" className="field" /></Field><Field label="Full Address" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="Village / Mohalla, Post Office, District" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field><Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field><Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field></div></section>;
   const policyFields = <section><SectionHeading number="02" title="Link / add policies" text="Merge existing policies or add new policy details under this family." /><button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Merge Existing Policies {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>{mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search available policies" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div><div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div></div>}<div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div><button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button></section>;
   const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
@@ -337,6 +395,14 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const selectedRecord = selectedKey ? allPolicies.find(({ policy }) => policy.number === selectedKey) ?? null : null;
   const lapsedRecords = allPolicies.filter(({ policy }) => policyIsLapsed(policy));
   const selectedLapsedRecord = selectedLapsedKey ? lapsedRecords.find(({ customer, policy }) => `${customer.id}:${policy.number}` === selectedLapsedKey) ?? null : null;
+  useEffect(() => {
+    if (selectedLapsedKey && !selectedLapsedRecord) {
+      setSelectedLapsedKey(null);
+      setIsLapsedView(false);
+      setStatus('all');
+      onPageChange?.(null);
+    }
+  }, [onPageChange, selectedLapsedKey, selectedLapsedRecord]);
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
     return allPolicies.filter(({ customer, policy }) => {
@@ -405,14 +471,13 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
           lpd: row.nextDue || existingPolicy?.lpd || '',
           premium: row.basicPremium.trim() && Number.isFinite(premium) ? premium : existingPolicy?.premium ?? 0,
           mobile: row.mobile || existingPolicy?.mobile || '',
+          status: 'Lapsed',
         };
         if (existingPolicy && existingCustomer) {
           existingCustomer.policies = existingCustomer.policies.map((item) => item.number === row.number ? policy : item);
           return;
         }
-        const target = next.find((customer) => customer.name.trim().toLowerCase() === row.holderName.trim().toLowerCase());
-        if (target) target.policies.push(policy);
-        else next.push({
+        next.push({
           id: `family-lapsed-${now}-${index}-${row.number}`,
           name: row.holderName,
           phone: row.mobile,
@@ -508,9 +573,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
         onUpdate((current) => {
           const next = current.map((customer) => ({ ...customer, policies: [...customer.policies] }));
           policies.forEach((importedPolicy, policyIndex) => {
-            const existing = next.find((customer) => customer.name.trim().toLowerCase() === importedPolicy.holderName?.trim().toLowerCase());
-            if (existing) existing.policies.push(importedPolicy);
-            else next.push({
+            next.push({
               id: `family-import-${Date.now()}-${start + policyIndex}-${importedPolicy.number}`,
               name: importedPolicy.holderName || 'Policyholder',
               phone: importedPolicy.mobile || '',
@@ -557,7 +620,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     }
   };
 
-  if (selectedLapsedRecord) return <LapsedPolicyDetailPage customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} />;
+  if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
   if (isLapsedView) return <section>
     <button onClick={() => { setIsLapsedView(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-red-600">Policy recovery</p><h2 className="text-2xl font-black tracking-tight text-slate-950">Lapsed Policies</h2><p className="mt-1 text-sm text-slate-500">{lapsedRecords.length} lapsed policies</p></div><button onClick={() => setIsLapsedImportOpen(true)} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><UploadCloud size={16} />Import Lapsed List</button></div>
@@ -603,6 +666,8 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
 }
 
 function policyIsLapsed(policy: Policy) {
+  if (policy.status === 'Lapsed') return true;
+  if (policy.status === 'Inforce') return false;
   const due = policy.nextDue || policy.lpd || policy.doc;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return false;
   return currentDate() > addMonthsPreservingDay(due, 6);
@@ -621,16 +686,33 @@ function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => vo
   </article>;
 }
 
-function LapsedPolicyDetailPage({ customer, policy, onBack }: { customer: Customer; policy: Policy; onBack: () => void }) {
+function LapsedPolicyDetailPage({ customers, customer, policy, onBack, onUpdate, onToast, onStartTransaction, onPageChange }: { customers: Customer[]; customer: Customer; policy: Policy; onBack: () => void; onUpdate: UpdateCustomers; onToast: (message: string) => void; onStartTransaction: ViewProps['onStartTransaction']; onPageChange?: PolicyPageChange }) {
+  const [isEditing, setIsEditing] = useState(false);
   const calculation = calculateLapsedRevival(policy);
   const mode = modeCodes[policy.mode] || policy.mode || '—';
   const mobile = policy.mobile || customer.phone || '';
+  const backFromEdit = () => {
+    setIsEditing(false);
+    onPageChange?.('Lapsed Policy Details', onBack);
+  };
+  if (isEditing) return <PolicyFormPage customers={customers} policy={policy} family={customer} onCancel={backFromEdit} onSave={(updatedPolicy) => {
+    onUpdate((current) => current.map((item) => item.id === customer.id
+      ? { ...item, policies: item.policies.map((existing) => existing.number === policy.number ? updatedPolicy : existing) }
+      : item));
+    setIsEditing(false);
+    onToast('Policy updated.');
+    onPageChange?.('Lapsed Policy Details', onBack);
+  }} />;
   return <section className="space-y-5">
     <button onClick={onBack} className="inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Lapsed Policies</button>
     <div className="rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.3)]">
-      <p className="text-xs font-black uppercase tracking-[0.18em] text-blue-100">Lapsed Policy Details</p>
-      <h2 className="mt-1 text-2xl font-black">{policy.holderName || customer.name}</h2>
-      <p className="mt-1 font-mono text-sm font-bold">Policy No. {policy.number}</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><p className="text-xs font-black uppercase tracking-[0.18em] text-blue-100">Lapsed Policy Details</p><h2 className="mt-1 text-2xl font-black">{policy.holderName || customer.name}</h2><p className="mt-1 font-mono text-sm font-bold">Policy No. {policy.number}</p></div>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={() => { setIsEditing(true); onPageChange?.('Edit Policy', backFromEdit); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-xs font-black text-white hover:bg-white/20"><Pencil size={14} />Edit Policy</button>
+          <button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#FFD700] px-4 text-xs font-black text-[#003399] hover:bg-yellow-300"><ReceiptText size={14} />Revival / Pay-Out</button>
+        </div>
+      </div>
     </div>
     <section className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
       <h3 className="mb-4 text-lg font-black text-slate-950">Policy Information</h3>
