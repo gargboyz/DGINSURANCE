@@ -7,6 +7,7 @@ import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab } from '@/ManageTab';
 import { formatAccountDropdownLabel, isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 import { supabase } from '@/lib/supabaseClient';
 import {
   Activity,
@@ -29,7 +30,6 @@ import {
   MapPin,
   Phone,
   Plus,
-  Printer,
   Search,
   SlidersHorizontal,
   UploadCloud,
@@ -71,11 +71,15 @@ type CloudSyncStatus = 'syncing' | 'synced' | 'offline';
 const STORAGE_KEY = 'dg-insurance-customers';
 const MANAGE_STORAGE_KEY = 'dg-insurance-manage-data';
 const SYNC_UPDATED_AT_KEY = 'dg-insurance-sync-updated-at';
+const SMART_BALANCE_DEFAULT_KEY = 'dg-insurance-smart-balance-default';
 const LOGIN_IDENTIFIER_KEY = 'dg-insurance-last-login-identifier';
 const DAILY_LOGIN_DATE_KEY = 'dg-insurance-login-date';
 const CLOUD_STORE_KEY = 'main_advisor_state';
-const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
-const today = new Date().toISOString().slice(0, 10);
+const currentFinancialYearStart = (date: Date) => date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
+const FINANCIAL_YEARS = Array.from({ length: Math.max(2022, currentFinancialYearStart(new Date())) - 2022 + 1 }, (_, index) => {
+  const start = 2022 + index;
+  return `${start}-${String(start + 1).slice(-2)}`;
+});
 
 const seedCustomers: Customer[] = [
   {
@@ -198,13 +202,13 @@ function getPeriodDates(filter: FilterState) {
   const yearEnd = endOfYear(filter.financialYear);
   if (filter.period === 'custom') return { from: filter.from || yearStart, to: filter.to || yearEnd };
   if (filter.period === 'all') return { from: yearStart, to: yearEnd };
-  const base = new Date(`${today}T00:00:00`);
+  const base = new Date(`${toLocalDateString(new Date())}T00:00:00`);
   const from = new Date(base);
   const to = new Date(base);
   if (filter.period === 'yesterday') { from.setDate(from.getDate() - 1); to.setDate(to.getDate() - 1); }
   if (filter.period === 'weekly') from.setDate(from.getDate() - 6);
   if (filter.period === 'monthly') from.setDate(from.getDate() - 29);
-  return { from: from.toISOString().slice(0, 10) < yearStart ? yearStart : from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) > yearEnd ? yearEnd : to.toISOString().slice(0, 10) };
+  return { from: toLocalDateString(from), to: toLocalDateString(to) };
 }
 
 const accountKindsForPayment: Record<string, AccountKind[]> = {
@@ -298,7 +302,24 @@ function App() {
   const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
   const [ledgerCustomerId, setLedgerCustomerId] = useState<string | null>(null);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
-  const [filter, setFilter] = useState<FilterState>({ financialYear: '2026-27', period: 'all', from: '', to: '' });
+  const [filter, setFilter] = useState<FilterState>(() => {
+    try {
+      const saved = localStorage.getItem(SMART_BALANCE_DEFAULT_KEY);
+      if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (typeof parsed === 'object' && parsed !== null && 'financialYear' in parsed && 'period' in parsed
+          && typeof parsed.financialYear === 'string' && /^\d{4}-\d{2}$/.test(parsed.financialYear)
+          && ['all', 'today', 'yesterday', 'weekly', 'monthly', 'custom'].includes(String(parsed.period))
+          && 'from' in parsed && typeof parsed.from === 'string' && 'to' in parsed && typeof parsed.to === 'string') {
+          return parsed as FilterState;
+        }
+      }
+    } catch (error) {
+      console.error('Unable to load the saved Smart Balance period.', error);
+    }
+    const start = currentFinancialYearStart(new Date());
+    return { financialYear: `${start}-${String(start + 1).slice(-2)}`, period: 'all', from: '', to: '' };
+  });
   const [transactionType, setTransactionType] = useState<TransactionType | null>(null);
   const [transactionQuery, setTransactionQuery] = useState('');
   const [selectedTransactionCustomerId, setSelectedTransactionCustomerId] = useState<string | null>(null);
@@ -641,6 +662,15 @@ function App() {
   const netBalance = totals.payin - totals.payout;
   const monthDuePremium = monthDuePolicies.reduce((sum, { policy }) => sum + policy.premium, 0);
   const monthTransactionTotal = monthTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
+  const setSmartBalanceDefault = () => {
+    try {
+      localStorage.setItem(SMART_BALANCE_DEFAULT_KEY, JSON.stringify(filter));
+      setToast('Smart Balance default period saved on this device.');
+    } catch (error) {
+      console.error('Unable to save the Smart Balance default period.', error);
+      setToast('The Smart Balance default could not be saved. Check local storage permissions.');
+    }
+  };
   const profileCustomer = customers.find((customer) => customer.id === profileCustomerId) ?? null;
   const ledgerCustomer = customers.find((customer) => customer.id === ledgerCustomerId) ?? null;
   const transactionCustomer = customers.find((customer) => customer.id === selectedTransactionCustomerId) ?? null;
@@ -691,59 +721,6 @@ function App() {
     }
     const synced = await syncToCloud();
     setToast(synced ? 'Cloud sync completed.' : 'Cloud sync is unavailable. Changes remain saved locally.');
-  }, [syncToCloud]);
-
-  const clearAllCustomerData = useCallback(async () => {
-    const emptyCustomers: Customer[] = [];
-    const currentState = appStateRef.current;
-    const transactionIds = new Set(currentState.customers.flatMap((customer) => customer.transactions.map((transaction) => transaction.id)));
-    const taggedEntries = [
-      ...currentState.manageData.indirectEntries,
-      ...currentState.customers.flatMap((customer) => customer.indirectEntries ?? []),
-    ].filter((entry) => entry.tagType !== 'none' || entry.familyId || entry.policyNumber);
-    const taggedEntryIds = new Set(taggedEntries.map((entry) => entry.id));
-    const linkedLedgerIds = new Set([
-      ...[...transactionIds].map((id) => `account-entry-${id}`),
-      ...currentState.customers.flatMap((customer) => customer.transactions.map((transaction) => `legacy-${customer.id}-${transaction.id}`)),
-      ...[...taggedEntryIds].map((id) => `account-entry-${id}`),
-    ]);
-    const resetManageData: ManageData = {
-      ...currentState.manageData,
-      accountEntries: currentState.manageData.accountEntries.filter((entry) => !entry.id.startsWith('legacy-') && !linkedLedgerIds.has(entry.id)),
-      indirectEntries: currentState.manageData.indirectEntries.filter((entry) => !taggedEntryIds.has(entry.id)),
-    };
-    const snapshot = { customers: emptyCustomers, manageData: resetManageData };
-    appStateRef.current = snapshot;
-    previousPersistedStateRef.current = snapshot;
-    stateVersionRef.current += 1;
-    setCustomers(emptyCustomers);
-    setManageData(resetManageData);
-    setProfileCustomerId(null);
-    setLedgerCustomerId(null);
-    setSelectedTransactionCustomerId(null);
-    setTransactionType(null);
-    setSubPage(null);
-    if (syncTimerRef.current !== null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
-
-    const updatedAt = new Date().toISOString();
-    localUpdatedAtRef.current = updatedAt;
-    let localSaved = true;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(emptyCustomers));
-      localStorage.setItem(SYNC_UPDATED_AT_KEY, updatedAt);
-    } catch (error) {
-      localSaved = false;
-      console.error('Unable to persist the customer data reset locally.', error);
-    }
-
-    if (!cloudInitializedRef.current) {
-      localChangedDuringInitRef.current = true;
-      return { localSaved, cloudSynced: false };
-    }
-    return { localSaved, cloudSynced: await syncToCloud() };
   }, [syncToCloud]);
 
   const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
@@ -988,8 +965,15 @@ function App() {
             </section>
 
             <section className="mb-6 overflow-hidden rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7">
-              <div className="mb-7 flex items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="text-sm text-blue-100">{filter.period === 'all' ? `Financial year ${filter.financialYear}` : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)} view`} · {visibleTransactions.length} transactions</p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Filter</button></div>
-              {isFilterOpen && <div className="mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-slate-900 sm:grid-cols-2 lg:grid-cols-4"><label className="text-xs font-bold text-slate-500">Financial year<select value={filter.financialYear} onChange={(event) => setFilter((current) => ({ ...current, financialYear: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option>{FINANCIAL_YEARS[0]}</option>{FINANCIAL_YEARS.slice(1).map((year) => <option key={year}>{year}</option>)}</select></label><label className="text-xs font-bold text-slate-500">Time period<select value={filter.period} onChange={(event) => setFilter((current) => ({ ...current, period: event.target.value as DatePeriod }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="all">All (FY)</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="custom">Custom date</option></select></label>{filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">From date<input type="date" value={filter.from} onChange={(event) => setFilter((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">To date<input type="date" value={filter.to} onChange={(event) => setFilter((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}</div>}
+              <div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="flex flex-wrap items-center gap-x-2 text-sm text-blue-100"><span>{filter.period === 'all' ? `FY ${filter.financialYear}` : filter.period === 'custom' ? `Custom Date · ${filter.from || 'start'} to ${filter.to || 'end'}` : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`} · {visibleTransactions.length} transactions</span><button onClick={setSmartBalanceDefault} className="font-black text-[#FFD700] underline underline-offset-2 hover:text-yellow-200">Set Default</button></p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Select Period</button></div>
+              {isFilterOpen && <div className="mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-slate-900 sm:grid-cols-2"><label className="text-xs font-bold text-slate-500 sm:col-span-2">Select Period<select value={filter.period === 'all' ? `fy:${filter.financialYear}` : filter.period} onChange={(event) => {
+                const selected = event.target.value;
+                if (selected.startsWith('fy:')) setFilter((current) => ({ ...current, financialYear: selected.slice(3), period: 'all' }));
+                else setFilter((current) => ({ ...current, period: selected as DatePeriod }));
+              }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">
+                {FINANCIAL_YEARS.map((year) => <option key={year} value={`fy:${year}`}>{`FY ${year}`}</option>)}
+                <option value="today">Today</option><option value="yesterday">Yesterday</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="custom">Custom Date</option>
+              </select></label>{filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => setFilter((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => setFilter((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}</div>}
               <div className="grid gap-3 sm:grid-cols-3"><Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" /><Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" /><div className="rounded-2xl border-2 border-[#FFD700] shadow-[0_0_12px_rgba(250,204,21,0.35)] bg-white/10 p-4 ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">Net balance</span><CircleDollarSign size={18} className={netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'} /></div><p className={`text-xl font-black ${netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{netBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(netBalance))}</p><p className="mt-1 text-[11px] text-blue-100">{netBalance >= 0 ? 'Available with advisor' : 'Customer amount due'}</p></div></div>
             </section>
 
@@ -1015,9 +999,9 @@ function App() {
           setProfileCustomerId(null);
           setLedgerCustomerId(customerId);
           setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
-        }} onPageChange={handlePageChange} receiptSettings={manageData.settings} /></div>}
+        }} onPageChange={handlePageChange} /></div>}
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
-        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} onClearAllData={clearAllCustomerData} />}
+        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
@@ -1212,6 +1196,15 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
     if (Number.isNaN(stamp.getTime())) return formatDate(record.date);
     return `${formatDate(record.date)} · ${stamp.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
   };
+  const familyStatementRows: StatementRow[] = rows.map(({ record }) => ({
+    date: formatStamp(record),
+    party: record.kind === 'transaction' ? `${customer.name} · Policy ${record.transaction.policyNumber || '—'}` : `${customer.name} · ${record.entry.source}`,
+    description: record.kind === 'transaction'
+      ? `${record.transaction.type === 'payin' ? 'Pay-In' : 'Pay-Out'} · ${record.transaction.remarks}${record.transaction.paymentMethod ? ` · ${record.transaction.paymentMethod}` : ''}${record.transaction.referenceNote ? ` · ${record.transaction.referenceNote}` : ''}`
+      : `${record.entry.type === 'income' ? 'Indirect income' : 'Indirect expense'} · ${record.entry.source} · ${record.entry.accountName}${record.entry.note ? ` · ${record.entry.note}` : ''}`,
+    debit: record.direction === 'debit' ? record.amount : undefined,
+    credit: record.direction === 'credit' ? record.amount : undefined,
+  }));
   return <section className="family-ledger-statement">
     <button onClick={onBack} className="manage-print-hide mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to {customer.name}</button>
     <div className="ledger-summary mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-md sm:p-6">
@@ -1233,7 +1226,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
       <label className="flex-1 text-xs font-bold text-slate-500">Period<select value={period} onChange={(event) => setPeriod(event.target.value as typeof period)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="all">All Time</option><option value="this-month">This Month</option><option value="last-month">Last Month</option><option value="financial-year">Financial Year</option><option value="custom">Custom Date</option></select></label>
       {period === 'financial-year' && <label className="flex-1 text-xs font-bold text-slate-500">Financial Year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]">{FINANCIAL_YEARS.map((year) => <option key={year} value={year}>{`FY ${year}`}</option>)}</select></label>}
       {period === 'custom' && <><label className="flex-1 text-xs font-bold text-slate-500">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="flex-1 text-xs font-bold text-slate-500">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
-      <button onClick={() => window.print()} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-[#1E3A8A]"><Printer size={15} />Print Statement</button>
+      <StatementActions title={`${customer.name} Account Statement`} rows={familyStatementRows} totals={[{ label: 'Opening Balance', value: openingBalance }, { label: 'Total Credit', value: payinTotal }, { label: 'Total Debit', value: payoutTotal }, { label: 'Period Closing Balance', value: closingBalance }]} />
     </div>
     <div className="manage-print-hide mb-5 grid gap-3 sm:grid-cols-2">
       <button onClick={() => onStartTransaction('payin', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowDownToLine size={18} />Record Pay-In</button>

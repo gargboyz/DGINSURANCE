@@ -1,9 +1,8 @@
 import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { createPortal } from 'react-dom';
-import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Printer, Save, Trash2, X } from 'lucide-react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
-import { LICReceiptModal } from '@/LICReceiptModal';
+import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Save, Trash2 } from 'lucide-react';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 import { formatAccountDropdownLabel, type ManageData } from '@/manageData';
 
 export type PolicyPageChange = (title: string | null, onBack?: () => void) => void;
@@ -227,7 +226,6 @@ type PolicyProfileProps = {
   onToast: (message: string) => void;
   onPageChange?: PolicyPageChange;
   onStartTransaction?: (type: TransactionType, customerId?: string, policyNumber?: string) => void;
-  receiptSettings?: AdvisorSettings;
 };
 
 const normalizedModes: Record<string, string> = { Monthly: 'Monthly', MLY: 'Monthly', Quarterly: 'Quarterly', QLY: 'Quarterly', 'Half-yearly': 'Half-yearly', HLY: 'Half-yearly', Yearly: 'Yearly', YLY: 'Yearly' };
@@ -241,11 +239,10 @@ const todayIso = () => {
 type ScheduledInstallment = { number: number; dueDate: string; paid: boolean; transaction?: Transaction };
 type PolicyStatementEntry = { id: string; date: string; type: 'income' | 'expense'; category: string; amount: number; account: string; note: string };
 
-export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction, receiptSettings }: PolicyProfileProps) {
+export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction }: PolicyProfileProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [profilePage, setProfilePage] = useState<'installments' | 'indirect' | null>(null);
-  const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
-  const [unrecordedInstallment, setUnrecordedInstallment] = useState<ScheduledInstallment | null>(null);
+  const isLockedImport = manageData.importedPolicyBatches.some((batch) => batch.locked && batch.policyNumbers.includes(policy.number));
   const policyTransactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
   const paidTransactions = policyTransactions.filter((transaction) => transaction.type === 'payout').sort((first, second) => first.date.localeCompare(second.date));
   const scheduleMode = normalizedModes[policy.mode] || '';
@@ -317,6 +314,10 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
     onPageChange?.('Policy Profile', onBack);
   };
   const deletePolicy = () => {
+    if (isLockedImport) {
+      onToast('This policy belongs to a locked import list. Delete it only directly from the Supabase Dashboard.');
+      return;
+    }
     if (!window.confirm(`Delete policy ${policy.number}? Its linked transactions will also be removed.`)) return;
     const transactionIds = new Set(policyTransactions.map((transaction) => transaction.id));
     const linkedEntries = [...manageData.indirectEntries, ...(customer.indirectEntries ?? [])].filter((entry) => entry.policyNumber === policy.number
@@ -341,9 +342,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
 
   if (isEditing) return <PolicyFormPage customers={customers} policy={policy} family={customer} onCancel={backFromEdit} onSave={(updatedPolicy) => savePolicy(updatedPolicy)} />;
   if (profilePage === 'installments') return <>
-    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} onPrintReceipt={(installment) => installment.transaction ? setReceiptTransaction(installment.transaction) : setUnrecordedInstallment(installment)} />
-    {receiptTransaction && <LICReceiptModal customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
-    {unrecordedInstallment && <FupBasedInstallmentPrintModal customer={customer} policy={policy} installment={unrecordedInstallment} fupDate={fupDate} onClose={() => setUnrecordedInstallment(null)} />}
+    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} fupDate={fupDate} />
   </>;
   if (profilePage === 'indirect') return <PolicyIndirectPage customer={customer} policy={policy} entries={statementEntries} income={indirectIncome} expenses={indirectExpenses} net={indirectNet} manageData={manageData} onBack={backToProfile} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />;
 
@@ -354,7 +353,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
         <div className="flex flex-wrap gap-2">
           {onStartTransaction && <button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white"><ArrowUpFromLine size={15} />Record Pay-Out</button>}
           <button onClick={() => { setIsEditing(true); onPageChange?.('Edit Policy', backFromEdit); }} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 py-2.5 text-xs font-black text-[#003399]"><Pencil size={15} />Edit</button>
-          <button onClick={deletePolicy} className="inline-flex items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-4 py-2.5 text-xs font-black text-red-700"><Trash2 size={15} />Delete Policy</button>
+          <button onClick={deletePolicy} disabled={isLockedImport} title={isLockedImport ? 'Locked — delete only from the Supabase Dashboard' : 'Delete policy'} className="inline-flex items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-4 py-2.5 text-xs font-black text-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />{isLockedImport ? 'Locked Policy' : 'Delete Policy'}</button>
         </div>
       </div>
       <div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-3 lg:grid-cols-4">
@@ -396,7 +395,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   </section>;
 }
 
-function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, onPrintReceipt }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; onPrintReceipt: (installment: ScheduledInstallment) => void }) {
+function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, fupDate }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; fupDate: string }) {
   const today = todayIso();
   const hasDoc = isIsoDate(policy.doc);
   return <section className="space-y-5">
@@ -414,12 +413,21 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
       <div className="divide-y divide-slate-100">{schedule.map((installment) => {
         const status = installment.paid ? 'PAID' : installment.dueDate < today ? 'Overdue / Lapsed' : 'Upcoming';
         const statusClass = installment.paid ? 'bg-emerald-50 text-emerald-700' : installment.dueDate < today ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800';
+        const premium = installment.transaction?.premiumAmount ?? policy.premium;
+        const receiptRows: StatementRow[] = [{
+          date: installment.transaction?.date ? displayDate(installment.transaction.date) : displayDate(installment.dueDate),
+          party: `${policy.holderName || customer.name} · Policy ${policy.number}`,
+          description: installment.transaction
+            ? `Installment ${installment.number} · Transaction ${installment.transaction.transactionId || installment.transaction.id} · ${installment.transaction.receiptType || 'LIC Pay-Out'} · ${installment.transaction.remarks} · Installment premium ${currency(policy.premium)} · Premium ${currency(installment.transaction.premiumAmount ?? policy.premium)} · Late fee ${currency(installment.transaction.lateFee ?? 0)} · Extra charges ${currency(installment.transaction.extraCharges ?? 0)} · Discount ${currency(installment.transaction.discountAmount ?? 0)} · GST ${currency(installment.transaction.taxGst ?? 0)} · Due ${displayDate(installment.transaction.dueFrom || '')} to ${displayDate(installment.transaction.dueTo || '')} · ${installment.transaction.paymentMethod || 'Payment method not recorded'}${installment.transaction.referenceNote ? ` · ${installment.transaction.referenceNote}` : ''}`
+            : `Installment ${installment.number} · Scheduled due date ${displayDate(installment.dueDate)} · Installment premium ${currency(policy.premium)} · PAID based on current FUP ${displayDate(fupDate)}. This FUP-derived record is not an original LIC transaction receipt.`,
+          amount: installment.transaction?.amount ?? policy.premium,
+        }];
         return <div key={installment.number} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[1.2fr_1fr_1fr_auto]">
           <span><span className="block text-sm font-black text-slate-900">Installment {installment.number}</span><span className="mt-1 block text-xs text-slate-500">Due {displayDate(installment.dueDate)} · {mode}</span><span className="mt-1 block text-xs font-bold text-slate-700 sm:hidden">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</span></span>
           <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</strong>
           <span className={`hidden w-fit rounded-full px-3 py-1 text-[10px] font-black sm:inline-flex ${statusClass}`}>{status}</span>
           {installment.paid
-            ? <button onClick={() => onPrintReceipt(installment)} className="inline-flex items-center justify-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white"><Printer size={14} />Print Receipt</button>
+            ? <StatementActions title={`Installment Receipt · Policy ${policy.number} · #${installment.number}`} rows={receiptRows} totals={[{ label: 'Installment Amount', value: installment.transaction?.amount ?? premium }]} />
             : <span className="flex flex-col items-end gap-2 sm:flex-row sm:items-center"><span className={`w-fit rounded-full px-3 py-1 text-[10px] font-black sm:hidden ${statusClass}`}>{status}</span><button onClick={onRecordPayment} className="rounded-lg border-2 border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Record Payment</button></span>}
         </div>;
       })}</div>
@@ -436,6 +444,14 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
   const [accountId, setAccountId] = useState(manageData.accounts[0]?.id ?? 'cash');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const policyStatementRows: StatementRow[] = entries.map((entry) => ({
+    date: displayDate(entry.date),
+    party: `${customer.name} · Policy ${policy.number}`,
+    description: `Indirect ${entry.type === 'income' ? 'income' : 'expense / discount'} · ${entry.category} · ${entry.account}${entry.note ? ` · ${entry.note}` : ''}`,
+    amount: entry.amount,
+    debit: entry.type === 'expense' ? entry.amount : undefined,
+    credit: entry.type === 'income' ? entry.amount : undefined,
+  }));
 
   const saveEntry = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -504,7 +520,7 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
     <section className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-5">
         <div><h3 className="text-lg font-black text-slate-950">Policy Income &amp; Expense Statement</h3><p className="mt-1 text-xs text-slate-500">{entries.length} entries · chronological</p></div>
-        <button onClick={() => window.print()} className="manage-print-hide inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={15} />Print Statement</button>
+        <div className="manage-print-hide"><StatementActions title={`Policy Ledger · ${policy.number}`} rows={policyStatementRows} totals={[{ label: 'Total Income', value: income }, { label: 'Total Expenses / Discounts', value: expenses }, { label: 'Closing Net Profit / Loss', value: net }]} /></div>
       </div>
       <div className="manage-print-table overflow-x-auto"><table className="w-full min-w-[700px] text-left text-xs">
         <thead className="bg-blue-50 text-[#003399]"><tr><th className="px-4 py-3 font-black">Date</th><th className="px-4 py-3 font-black">Type</th><th className="px-4 py-3 font-black">Category / Note</th><th className="px-4 py-3 font-black">Payment Account</th><th className="px-4 py-3 text-right font-black">Amount (₹)</th></tr></thead>
@@ -529,25 +545,6 @@ function PolicySubPageHeading({ title, customer, policy, onBack }: { title: stri
 
 function SummaryBadge({ label, value, color = 'text-slate-950' }: { label: string; value: string | number; color?: string }) {
   return <span className="flex min-h-16 flex-col justify-center rounded-xl bg-slate-50 px-3 py-2"><span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{label}</span><strong className={`mt-1 break-words text-sm font-black ${color}`}>{value}</strong></span>;
-}
-
-function FupBasedInstallmentPrintModal({ customer, policy, installment, fupDate, onClose }: { customer: Customer; policy: Policy; installment: ScheduledInstallment; fupDate: string; onClose: () => void }) {
-  return createPortal(<div id="policy-installment-print-portal">
-    <div className="policy-installment-print-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-      <article className="policy-installment-print-dialog w-full max-w-xl rounded-2xl border-2 border-[#003399] bg-white p-6 shadow-2xl sm:p-8">
-        <div className="policy-installment-print-actions mb-5 flex items-center justify-between gap-3"><h2 className="text-lg font-black text-[#003399]">Print Installment Record</h2><button onClick={onClose} aria-label="Close installment record" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button></div>
-        <div className="space-y-4 text-sm text-slate-900">
-          <div className="border-b-2 border-[#003399] pb-3 text-center"><p className="text-xs font-black uppercase tracking-widest text-[#003399]">Policy Installment Record</p><p className="mt-1 font-mono font-black">Policy No. {policy.number}</p><p className="font-bold">{policy.holderName || customer.name}</p></div>
-          <p><strong>Installment:</strong> {installment.number}</p>
-          <p><strong>Scheduled Due Date:</strong> {displayDate(installment.dueDate)}</p>
-          <p><strong>Premium Amount:</strong> {currency(policy.premium)}</p>
-          <p><strong>Status:</strong> PAID based on the current FUP ({displayDate(fupDate)}).</p>
-          <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">This FUP-derived record is not an original LIC transaction receipt. No recorded payment date, payment method, or transaction reference is available for this installment.</p>
-        </div>
-        <div className="policy-installment-print-actions mt-6 flex justify-end"><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Printer size={15} />Print Receipt</button></div>
-      </article>
-    </div>
-  </div>, document.body);
 }
 
 function Detail({ label, value }: { label: string; value: string }) {

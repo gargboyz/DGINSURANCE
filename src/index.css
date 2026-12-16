@@ -437,6 +437,64 @@ button {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
+}
+
+.statement-print-root {
+  display: none;
+}
+
+@media print {
+  body.statement-export-print > *:not(.statement-print-root) {
+    display: none !important;
+  }
+
+  body.statement-export-print > .statement-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    padding: 8mm !important;
+    color: #0f172a !important;
+    background: #fff !important;
+    font: 10pt Arial, sans-serif !important;
+  }
+
+  .statement-print-root h1 {
+    margin: 0 0 4mm;
+    color: #003399;
+    font-size: 18pt;
+  }
+
+  .statement-print-root table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+  }
+
+  .statement-print-root th,
+  .statement-print-root td {
+    border: 1px solid #94a3b8;
+    padding: 2mm;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .statement-print-root th {
+    color: #003399;
+    background: #eff6ff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .statement-print-root tr {
+    break-inside: avoid;
+  }
+
+  .statement-print-total {
+    display: flex;
+    justify-content: space-between;
+    margin: 2mm 0;
+  }
 
   #printable-lic-receipt .lic-receipt-table {
     display: table !important;

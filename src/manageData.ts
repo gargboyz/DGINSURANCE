@@ -1,4 +1,4 @@
-import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type IndirectEntry } from '@/appTypes';
+import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type IndirectEntry, type Policy } from '@/appTypes';
 
 const STORAGE_KEY = 'dg-insurance-manage-data';
 const defaultExpenseCategories = ['Printing & Stationery', 'Fuel/Travel', 'Refreshment', 'Mobile/Internet', 'Office Maintenance'];
@@ -30,6 +30,15 @@ export type AccountLedgerEntry = {
   description: string;
   statementBalance?: number;
 };
+export type ImportedPolicyBatch = {
+  id: string;
+  kind: 'master' | 'lapsed';
+  label: string;
+  importedAt: string;
+  policyNumbers: string[];
+  previousPolicies: { customerId: string; policy: Policy }[];
+  locked: boolean;
+};
 export type ManageData = {
   accounts: FinancialAccount[];
   accountEntries: AccountLedgerEntry[];
@@ -37,6 +46,7 @@ export type ManageData = {
   expenseCategories: string[];
   incomeCategories: string[];
   settings: AdvisorSettings;
+  importedPolicyBatches: ImportedPolicyBatch[];
 };
 
 const accountKinds: AccountKind[] = ['cash', 'bank', 'credit-card', 'debit-card', 'upi'];
@@ -73,6 +83,16 @@ export function normalizeManageData(value: unknown, customers: Customer[]): Mana
   if (accountEntries.length !== value.accountEntries.length) return null;
   const indirectEntries = value.indirectEntries.filter((entry): entry is IndirectEntry => isRecord(entry) && typeof entry.id === 'string' && (entry.type === 'income' || entry.type === 'expense') && typeof entry.date === 'string' && typeof entry.amount === 'number' && Number.isFinite(entry.amount) && entry.amount >= 0 && typeof entry.source === 'string' && typeof entry.accountId === 'string' && typeof entry.accountName === 'string' && (entry.tagType === 'none' || entry.tagType === 'family' || entry.tagType === 'policy') && (entry.familyId === undefined || typeof entry.familyId === 'string') && (entry.policyNumber === undefined || typeof entry.policyNumber === 'string') && (entry.linkedTransactionId === undefined || typeof entry.linkedTransactionId === 'string') && (entry.note === undefined || typeof entry.note === 'string'));
   if (indirectEntries.length !== value.indirectEntries.length) return null;
+  const savedBatches = value.importedPolicyBatches ?? [];
+  if (!Array.isArray(savedBatches) || savedBatches.some((batch) => !isRecord(batch)
+    || typeof batch.id !== 'string'
+    || (batch.kind !== 'master' && batch.kind !== 'lapsed')
+    || typeof batch.label !== 'string'
+    || typeof batch.importedAt !== 'string'
+    || !Array.isArray(batch.policyNumbers) || batch.policyNumbers.some((number) => typeof number !== 'string')
+    || typeof batch.locked !== 'boolean'
+    || !Array.isArray(batch.previousPolicies)
+    || batch.previousPolicies.some((item) => !isRecord(item) || typeof item.customerId !== 'string' || !isRecord(item.policy) || typeof item.policy.number !== 'string'))) return null;
   const accountIds = new Set([cashAccount.id, ...accounts.map((account) => account.id)]);
   if (accountEntries.some((entry) => !accountIds.has(entry.accountId)) || indirectEntries.some((entry) => !accountIds.has(entry.accountId))) return null;
   const linkedEntries = customers.flatMap((customer) => customer.indirectEntries ?? []);
@@ -85,6 +105,7 @@ export function normalizeManageData(value: unknown, customers: Customer[]): Mana
     expenseCategories: Array.isArray(value.expenseCategories) ? value.expenseCategories.filter((item): item is string => typeof item === 'string') : defaultExpenseCategories,
     incomeCategories: Array.isArray(value.incomeCategories) ? value.incomeCategories.filter((item): item is string => typeof item === 'string') : defaultIncomeCategories,
     settings: settings as AdvisorSettings,
+    importedPolicyBatches: savedBatches as ImportedPolicyBatch[],
   };
 }
 
@@ -116,6 +137,7 @@ export function loadManageData(customers: Customer[]): ManageData {
     expenseCategories: defaultExpenseCategories,
     incomeCategories: defaultIncomeCategories,
     settings: defaultAdvisorSettings,
+    importedPolicyBatches: [],
   };
 }
 

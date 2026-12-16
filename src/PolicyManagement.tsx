@@ -24,17 +24,16 @@ import {
 import * as XLSX from 'xlsx';
 import { Capacitor } from '@capacitor/core';
 import { Contacts } from '@capacitor/contacts';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { FilePasswordModal } from '@/lib/FilePasswordModal';
-import { isRecord, type ManageData } from '@/manageData';
+import { isRecord, type ImportedPolicyBatch, type ManageData } from '@/manageData';
 import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
 type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
 type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
-type ClearDataResult = { localSaved: boolean; cloudSynced: boolean };
-type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings; onClearAllData?: () => Promise<ClearDataResult> };
+type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
 type FamilyForm = { name: string; relation: string; address: string; district: string; tehsil: string; pinCode: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
@@ -83,6 +82,7 @@ const punjabPostOffices: PostOffice[] = [
 ];
 const currentDate = () => new Date().toISOString().slice(0, 10);
 const formatShortDate = (value: string) => value ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${value}T00:00:00`)) : '—';
+const isLockedImportedPolicy = (manageData: ManageData, policyNumber: string) => manageData.importedPolicyBatches.some((batch) => batch.locked && batch.policyNumbers.includes(policyNumber));
 const addressOf = (customer: Customer) => [customer.address || customer.city, customer.tehsil, customer.district].filter(Boolean).join(', ') || 'Address not added';
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
@@ -178,7 +178,7 @@ function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string):
   return next;
 }
 
-export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: ViewProps) {
+export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onOpenLedger, onPageChange }: ViewProps) {
   const [query, setQuery] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [profileId, setProfileId] = useState<string | null>(null);
@@ -206,7 +206,12 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
 
   const profileCustomer = accountCustomers.find((customer) => customer.id === profileId) ?? null;
   const deleteAccount = (customer: Customer, selectedPolicyNumbers: string[]) => {
-    const policyNumbers = new Set(selectedPolicyNumbers);
+    const lockedNumbers = new Set(selectedPolicyNumbers.filter((number) => isLockedImportedPolicy(manageData, number)));
+    const policyNumbers = new Set(selectedPolicyNumbers.filter((number) => !lockedNumbers.has(number)));
+    if (selectedPolicyNumbers.length && !policyNumbers.size) {
+      onToast('Locked imported policies cannot be deleted inside the app. Delete them only directly from the Supabase Dashboard.');
+      return;
+    }
     if (!policyNumbers.size) {
       onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, accountHidden: true } : item));
       onToast(`Account ${customer.name} was removed. Its policies remain in the Policy List.`);
@@ -243,13 +248,15 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
       }));
       onToast(deleteCustomer
         ? `Account ${customer.name} and its linked policies were deleted.`
-        : `Account ${customer.name} was removed; unselected policies remain in the Policy List.`);
+        : lockedNumbers.size
+          ? `Account ${customer.name} was removed; locked imported policies were preserved in the Policy List.`
+          : `Account ${customer.name} was removed; unselected policies remain in the Policy List.`);
     }
     setProfileId(null);
     onPageChange?.(null);
   };
   useEffect(() => { if (profileId && !accountCustomers.some((customer) => customer.id === profileId)) setProfileId(null); }, [accountCustomers, profileId]);
-  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} receiptSettings={receiptSettings} />;
+  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} />;
   return <section>
     <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div></div>
     <div className="relative mb-4"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-12 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
@@ -267,7 +274,7 @@ function FamilyCard({ customer, onOpen }: { customer: Customer; onOpen: () => vo
   return <article className="rounded-2xl border-2 border-[#003399] bg-white p-2.5 shadow-sm transition hover:shadow-md sm:p-3"><button onClick={onOpen} className="flex w-full items-center gap-2.5 text-left"><Avatar customer={customer} size="sm" /><span className="flex min-w-0 flex-1 items-center gap-2.5"><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-950">{customer.name}</span><span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500"><Phone size={11} />{customer.phone || 'No mobile added'}</span><span className="mt-0.5 flex items-start gap-1.5 text-[11px] text-slate-500"><MapPin size={11} className="mt-0.5 shrink-0" /><span className="line-clamp-1">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></span></span><ChevronRight size={16} className="shrink-0 text-slate-300" /></span></button></article>;
 }
 
-function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onOpenLedger, onPageChange, receiptSettings }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings }) {
+function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onOpenLedger, onPageChange }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
@@ -312,7 +319,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     onDeleteAccount(customer, deleteMode === 'account-and-policies' ? deletePolicyNumbers : []);
     setShowDeleteAccount(false);
   };
-  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
+  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} />;
   if (showAddPolicy) return <PolicyFormPage customers={customers} family={customer} onCancel={returnToFamily} onSave={(policy) => {
     onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, policies: [...item.policies.filter((existing) => existing.number !== policy.number), policy] } : item));
     setShowAddPolicy(false);
@@ -582,7 +589,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
 
-export function PolicyListView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onPageChange, receiptSettings, onClearAllData }: ViewProps) {
+export function PolicyListView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onPageChange }: ViewProps) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
   const [mode, setMode] = useState('all');
@@ -593,7 +600,6 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
-  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [isLapsedView, setIsLapsedView] = useState(false);
@@ -659,6 +665,10 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const importLapsedPolicies = (rows: LapsedImportRow[]) => {
     const now = Date.now();
     const uniqueRows = [...new Map(rows.map((row) => [row.number, row])).values()];
+    const previousPolicies: ImportedPolicyBatch['previousPolicies'] = uniqueRows.flatMap((row) => {
+      const existing = allPolicies.find(({ policy }) => policy.number === row.number);
+      return existing ? [{ customerId: existing.customer.id, policy: existing.policy }] : [];
+    });
     const currentNumbers = new Set(allPolicies.map(({ policy }) => policy.number));
     const added = uniqueRows.filter((row) => !currentNumbers.has(row.number)).length;
     const updated = uniqueRows.length - added;
@@ -707,6 +717,18 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       });
       return next;
     });
+    onManageDataUpdate((current) => ({
+      ...current,
+      importedPolicyBatches: [...current.importedPolicyBatches, {
+        id: `lapsed-import-${now}`,
+        kind: 'lapsed',
+        label: 'Lapsed Import',
+        importedAt: new Date(now).toISOString(),
+        policyNumbers: uniqueRows.map((row) => row.number),
+        previousPolicies,
+        locked: false,
+      }],
+    }));
     setIsLapsedImportOpen(false);
     onToast(`Lapsed list import complete: ${added} added, ${updated} updated.`);
   };
@@ -811,30 +833,23 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       processed += batch.invalidRows.length;
       reportProgress(processed, total);
     }
+    if (additions.length) {
+      const importedAt = new Date().toISOString();
+      onManageDataUpdate((current) => ({
+        ...current,
+        importedPolicyBatches: [...current.importedPolicyBatches, {
+          id: `master-import-${Date.now()}`,
+          kind: 'master',
+          label: 'Active / Master Import',
+          importedAt,
+          policyNumbers: additions.map(({ row }) => row.number),
+          previousPolicies: [],
+          locked: false,
+        }],
+      }));
+    }
     return { added: additions.length, duplicates, invalidRows };
   };
-  const clearAllData = async () => {
-    if (!onClearAllData) return;
-    const result = await onClearAllData();
-    setIsResetConfirmOpen(false);
-    setQuery('');
-    setStatus('all');
-    setMode('all');
-    setPlan('all');
-    setDateType('fup');
-    setFromDate('');
-    setToDate('');
-    setIsSearchOpen(false);
-    setIsFilterOpen(false);
-    if (!result.localSaved) {
-      onToast('Customer data was cleared, but local storage could not be updated. Check browser storage permissions.');
-    } else if (result.cloudSynced) {
-      onToast('Family, policy, and linked ledger data were cleared and synced to Supabase.');
-    } else {
-      onToast('Customer data was cleared locally. Cloud sync is unavailable; it will retry when connected.');
-    }
-  };
-
   if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
   if (isLapsedView) return <section>
     <button onClick={() => { setIsLapsedView(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
@@ -843,11 +858,11 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     <div className="space-y-3">{filteredLapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!filteredLapsedRecords.length && <EmptyState icon={<FileText size={28} />} title={lapsedRecords.length ? 'No lapsed policies match your search' : 'No lapsed policies found'} text={lapsedRecords.length ? 'Try another policy number or customer name.' : 'Import a lapsed list or check policy FUP dates.'} />}</div>
     {isLapsedImportOpen && <LapsedPolicyImportModal onClose={() => setIsLapsedImportOpen(false)} onImport={importLapsedPolicies} />}
   </section>;
-  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
+  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="flex flex-wrap gap-2">{onClearAllData && <button onClick={() => setIsResetConfirmOpen(true)} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-3 text-xs font-black text-red-700 transition hover:bg-red-50 sm:px-4">Reset / Clear All Demo &amp; Imported Policies</button>}<button onClick={openLapsedPolicies} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white transition hover:bg-[#1E3A8A]"><FileText size={16} />Lapsed Policies</button><button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div></div>
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="flex flex-wrap gap-2"><button onClick={openLapsedPolicies} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white transition hover:bg-[#1E3A8A]"><FileText size={16} />Lapsed Policies</button><button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div></div>
     <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <SummaryCount label="Total Policies" value={allPolicies.length} />
@@ -874,10 +889,6 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     <div className="space-y-3">{filtered.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => openProfile(record)} />)}{!filtered.length && <EmptyState icon={<FileText size={28} />} title="No policies match these filters" text="Try changing the search or filters, or add a new policy." />}</div>
     <button onClick={openAdd} aria-label="Add New Policy" title="Add New Policy" className="fixed bottom-24 right-5 z-20 grid h-14 w-14 place-items-center rounded-full border-2 border-[#FFD700] bg-[#003399] text-white shadow-[0_0_16px_rgba(250,204,21,0.5)] transition hover:scale-105 hover:bg-[#1E3A8A] sm:right-8"><Plus size={27} /></button>
     {isImportOpen && <PolicyImportModal onClose={() => setIsImportOpen(false)} onImport={importPolicies} />}
-    {isResetConfirmOpen && <ModalShell title="Reset / Clear All Demo & Imported Policies" eyebrow="Permanent data reset" onClose={() => setIsResetConfirmOpen(false)}>
-      <p className="text-sm leading-6 text-slate-700">This will permanently remove every family account, policy, customer transaction, and related family/policy-tagged ledger entry from this device and the connected Supabase store. Account definitions, settings, untagged Manage entries, and unrelated ledger entries will be retained.</p>
-      <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end"><button onClick={() => setIsResetConfirmOpen(false)} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button onClick={() => void clearAllData()} className="rounded-xl bg-red-700 px-5 py-3 text-sm font-black text-white hover:bg-red-800">Clear Family &amp; Policy Data</button></div>
-    </ModalShell>}
   </section>;
 }
 
@@ -905,6 +916,7 @@ function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => vo
 function LapsedPolicyDetailPage({ customers, customer, policy, manageData, onManageDataUpdate, onBack, onUpdate, onToast, onStartTransaction, onPageChange }: { customers: Customer[]; customer: Customer; policy: Policy; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onUpdate: UpdateCustomers; onToast: (message: string) => void; onStartTransaction: ViewProps['onStartTransaction']; onPageChange?: PolicyPageChange }) {
   const [isEditing, setIsEditing] = useState(false);
   const calculation = calculateLapsedRevival(policy);
+  const isLockedImport = isLockedImportedPolicy(manageData, policy.number);
   const mode = modeCodes[policy.mode] || policy.mode || '—';
   const mobile = policy.mobile || customer.phone || '';
   const backFromEdit = () => {
@@ -912,6 +924,10 @@ function LapsedPolicyDetailPage({ customers, customer, policy, manageData, onMan
     onPageChange?.('Lapsed Policy Details', onBack);
   };
   const deletePolicy = () => {
+    if (isLockedImport) {
+      onToast('This policy belongs to a locked import list. Delete it only directly from the Supabase Dashboard.');
+      return;
+    }
     if (!window.confirm('Are you sure you want to delete this lapsed policy?')) return;
     const policyTransactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
     const transactionIds = new Set(policyTransactions.map((transaction) => transaction.id));
@@ -950,7 +966,7 @@ function LapsedPolicyDetailPage({ customers, customer, policy, manageData, onMan
         <div className="flex flex-wrap gap-2">
           <button onClick={() => { setIsEditing(true); onPageChange?.('Edit Policy', backFromEdit); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-xs font-black text-white hover:bg-white/20"><Pencil size={14} />Edit Policy</button>
           <button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#FFD700] px-4 text-xs font-black text-[#003399] hover:bg-yellow-300"><ReceiptText size={14} />Revival / Pay-Out</button>
-          <button onClick={deletePolicy} className="inline-flex h-10 items-center px-2 text-xs font-black text-red-200 underline decoration-red-300 underline-offset-4 hover:text-white">Delete</button>
+          <button onClick={deletePolicy} disabled={isLockedImport} title={isLockedImport ? 'Locked — delete only from the Supabase Dashboard' : 'Delete policy'} className="inline-flex h-10 items-center px-2 text-xs font-black text-red-200 underline decoration-red-300 underline-offset-4 hover:text-white disabled:cursor-not-allowed disabled:opacity-50">{isLockedImport ? 'Locked' : 'Delete'}</button>
         </div>
       </div>
     </div>
@@ -1484,7 +1500,10 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
     doc,
     nextDue: normalizeFupDate(fupValue, doc),
     mode: normalizePolicyMode(text(['mode', 'frequency', 'paymentmode', 'mod'])) || 'YLY',
-    basicPremium: normalizeImportAmount(text(['instprem', 'basicpremium', 'basicprem', 'premium', 'installmentpremium'])),
+    basicPremium: normalizeImportAmount(text([
+      'installmentpremium', 'installmentprem', 'instalmentpremium', 'instalmentprem',
+      'instpremium', 'instprem', 'basicpremium', 'basicprem', 'premium',
+    ])),
     dob: '',
     mobile: '',
     branchCode: '',
@@ -1590,8 +1609,13 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
       const end = start + match[0].length;
       return !excludedNumericRanges.some(([rangeStart, rangeEnd]) => start < rangeEnd && end > rangeStart);
     });
-  const premiumMatch = premiumMatches[premiumMatches.length - 1];
-  const anchors = [fullDates[0]?.index, planMatch?.index, modeIndex, monthYearDates[0]?.index, premiumMatch?.index].filter((index): index is number => index !== undefined);
+  const labeledPremium = afterNumber.match(/(?:installment|instalment|inst)\s*\.?\s*(?:premium|prem)\s*[:=]?\s*₹?\s*([\d,]+(?:\.\d{1,2})?)/i)
+    || afterNumber.match(/basic\s+premium\s*[:=]?\s*₹?\s*([\d,]+(?:\.\d{1,2})?)/i)
+    || afterNumber.match(/\bpremium\s*[:=]\s*₹?\s*([\d,]+(?:\.\d{1,2})?)/i);
+  const fallbackPremium = premiumMatches[premiumMatches.length - 1];
+  const premiumIndex = labeledPremium?.index ?? fallbackPremium?.index;
+  const premiumValue = labeledPremium?.[1] || fallbackPremium?.[0] || '';
+  const anchors = [fullDates[0]?.index, planMatch?.index, modeIndex, monthYearDates[0]?.index, premiumIndex].filter((index): index is number => index !== undefined);
   const nameEnd = anchors.length ? Math.min(...anchors) : afterNumber.length;
   const holderName = afterNumber.slice(0, nameEnd).replace(/(?:s\.?\s*no\.?|serial\s*(?:no|number))\s*[:#-]?\s*\d{1,3}/gi, ' ').replace(/\b\d{1,3}\b/g, ' ').replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
   const nextDueToken = monthYearDates.length ? monthYearDates[0][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
@@ -1599,7 +1623,7 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   const nextDue = nextDueToken ? normalizeFupDate(nextDueToken, doc) : '';
   const planNumber = planMatch?.[1] || '';
   const term = planMatch?.[2] || '25';
-  const premium = premiumMatch ? formatAmountInput(premiumMatch[0]) : '';
+  const premium = formatAmountInput(premiumValue);
   return {
     number,
     holderName,

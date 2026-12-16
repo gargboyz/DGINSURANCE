@@ -10,6 +10,7 @@ import {
   FileText,
   Landmark,
   LockKeyhole,
+  ShieldAlert,
   Plus,
   Printer,
   RefreshCw,
@@ -29,10 +30,11 @@ import {
   type Transaction,
 } from '@/appTypes';
 import { LICReceiptModal } from '@/LICReceiptModal';
-import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type AccountLedgerEntry, type FinancialAccount, type ManageData } from '@/manageData';
+import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type AccountLedgerEntry, type FinancialAccount, type ImportedPolicyBatch, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { FilePasswordModal } from '@/lib/FilePasswordModal';
+import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 
 const today = () => {
   const date = new Date();
@@ -90,7 +92,7 @@ type Props = {
   onForceCloudSync: () => Promise<void>;
 };
 
-type ManagePage = 'home' | 'receipts' | 'banking' | 'f2f' | 'p2p' | 'expenses' | 'income' | 'profit' | 'settings';
+type ManagePage = 'home' | 'receipts' | 'banking' | 'f2f' | 'p2p' | 'expenses' | 'income' | 'profit' | 'imports' | 'settings';
 
 const pageTitles: Record<Exclude<ManagePage, 'home'>, string> = {
   receipts: 'Receipt Printing',
@@ -100,6 +102,7 @@ const pageTitles: Record<Exclude<ManagePage, 'home'>, string> = {
   expenses: 'Indirect Expenses',
   income: 'Indirect Income',
   profit: 'Profit & Loss',
+  imports: 'Imported Policy Lists',
   settings: 'Settings',
 };
 
@@ -111,6 +114,7 @@ const cards: { page: Exclude<ManagePage, 'home'>; icon: typeof Printer; descript
   { page: 'expenses', icon: TrendingDown, description: 'Record and review indirect expenses' },
   { page: 'income', icon: TrendingUp, description: 'Record and review indirect income' },
   { page: 'profit', icon: BriefcaseBusiness, description: 'Review financial-year income and expenses' },
+  { page: 'imports', icon: ShieldCheck, description: 'Review, protect, and delete imported policy batches' },
   { page: 'settings', icon: Settings, description: 'Advisor details and data backup' },
 ];
 
@@ -133,6 +137,7 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
   if (page === 'p2p') return <PolicyTransferPage customers={customers} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
   if (page === 'profit') return <ProfitLossPage customers={customers} entries={data.indirectEntries} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
+  if (page === 'imports') return <ImportedPolicyListsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} onLogout={requestLogout} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
 
   return <section className="space-y-5">
@@ -143,6 +148,159 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
     <button onClick={requestLogout} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-red-300 bg-red-50 px-5 text-sm font-black text-red-700 transition hover:bg-red-100"><LockKeyhole size={18} />Logout</button>
   </section>;
 }
+
+const IMPORT_PIN_STORAGE_KEY = 'dg-insurance-import-list-pins';
+
+async function hashImportPin(batchId: string, pin: string) {
+  const cryptoApi = globalThis.crypto?.subtle;
+  if (!cryptoApi) throw new Error('Secure PIN storage is unavailable in this browser.');
+  const encoder = new TextEncoder();
+  const key = await cryptoApi.importKey('raw', encoder.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const result = await cryptoApi.deriveBits({ name: 'PBKDF2', salt: encoder.encode(`dg-insurance:${batchId}`), iterations: 120000, hash: 'SHA-256' }, key, 256);
+  return Array.from(new Uint8Array(result), (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+function ImportedPolicyListsPage({ customers, data, onDataChange, onCustomersChange, onToast }: {
+  customers: Customer[];
+  data: ManageData;
+  onDataChange: Dispatch<SetStateAction<ManageData>>;
+  onCustomersChange: Dispatch<SetStateAction<Customer[]>>;
+  onToast: (message: string) => void;
+}) {
+  const [pins, setPins] = useState<Record<string, string>>(() => {
+    try {
+      const saved = localStorage.getItem(IMPORT_PIN_STORAGE_KEY);
+      if (!saved) return {};
+      const parsed: unknown = JSON.parse(saved);
+      if (!isRecord(parsed)) return {};
+      return Object.entries(parsed).reduce<Record<string, string>>((validPins, [key, value]) => {
+        if (typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value)) validPins[key] = value;
+        return validPins;
+      }, {});
+    } catch (error) {
+      console.error('Unable to read imported-list PINs.', error);
+      return {};
+    }
+  });
+  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({});
+
+  const savePin = async (batchId: string) => {
+    const pin = pinDrafts[batchId] || '';
+    if (!/^\d{4}$/.test(pin)) {
+      onToast('Create a 4-digit security PIN for this import list.');
+      return;
+    }
+    try {
+      const hashedPin = await hashImportPin(batchId, pin);
+      const next = { ...pins, [batchId]: hashedPin };
+      localStorage.setItem(IMPORT_PIN_STORAGE_KEY, JSON.stringify(next));
+      setPins(next);
+      setPinDrafts((current) => ({ ...current, [batchId]: '' }));
+      onToast('Security PIN saved on this device.');
+    } catch (error) {
+      console.error('Unable to securely save the imported-list PIN.', error);
+      onToast(error instanceof Error ? error.message : 'The security PIN could not be saved.');
+    }
+  };
+
+  const lockBatch = (batch: ImportedPolicyBatch) => {
+    if (batch.locked) return;
+    if (!window.confirm('Lock this import list permanently inside the app? Deletion will then only be possible directly from the Supabase Dashboard.')) return;
+    onDataChange((current) => ({
+      ...current,
+      importedPolicyBatches: current.importedPolicyBatches.map((item) => item.id === batch.id ? { ...item, locked: true } : item),
+    }));
+    onToast('Import list locked. App deletion is permanently disabled for this batch.');
+  };
+
+  const deleteBatch = async (batch: ImportedPolicyBatch) => {
+    if (batch.locked) {
+      onToast('This list is locked. Delete it only directly from the Supabase Dashboard.');
+      return;
+    }
+    const protectedNumbers = new Set(data.importedPolicyBatches
+      .filter((item) => item.id !== batch.id && item.locked)
+      .flatMap((item) => item.policyNumbers));
+    if (batch.policyNumbers.some((number) => protectedNumbers.has(number))) {
+      onToast('This batch contains policies protected by another locked import list and cannot be deleted inside the app.');
+      return;
+    }
+    const expectedPin = pins[batch.id];
+    if (!expectedPin) {
+      onToast('Set a 4-digit security PIN before deleting this import list.');
+      return;
+    }
+    const enteredPin = window.prompt('Enter the 4-digit security PIN to delete this unlocked import list.');
+    if (enteredPin === null) return;
+    let enteredHash = '';
+    try {
+      if (!/^\d{4}$/.test(enteredPin)) throw new Error('Incorrect security PIN. The import list was not deleted.');
+      enteredHash = await hashImportPin(batch.id, enteredPin);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'The PIN could not be verified.');
+      return;
+    }
+    if (enteredHash !== expectedPin) {
+      onToast('Incorrect security PIN. The import list was not deleted.');
+      return;
+    }
+    if (!window.confirm(`Permanently delete ${batch.label} (${batch.policyNumbers.length} policies)?`)) return;
+    const batchNumbers = new Set(batch.policyNumbers);
+    onCustomersChange((current) => {
+      const withoutBatch = current.map((customer) => ({
+        ...customer,
+        policies: customer.policies.filter((policy) => !batchNumbers.has(policy.number)),
+      }));
+      const restored = withoutBatch.map((customer) => ({
+        ...customer,
+        policies: [
+          ...customer.policies,
+          ...batch.previousPolicies.filter((snapshot) => snapshot.customerId === customer.id).map((snapshot) => snapshot.policy),
+        ],
+      }));
+      return restored.filter((customer) => !(customer.policies.length === 0 && customer.transactions.length === 0 && /^family-(?:import|lapsed)-/.test(customer.id)));
+    });
+    onDataChange((current) => ({ ...current, importedPolicyBatches: current.importedPolicyBatches.filter((item) => item.id !== batch.id) }));
+    const nextPins = { ...pins };
+    delete nextPins[batch.id];
+    try {
+      localStorage.setItem(IMPORT_PIN_STORAGE_KEY, JSON.stringify(nextPins));
+      setPins(nextPins);
+    } catch (error) {
+      console.error('Unable to remove the deleted import list PIN.', error);
+    }
+    onToast('Imported policy list and its policies were deleted.');
+  };
+
+  return <section>
+    <PageHeading title="Imported Policy Lists" text="Every batch records its import time and policy count. Unlocked deletion always requires that list’s 4-digit PIN." />
+    <div className="space-y-3">
+      {data.importedPolicyBatches.slice().sort((first, second) => second.importedAt.localeCompare(first.importedAt)).map((batch) => {
+        const policyCount = batch.policyNumbers.filter((number) => customers.some((customer) => customer.policies.some((policy) => policy.number === number))).length;
+        const overlapsLockedBatch = !batch.locked && data.importedPolicyBatches.some((other) => other.id !== batch.id && other.locked && other.policyNumbers.some((number) => batch.policyNumbers.includes(number)));
+        const importedAt = new Date(batch.importedAt);
+        const importDate = Number.isNaN(importedAt.getTime()) ? batch.importedAt : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'medium' }).format(importedAt);
+        return <article key={batch.id} className="rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div><h3 className="text-sm font-black text-slate-950">{batch.label}</h3><p className="mt-1 text-xs text-slate-500">Imported {importDate} · {policyCount} of {batch.policyNumbers.length} policies currently present</p></div>
+            <span className={`rounded-full px-3 py-1 text-[10px] font-black ${batch.locked ? 'bg-amber-100 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}>{batch.locked ? 'Locked — Delete allowed only directly from Supabase Dashboard' : 'Unlocked'}</span>
+          </div>
+          {overlapsLockedBatch && <p className="mt-3 text-xs font-bold text-amber-800">This batch contains policies protected by another locked list; deleting it is disabled to preserve those policies.</p>}
+          {!batch.locked && <div className="mt-4 flex flex-wrap items-end gap-2">
+            {!pins[batch.id] &&             <form onSubmit={(event) => { event.preventDefault(); void savePin(batch.id); }} className="flex flex-wrap items-end gap-2">
+              <label className="text-xs font-bold text-slate-600">Create 4-digit Security PIN<input value={pinDrafts[batch.id] || ''} onChange={(event) => setPinDrafts((current) => ({ ...current, [batch.id]: event.target.value.replace(/\D/g, '').slice(0, 4) }))} inputMode="numeric" autoComplete="new-password" maxLength={4} type="password" className="field mt-1 h-10 w-36" placeholder="4 digits" /></label>
+              <button type="submit" className="h-10 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]">Save PIN</button>
+            </form>}
+            <button onClick={() => lockBatch(batch)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-amber-500 px-3 text-xs font-black text-amber-900"><ShieldAlert size={15} />Lock List (Supabase-Only Delete)</button>
+            <button onClick={() => void deleteBatch(batch)} disabled={!pins[batch.id] || overlapsLockedBatch} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-300 px-3 text-xs font-black text-red-700 disabled:cursor-not-allowed disabled:opacity-40"><LockKeyhole size={15} />Delete Import List</button>
+          </div>}
+        </article>;
+      })}
+      {!data.importedPolicyBatches.length && <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">No Active / Master or Lapsed imports have been recorded yet.</div>}
+    </div>
+  </section>;
+}
+
 function PageHeading({ title, text }: { title: string; text?: string }) {
   return <div className="mb-5"><h2 className="text-2xl font-black text-slate-950">{title}</h2>{text && <p className="mt-1 text-sm text-slate-500">{text}</p>}</div>;
 }
@@ -312,6 +470,16 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
     return { entry, balance: runningBalance };
   });
   const ledger = chronologicalLedger.filter(({ entry }) => isWithinReportDates(entry.date, financialYear, fromDate, toDate)).reverse();
+  const passbookStatementRows: StatementRow[] = ledger.map(({ entry }) => ({
+    date: formatDate(entry.date),
+    party: account?.name || 'Account',
+    description: entry.description,
+    debit: entry.direction === 'debit' ? entry.amount : undefined,
+    credit: entry.direction === 'credit' ? entry.amount : undefined,
+  }));
+  const passbookDebit = ledger.filter(({ entry }) => entry.direction === 'debit').reduce((sum, { entry }) => sum + entry.amount, 0);
+  const passbookCredit = ledger.filter(({ entry }) => entry.direction === 'credit').reduce((sum, { entry }) => sum + entry.amount, 0);
+  const passbookClosing = ledger[0]?.balance ?? account?.openingBalance ?? 0;
   const cashBalance = (id: string) => {
     let balance = data.accounts.find((item) => item.id === id)?.openingBalance ?? 0;
     data.accountEntries.filter((entry) => entry.accountId === id).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)).forEach((entry) => {
@@ -374,7 +542,7 @@ function BankingPage({ customers, data, onDataChange, onToast, onPageChange, onE
 
   if (account) return <section>
     <button onClick={backToAccounts} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />All Accounts</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={`${account.name} Passbook`} text={`${account.kind === 'cash' ? 'Default cash ledger' : account.kind.replace('-', ' ')} · current balance ${formatCurrency(cashBalance(account.id))}`} /><div className="manage-print-hide flex flex-wrap gap-2"><button onClick={() => setStatementImportOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileUp size={15} />Import Statement</button><button onClick={exportLedger} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileDown size={15} />Export Statement</button><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><Printer size={15} />Print</button><button onClick={() => { setAddingLedgerEntry((current) => !current); setError(''); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Plus size={15} />Add Ledger Entry</button></div></div>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={`${account.name} Passbook`} text={`${account.kind === 'cash' ? 'Default cash ledger' : account.kind.replace('-', ' ')} · current balance ${formatCurrency(cashBalance(account.id))}`} /><div className="manage-print-hide flex flex-wrap gap-2"><button onClick={() => setStatementImportOpen(true)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileUp size={15} />Import Statement</button><button onClick={exportLedger} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]"><FileDown size={15} />Export Statement</button><StatementActions title={`${account.name} Passbook`} rows={passbookStatementRows} totals={[{ label: 'Total Debit', value: passbookDebit }, { label: 'Total Credit', value: passbookCredit }, { label: 'Closing Balance', value: passbookClosing }]} /><button onClick={() => { setAddingLedgerEntry((current) => !current); setError(''); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Plus size={15} />Add Ledger Entry</button></div></div>
     {account.kind !== 'cash' && <p className="mb-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">{account.kind === 'bank' ? `${account.bankName || account.name} · ${account.branchName || ''} · Account ending ${account.accountNumber?.slice(-6) || '—'}` : account.kind === 'upi' ? `${account.upiApp || 'UPI'} · ${account.upiId || ''}` : `${account.holderName || ''} · Card ending ${account.lastSix || '—'} · Expiry ${account.cardExpiry || '—'}`}</p>}
     {addingLedgerEntry && <form onSubmit={saveLedgerEntry} className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Date<input type="date" required value={entryDraft.date} onChange={(event) => setEntryDraft((current) => ({ ...current, date: event.target.value }))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Direction<select value={entryDraft.direction} onChange={(event) => setEntryDraft((current) => ({ ...current, direction: event.target.value as 'credit' | 'debit' }))} className="field mt-2"><option value="credit">Credit / Incoming</option><option value="debit">Debit / Outgoing</option></select></label><label className="text-xs font-bold text-slate-600">Amount (₹)<input type="text" inputMode="decimal" required value={entryDraft.amount} onChange={(event) => setEntryDraft((current) => ({ ...current, amount: event.target.value }))} onBlur={(event) => { const amount = formatAmountInput(event.currentTarget.value); setEntryDraft((current) => ({ ...current, amount })); }} onKeyDown={(event) => formatAmountOnEnter(event, (amount) => setEntryDraft((current) => ({ ...current, amount })))} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Description<input required value={entryDraft.description} onChange={(event) => setEntryDraft((current) => ({ ...current, description: event.target.value }))} className="field mt-2" /></label>{error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2">{error}</p>}<button type="submit" className="h-10 rounded-xl bg-[#003399] text-sm font-black text-white sm:col-span-2">Save Ledger Entry</button></form>}
     <div className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
@@ -674,6 +842,15 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   const [toDate, setToDate] = useState('');
   const entries = data.indirectEntries.filter((entry) => entry.type === type).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
   const filteredEntries = entries.filter((entry) => isWithinReportDates(entry.date, financialYear, fromDate, toDate));
+  const indirectStatementRows: StatementRow[] = filteredEntries.map((entry) => ({
+    date: formatDate(entry.date),
+    party: `${entry.source}${entry.policyNumber ? ` · Policy ${entry.policyNumber}` : ''}${entry.familyId ? ` · ${customers.find((customer) => customer.id === entry.familyId)?.name || 'Family account'}` : ''}`,
+    description: `${entry.type === 'income' ? 'Indirect income' : 'Indirect expense'} · ${entry.source} · ${entry.accountName}${entry.note ? ` · ${entry.note}` : ''}`,
+    amount: entry.amount,
+    debit: entry.type === 'expense' ? entry.amount : undefined,
+    credit: entry.type === 'income' ? entry.amount : undefined,
+  }));
+  const indirectTotal = filteredEntries.reduce((sum, entry) => sum + entry.amount, 0);
   const selectedFamily = customers.find((customer) => customer.id === familyId);
   const policies = customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy })));
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -737,7 +914,7 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   const exportStatement = () => downloadCsv(`${isIncome ? 'income' : 'expense'}-statement.csv`, ['Date', 'Source / Category', 'Account used', 'Amount (₹)', 'Tagged Family / Policy'], filteredEntries.map((entry) => [entry.date, entry.source, entry.accountName, formatAmountInput(String(entry.amount)), tagName(entry)]));
   if (showStatement) return <section>
     <button onClick={closeStatement} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />Back to {pageTitle}</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={statementTitle} text={`Filtered ${isIncome ? 'income' : 'expense'} entries in the order shown below.`} /><div className="manage-print-hide flex gap-2"><button onClick={exportStatement} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileDown size={15} />Download</button><button onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print Statement</button></div></div>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={statementTitle} text={`Filtered ${isIncome ? 'income' : 'expense'} entries in the order shown below.`} /><div className="manage-print-hide flex flex-wrap gap-2"><button onClick={exportStatement} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileDown size={15} />Export CSV</button><StatementActions title={statementTitle} rows={indirectStatementRows} totals={[{ label: isIncome ? 'Total Income' : 'Total Expenses & Discounts', value: indirectTotal }]} /></div></div>
     <div className="manage-print-hide mb-4 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
       <label className="text-xs font-bold text-slate-600">Financial Year<select value={financialYear} onChange={(event) => setFinancialYear(event.target.value)} className="field mt-2"><option value="all">All Financial Years</option>{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
       <label className="text-xs font-bold text-slate-600">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="field mt-2" /></label>
@@ -765,25 +942,26 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   </section>;
 }
 
-type ProfitReport = 'business' | 'indirect' | 'policy' | 'family';
+type ProfitReport = 'business' | 'indirect-income' | 'indirect-expenses' | 'policy' | 'family';
 type ProfitTotals = { label: string; income: number; expense: number };
 
 function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { customers: Customer[]; entries: IndirectEntry[]; onPageChange: Props['onPageChange']; onExitToManage: () => void }) {
   const defaultYear = String(Math.max(2022, currentFinancialYearStart()));
-  const [financialYear, setFinancialYear] = useState(defaultYear);
+  const [periodSelection, setPeriodSelection] = useState(`fy:${defaultYear}`);
   const [from, setFrom] = useState(`${defaultYear}-04-01`);
   const [to, setTo] = useState(`${Number(defaultYear) + 1}-03-31`);
   const [report, setReport] = useState<ProfitReport | null>(null);
   const reportCards: { key: ProfitReport; title: string; description: string; icon: typeof BriefcaseBusiness }[] = [
     { key: 'business', title: 'Total Business Profit & Loss', description: 'Policy receipts and payouts plus indirect income, expenses, and discounts.', icon: BriefcaseBusiness },
-    { key: 'indirect', title: 'Indirect Income vs Indirect Expense P&L', description: 'Income less all indirect expenses, including waived discounts.', icon: TrendingUp },
+    { key: 'indirect-income', title: 'Indirect Income', description: 'Indirect income and its source details.', icon: TrendingUp },
+    { key: 'indirect-expenses', title: 'Indirect Expenses & Discount', description: 'Indirect expenses, discounts, and their source details.', icon: TrendingDown },
     { key: 'policy', title: 'Policy-Wise Profit & Loss', description: 'Income, expenses, and discounts grouped by policy.', icon: FileText },
     { key: 'family', title: 'Family-Wise Profit & Loss', description: 'Income and expenses grouped by family account.', icon: UsersRound },
   ];
   const reportTitle = reportCards.find((card) => card.key === report)?.title;
-  const filteredEntries = entries.filter((entry) => isWithinReportDates(entry.date, financialYear, from, to));
+  const filteredEntries = entries.filter((entry) => isWithinReportDates(entry.date, 'all', from, to));
   const filteredTransactions = customers.flatMap((customer) => customer.transactions
-    .filter((transaction) => isWithinReportDates(transaction.date, financialYear, from, to) && transaction.category !== 'family-transfer-in' && transaction.category !== 'family-transfer-out' && transaction.category !== 'indirect-income' && transaction.category !== 'indirect-expense')
+    .filter((transaction) => isWithinReportDates(transaction.date, 'all', from, to) && transaction.category !== 'family-transfer-in' && transaction.category !== 'family-transfer-out' && transaction.category !== 'indirect-income' && transaction.category !== 'indirect-expense')
     .map((transaction) => ({ customer, transaction })));
   const income = filteredEntries.filter((entry) => entry.type === 'income').reduce((sum, entry) => sum + entry.amount, 0);
   const expenses = filteredEntries.filter((entry) => entry.type === 'expense').reduce((sum, entry) => sum + entry.amount, 0);
@@ -813,9 +991,27 @@ function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { 
     }
   });
   const changeYear = (value: string) => {
-    setFinancialYear(value);
+    setPeriodSelection(`fy:${value}`);
     setFrom(`${value}-04-01`);
     setTo(`${Number(value) + 1}-03-31`);
+  };
+  const changePeriod = (value: string) => {
+    setPeriodSelection(value);
+    if (value.startsWith('fy:')) {
+      changeYear(value.slice(3));
+      return;
+    }
+    const now = new Date();
+    const todayDate = today();
+    if (value === 'this-month') {
+      setFrom(`${todayDate.slice(0, 7)}-01`);
+      setTo(`${todayDate.slice(0, 7)}-${String(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()).padStart(2, '0')}`);
+    } else if (value === 'six-months') {
+      const start = new Date(now);
+      start.setMonth(start.getMonth() - 6);
+      setFrom(`${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`);
+      setTo(todayDate);
+    }
   };
   const selectReport = (next: ProfitReport) => {
     const title = reportCards.find((card) => card.key === next)?.title || 'Profit & Loss';
@@ -833,10 +1029,11 @@ function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { 
   const reportBreakdown = () => {
     if (report === 'policy') return breakdown('Policy-Wise Income, Expense & Net', byPolicy);
     if (report === 'family') return breakdown('Family-Wise Income, Expense & Net', byFamily);
-    if (report === 'indirect') {
+    if (report === 'indirect-income' || report === 'indirect-expenses') {
       const bySource = new Map<string, ProfitTotals>();
-      filteredEntries.forEach((entry) => addTotal(bySource, entry.source, entry.source, entry.type, entry.amount));
-      return breakdown('Income and Expense by Source / Category', bySource);
+      filteredEntries.filter((entry) => report === 'indirect-income' ? entry.type === 'income' : entry.type === 'expense')
+        .forEach((entry) => addTotal(bySource, entry.source, entry.source, entry.type, entry.amount));
+      return breakdown(report === 'indirect-income' ? 'Indirect Income by Source' : 'Indirect Expenses & Discounts by Category', bySource);
     }
     const businessRows = new Map<string, ProfitTotals>([
       ['payin', { label: 'Policy Receipts (Pay-In)', income: payIns, expense: 0 }],
@@ -847,22 +1044,43 @@ function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { 
     return breakdown('Business Income & Expenses', businessRows);
   };
   if (!report) return <section>
-    <PageHeading title="Profit & Loss" text="Choose a report to filter by financial year and date range." />
+    <PageHeading title="Profit & Loss" text="Choose a report to filter by financial year or period." />
     <div className="grid gap-3 sm:grid-cols-2">{reportCards.map(({ key, title, description, icon: Icon }) => <button key={key} onClick={() => selectReport(key)} className="group flex min-h-32 items-center gap-4 rounded-2xl border-2 border-[#003399] bg-white p-5 text-left shadow-sm transition hover:bg-blue-50"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl border-2 border-[#FFD700] bg-[#003399] text-white"><Icon size={21} /></span><span className="min-w-0 flex-1"><span className="block text-sm font-black text-slate-950">{title}</span><span className="mt-1 block text-xs text-slate-500">{description}</span></span><span className="text-xl font-black text-slate-300 group-hover:text-[#003399]">›</span></button>)}</div>
   </section>;
   const selectedReportIsBusiness = report === 'business';
   const groupedTotals = report === 'policy' ? [...byPolicy.values()] : report === 'family' ? [...byFamily.values()] : [];
-  const selectedIncome = selectedReportIsBusiness ? businessIncome : report === 'indirect' ? income : groupedTotals.reduce((sum, total) => sum + total.income, 0);
-  const selectedExpenses = selectedReportIsBusiness ? businessExpenses : report === 'indirect' ? expenses : groupedTotals.reduce((sum, total) => sum + total.expense, 0);
+  const selectedIncome = selectedReportIsBusiness ? businessIncome : report === 'indirect-income' ? income : report === 'indirect-expenses' ? 0 : groupedTotals.reduce((sum, total) => sum + total.income, 0);
+  const selectedExpenses = selectedReportIsBusiness ? businessExpenses : report === 'indirect-expenses' ? expenses : report === 'indirect-income' ? 0 : groupedTotals.reduce((sum, total) => sum + total.expense, 0);
+  const statementTransactions = report === 'business' || report === 'policy' || report === 'family' ? filteredTransactions : [];
+  const statementEntries = report === 'business' ? filteredEntries
+    : report === 'indirect-income' ? filteredEntries.filter((entry) => entry.type === 'income')
+      : report === 'indirect-expenses' ? filteredEntries.filter((entry) => entry.type === 'expense')
+        : report === 'policy' ? filteredEntries.filter((entry) => entry.tagType === 'policy')
+          : filteredEntries.filter((entry) => Boolean(entry.familyId));
+  const profitStatementRows: StatementRow[] = [
+    ...statementTransactions.map(({ customer, transaction }) => ({
+      date: transaction.date,
+      party: `${customer.name} · Policy ${transaction.policyNumber || '—'}`,
+      description: `${transaction.type === 'payin' ? 'Pay-In' : 'Pay-Out'} · ${transaction.remarks}${transaction.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}${transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}${transaction.transactionId ? ` · Ref ${transaction.transactionId}` : ''}`,
+      debit: transaction.type === 'payout' ? transaction.amount : undefined,
+      credit: transaction.type === 'payin' ? transaction.amount : undefined,
+    })),
+    ...statementEntries.map((entry) => ({
+      date: entry.date,
+      party: `${entry.source}${entry.policyNumber ? ` · Policy ${entry.policyNumber}` : ''}${entry.familyId ? ` · ${customers.find((customer) => customer.id === entry.familyId)?.name || 'Family account'}` : ''}`,
+      description: `${entry.type === 'income' ? 'Indirect income' : 'Indirect expense / discount'} · ${entry.source} · ${entry.accountName}${entry.note ? ` · ${entry.note}` : ''}`,
+      debit: entry.type === 'expense' ? entry.amount : undefined,
+      credit: entry.type === 'income' ? entry.amount : undefined,
+    })),
+  ].sort((first, second) => first.date.localeCompare(second.date));
   return <section>
     <button onClick={backToReports} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />Back to Profit &amp; Loss</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={reportTitle || 'Profit & Loss'} text={`Statement period: ${formatDate(from)} – ${formatDate(to)}`} /><button onClick={() => window.print()} className="manage-print-hide inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print Statement</button></div>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={reportTitle || 'Profit & Loss'} text={`Statement period: ${formatDate(from)} – ${formatDate(to)}`} /><div className="manage-print-hide"><StatementActions title={reportTitle || 'Profit & Loss'} rows={profitStatementRows} totals={[{ label: 'Total Income', value: selectedIncome }, { label: 'Total Expenses / Discounts', value: selectedExpenses }, { label: 'Closing Net Profit / Loss', value: selectedIncome - selectedExpenses }]} /></div></div>
     <div className="manage-print-hide mb-5 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
-      <label className="text-xs font-bold text-slate-600">Financial Year<select value={financialYear} onChange={(event) => changeYear(event.target.value)} className="field mt-2">{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
-      <label className="text-xs font-bold text-slate-600">From Date<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="field mt-2" /></label>
-      <label className="text-xs font-bold text-slate-600">To Date<input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="field mt-2" /></label>
+      <label className="text-xs font-bold text-slate-600">Select Period<select value={periodSelection} onChange={(event) => changePeriod(event.target.value)} className="field mt-2"><optgroup label="Financial Years">{financialYearOptions().map((year) => <option key={year.value} value={`fy:${year.value}`}>{year.label}</option>)}</optgroup><option value="this-month">This Month</option><option value="six-months">6 Months</option><option value="custom">Custom Range</option></select></label>
+      {(periodSelection === 'custom' || !periodSelection.startsWith('fy:')) && <><label className="text-xs font-bold text-slate-600">Start Date<input type="date" value={from} onChange={(event) => { setPeriodSelection('custom'); setFrom(event.target.value); }} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">End Date<input type="date" value={to} onChange={(event) => { setPeriodSelection('custom'); setTo(event.target.value); }} className="field mt-2" /></label></>}
     </div>
-    <div className="mb-5 grid gap-3 sm:grid-cols-3"><SummaryCard title={selectedReportIsBusiness ? 'Total Business Revenue' : report === 'indirect' ? 'Total Indirect Income' : 'Total Income'} value={selectedIncome} icon={<TrendingUp size={18} />} color="text-emerald-700" /><SummaryCard title={selectedReportIsBusiness ? 'Total Business Expenses' : report === 'indirect' ? 'Total Indirect Expenses' : 'Total Expenses'} value={selectedExpenses} icon={<TrendingDown size={18} />} color="text-red-600" /><SummaryCard title={selectedReportIsBusiness || report === 'indirect' ? 'Net Profit / Loss' : 'Net Total'} value={selectedIncome - selectedExpenses} icon={<BriefcaseBusiness size={18} />} color={selectedIncome >= selectedExpenses ? 'text-emerald-700' : 'text-red-600'} /></div>
+    <div className="mb-5 grid gap-3 sm:grid-cols-3"><SummaryCard title={selectedReportIsBusiness ? 'Total Business Revenue' : report === 'indirect-income' ? 'Total Indirect Income' : 'Total Income'} value={selectedIncome} icon={<TrendingUp size={18} />} color="text-emerald-700" /><SummaryCard title={selectedReportIsBusiness ? 'Total Business Expenses' : report === 'indirect-expenses' ? 'Total Indirect Expenses & Discount' : 'Total Expenses'} value={selectedExpenses} icon={<TrendingDown size={18} />} color="text-red-600" /><SummaryCard title={selectedReportIsBusiness || report === 'indirect-income' || report === 'indirect-expenses' ? 'Net Profit / Loss' : 'Net Total'} value={selectedIncome - selectedExpenses} icon={<BriefcaseBusiness size={18} />} color={selectedIncome >= selectedExpenses ? 'text-emerald-700' : 'text-red-600'} /></div>
     {reportBreakdown()}
   </section>;
 }

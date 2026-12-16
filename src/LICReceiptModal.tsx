@@ -1,8 +1,8 @@
-import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Printer, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
+import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 
 type Props = {
   customer: Customer;
@@ -84,8 +84,6 @@ function maskMobile(phone: string) {
 }
 
 export function LICReceiptModal({ customer, policy, transaction, onClose, settings = defaultAdvisorSettings }: Props) {
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState('');
   const holder = policy.holderName || customer.name;
   const total = transaction.amount;
   const basic = transaction.premiumAmount ?? 0;
@@ -98,50 +96,23 @@ export function LICReceiptModal({ customer, policy, transaction, onClose, settin
   const address = customer.address || customer.city || '—';
   const addressLines = address.split(',');
 
-  const printReceipt = () => window.print();
-  const downloadReceipt = async () => {
-    const receipt = document.getElementById('printable-lic-receipt');
-    if (!receipt) {
-      setDownloadError('Unable to find the receipt to download.');
-      return;
-    }
-
-    setIsDownloading(true);
-    setDownloadError('');
-    try {
-      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')]);
-      const canvas = await html2canvas(receipt, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-      const margin = 7;
-      const availableWidth = pdf.internal.pageSize.getWidth() - margin * 2;
-      const availableHeight = pdf.internal.pageSize.getHeight() - margin * 2;
-      const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
-      const width = canvas.width * ratio;
-      const height = canvas.height * ratio;
-      pdf.addImage(canvas.toDataURL('image/png'), 'PNG', (pdf.internal.pageSize.getWidth() - width) / 2, margin, width, height);
-      const safePolicy = policy.number.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Policy';
-      const safeTransaction = (transaction.transactionId || transaction.id).replace(/[^a-zA-Z0-9_-]/g, '_');
-      pdf.save(`LIC_Receipt_${safePolicy}_${safeTransaction}.pdf`);
-    } catch (error) {
-      console.error('Failed to generate LIC receipt PDF.', error);
-      setDownloadError('The PDF could not be generated. Try Print Receipt and choose Save as PDF.');
-    } finally {
-      setIsDownloading(false);
-    }
-  };
+  const receiptRows: StatementRow[] = [{
+    date: paymentTime,
+    party: `${holder} · Policy ${policy.number}`,
+    description: `${receiptTitle} · Transaction ${transaction.transactionId || transaction.id} · Collecting branch ${transaction.collectingBranchCode || settings.defaultCollectingBranchCode} · Plan ${plan} · Mode ${modeCodes[policy.mode] || policy.mode || '—'} · PPT ${policy.ppt ?? '—'} · Term ${policy.term ?? '—'} · DOC ${dateDisplay(policy.doc)} · Sum assured ${policy.sumAssured === undefined ? '—' : currency(policy.sumAssured)} · Installment premium ${currency(policy.premium)} · Premium ${currency(basic)} × ${installments} installment(s) · Late fee ${currency(transaction.lateFee ?? 0)} · Extra charges ${currency(transaction.extraCharges ?? 0)} · Discount ${currency(transaction.discountAmount ?? 0)} · GST ${currency(transaction.taxGst ?? 0)} · Payment ${transaction.paymentMethod || 'Payment Gateway'} · Due ${dateDisplay(transaction.dueFrom || '')} to ${dateDisplay(transaction.dueTo || '')}${transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}`,
+    amount: total,
+  }];
 
   return createPortal(<div id="lic-print-portal">
     <div className="lic-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6">
     <div className="lic-modal-dialog flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-100 shadow-2xl">
       <div className="lic-modal-actions flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
-        <div><p className="text-sm font-black text-[#003399]">LIC {receiptTitle}</p><p className="text-xs text-slate-500">Download the receipt PDF directly or open the print dialog.</p></div>
+        <div><p className="text-sm font-black text-[#003399]">LIC {receiptTitle}</p><p className="text-xs text-slate-500">Choose a compact summary or full transaction details to print or download.</p></div>
         <div className="flex shrink-0 items-center gap-2">
-          <button onClick={downloadReceipt} disabled={isDownloading} className="inline-flex items-center gap-2 rounded-lg bg-[#003399] px-3 py-2 text-xs font-black text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60"><Download size={15} /><span className="hidden sm:inline">{isDownloading ? 'Creating PDF…' : 'Download PDF'}</span><span className="sm:hidden">{isDownloading ? 'Creating…' : 'PDF'}</span></button>
-          <button onClick={printReceipt} className="inline-flex items-center gap-2 rounded-lg border border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={15} /><span className="hidden sm:inline">Print Receipt</span><span className="sm:hidden">Print</span></button>
+          <StatementActions title={`LIC ${receiptTitle} · Policy ${policy.number}`} rows={receiptRows} totals={[{ label: 'Receipt Total', value: total }]} />
           <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
         </div>
       </div>
-      {downloadError && <p role="alert" className="lic-modal-actions bg-red-50 px-4 py-2 text-xs font-bold text-red-700 sm:px-6">{downloadError}</p>}
       <div className="lic-receipt-scroll overflow-auto p-3 sm:p-6">
         <article id="printable-lic-receipt" className="lic-receipt-print bg-white text-[10px] leading-[1.35] text-slate-900 shadow-lg">
           <div className="lic-receipt-main">
