@@ -139,6 +139,15 @@ button {
   animation: logo-float 3.8s ease-in-out infinite;
 }
 
+.login-logo-wrap {
+  width: min(58vw, 250px);
+  overflow: hidden;
+  border: 2px solid #facc15;
+  border-radius: 9999px;
+  box-shadow: 0 0 14px rgb(250 204 21 / 80%), 0 0 38px rgb(250 204 21 / 35%);
+  animation: logo-float 3.8s ease-in-out infinite;
+}
+
 .splash-loader {
   animation: load-bar 2.2s ease-in-out infinite;
 }

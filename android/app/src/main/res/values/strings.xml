@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DG Insurance Advisor</string>
+    <string name="title_activity_main">DG Insurance Advisor</string>
+    <string name="package_name">com.dginsurance.advisor</string>
+    <string name="custom_url_scheme">com.dginsurance.advisor</string>
+</resources>

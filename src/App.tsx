@@ -1160,7 +1160,7 @@ function LoginScreen({ identifier, onIdentifierChange, pin, onPinChange, showPin
     <div aria-hidden="true" className="pointer-events-none absolute inset-3 rounded-3xl border border-[#FFD700]/45 sm:inset-5" />
     <section className="relative z-10 w-full max-w-md px-2 py-4 sm:px-8">
       <header className="mb-7 text-center">
-        <div className="mx-auto grid h-32 w-32 place-items-center rounded-3xl border-2 border-[#FFD700] bg-[#0f144a] p-3 shadow-[0_0_14px_rgba(255,215,0,0.8),0_0_38px_rgba(255,215,0,0.35)]"><img src="/app-logo.png" alt="DG Insurance emblem" className="max-h-full max-w-full object-contain" /></div>
+      <div className="login-logo-wrap mx-auto"><img src="/app-logo.png" alt="DG Insurance emblem" className="block h-auto w-full" /></div>
         <h1 className="mt-6 text-3xl font-black uppercase tracking-[0.12em] text-[#FFD700]">DG INSURANCE</h1>
         <h2 className="mt-2 text-xl font-bold text-white">Welcome Back</h2>
         <p className="mt-2 text-sm text-blue-100">Enter your identifier and 4-digit PIN to unlock your app.</p>
