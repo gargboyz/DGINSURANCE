@@ -361,7 +361,10 @@ function App() {
       const remoteVersion = typeof manifest === 'object' && manifest !== null && 'version' in manifest && typeof manifest.version === 'string'
         ? manifest.version
         : '';
-      setUpdateAvailable(remoteVersion && remoteVersion !== __APP_BUILD_VERSION__ ? remoteVersion : '');
+      const remoteBuildTimestamp = typeof manifest === 'object' && manifest !== null && 'builtAt' in manifest && typeof manifest.builtAt === 'number'
+        ? manifest.builtAt
+        : 0;
+      setUpdateAvailable(remoteVersion && remoteBuildTimestamp > __APP_BUILD_TIMESTAMP__ ? remoteVersion : '');
     } catch (error) {
       console.error('Unable to check for an app update.', error);
     }
