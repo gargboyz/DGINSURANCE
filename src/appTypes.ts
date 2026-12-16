@@ -102,6 +102,8 @@ export type Customer = {
   openingBalance?: number;
   relation?: string;
   address?: string;
+  district?: string;
+  tehsil?: string;
   pinCode?: string;
   email?: string;
   profilePhoto?: string;

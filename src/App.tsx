@@ -157,6 +157,8 @@ function normalizeCustomers(savedCustomers: Customer[]) {
     openingBalance: Number.isFinite(customer.openingBalance) ? customer.openingBalance : 0,
     relation: customer.relation || '',
     address: customer.address && customer.address !== customer.city ? customer.address : '',
+    district: customer.district || '',
+    tehsil: customer.tehsil || '',
     pinCode: customer.pinCode || '',
     email: customer.email || '',
     policies: customer.policies.map((policy) => {

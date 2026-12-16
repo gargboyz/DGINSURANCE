@@ -4,6 +4,7 @@ import {
   CalendarDays,
   Camera,
   ChevronRight,
+  Contact,
   Download,
   Eye,
   FileText,
@@ -21,11 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { Capacitor } from '@capacitor/core';
+import { Contacts } from '@capacitor/contacts';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type AdvisorSettings, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { FilePasswordModal } from '@/lib/FilePasswordModal';
-import { type ManageData } from '@/manageData';
+import { isRecord, type ManageData } from '@/manageData';
 import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
 type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
@@ -33,20 +36,89 @@ type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
 type ClearDataResult = { localSaved: boolean; cloudSynced: boolean };
 type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange; receiptSettings?: AdvisorSettings; onClearAllData?: () => Promise<ClearDataResult> };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
-type FamilyForm = { name: string; relation: string; address: string; pinCode: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
+type FamilyForm = { name: string; relation: string; address: string; district: string; tehsil: string; pinCode: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
 type PolicyImportSummary = { added: number; duplicates: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
 type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
+type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
 const importModeNames: Record<string, string> = { YLY: 'Yearly', HLY: 'Half-yearly', QLY: 'Quarterly', MLY: 'Monthly' };
+type PostOffice = { name: string; district: string; state: string; pinCode: string; block: string };
+type BrowserContact = { name?: string[]; tel?: string[] };
+type BrowserContactPicker = { select: (properties: string[], options?: { multiple?: boolean }) => Promise<BrowserContact[]> };
+const punjabDistricts = ['Amritsar', 'Barnala', 'Bathinda', 'Faridkot', 'Fatehgarh Sahib', 'Fazilka', 'Ferozepur', 'Gurdaspur', 'Hoshiarpur', 'Jalandhar', 'Kapurthala', 'Ludhiana', 'Malerkotla', 'Mansa', 'Moga', 'Pathankot', 'Patiala', 'Rupnagar', 'S.A.S. Nagar', 'Sangrur', 'Shaheed Bhagat Singh Nagar', 'Sri Muktsar Sahib', 'Tarn Taran'];
+const punjabPostOffices: PostOffice[] = [
+  { name: 'Sangrur', district: 'Sangrur', state: 'Punjab', pinCode: '148001', block: 'Sangrur' },
+  { name: 'Longowal', district: 'Sangrur', state: 'Punjab', pinCode: '148106', block: 'Sangrur' },
+  { name: 'Dhuri', district: 'Sangrur', state: 'Punjab', pinCode: '148024', block: 'Dhuri' },
+  { name: 'Sunam', district: 'Sangrur', state: 'Punjab', pinCode: '148028', block: 'Sunam' },
+  { name: 'Bhawanigarh', district: 'Sangrur', state: 'Punjab', pinCode: '148026', block: 'Bhawanigarh' },
+  { name: 'Lehragaga', district: 'Sangrur', state: 'Punjab', pinCode: '148031', block: 'Lehragaga' },
+  { name: 'Malerkotla', district: 'Malerkotla', state: 'Punjab', pinCode: '148023', block: 'Malerkotla' },
+  { name: 'Barnala', district: 'Barnala', state: 'Punjab', pinCode: '148101', block: 'Barnala' },
+  { name: 'Patiala', district: 'Patiala', state: 'Punjab', pinCode: '147001', block: 'Patiala' },
+  { name: 'Nabha', district: 'Patiala', state: 'Punjab', pinCode: '147201', block: 'Nabha' },
+  { name: 'Samana', district: 'Patiala', state: 'Punjab', pinCode: '147101', block: 'Samana' },
+  { name: 'Rajpura', district: 'Patiala', state: 'Punjab', pinCode: '140401', block: 'Rajpura' },
+  { name: 'Ludhiana', district: 'Ludhiana', state: 'Punjab', pinCode: '141001', block: 'Ludhiana' },
+  { name: 'Moga', district: 'Moga', state: 'Punjab', pinCode: '142001', block: 'Moga' },
+  { name: 'Jalandhar', district: 'Jalandhar', state: 'Punjab', pinCode: '144001', block: 'Jalandhar' },
+  { name: 'Amritsar', district: 'Amritsar', state: 'Punjab', pinCode: '143001', block: 'Amritsar' },
+  { name: 'Bathinda', district: 'Bathinda', state: 'Punjab', pinCode: '151001', block: 'Bathinda' },
+  { name: 'Faridkot', district: 'Faridkot', state: 'Punjab', pinCode: '151203', block: 'Faridkot' },
+  { name: 'Ferozepur', district: 'Ferozepur', state: 'Punjab', pinCode: '152001', block: 'Ferozepur' },
+  { name: 'Hoshiarpur', district: 'Hoshiarpur', state: 'Punjab', pinCode: '146001', block: 'Hoshiarpur' },
+  { name: 'Kapurthala', district: 'Kapurthala', state: 'Punjab', pinCode: '144601', block: 'Kapurthala' },
+  { name: 'Pathankot', district: 'Pathankot', state: 'Punjab', pinCode: '145001', block: 'Pathankot' },
+  { name: 'Rupnagar', district: 'Rupnagar', state: 'Punjab', pinCode: '140001', block: 'Rupnagar' },
+  { name: 'Mohali', district: 'S.A.S. Nagar', state: 'Punjab', pinCode: '160055', block: 'Mohali' },
+  { name: 'Tarn Taran', district: 'Tarn Taran', state: 'Punjab', pinCode: '143401', block: 'Tarn Taran' },
+  { name: 'Fazilka', district: 'Fazilka', state: 'Punjab', pinCode: '152123', block: 'Fazilka' },
+  { name: 'Sri Muktsar Sahib', district: 'Sri Muktsar Sahib', state: 'Punjab', pinCode: '152026', block: 'Sri Muktsar Sahib' },
+  { name: 'Gurdaspur', district: 'Gurdaspur', state: 'Punjab', pinCode: '143521', block: 'Gurdaspur' },
+];
 const currentDate = () => new Date().toISOString().slice(0, 10);
 const formatShortDate = (value: string) => value ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${value}T00:00:00`)) : '—';
-const addressOf = (customer: Customer) => customer.address || customer.city || 'Address not added';
+const addressOf = (customer: Customer) => [customer.address || customer.city, customer.tehsil, customer.district].filter(Boolean).join(', ') || 'Address not added';
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
+
+function parsePostOfficeResponse(payload: unknown): PostOffice[] {
+  if (!Array.isArray(payload)) return [];
+  return payload.flatMap((result) => {
+    if (!isRecord(result) || !Array.isArray(result.PostOffice)) return [];
+    return result.PostOffice.flatMap((office) => {
+      if (!isRecord(office) || typeof office.Name !== 'string' || typeof office.District !== 'string' || typeof office.State !== 'string' || typeof office.Pincode !== 'string') return [];
+      return [{
+        name: office.Name,
+        district: office.District,
+        state: office.State,
+        pinCode: office.Pincode,
+        block: typeof office.Block === 'string' ? office.Block : '',
+      }];
+    });
+  });
+}
+
+function postOfficeOptionValue(office: PostOffice) {
+  return `${office.name} · ${office.pinCode}`;
+}
+
+function normalizeIndianContactMobile(value: string) {
+  const digits = value.replace(/\D/g, '');
+  const mobile = digits.length === 12 && digits.startsWith('91') ? digits.slice(2)
+    : digits.length === 11 && digits.startsWith('0') ? digits.slice(1)
+      : digits;
+  return /^[6-9]\d{9}$/.test(mobile) ? mobile : '';
+}
+
+function isContactPickerCancellation(reason: unknown) {
+  return reason instanceof DOMException && reason.name === 'AbortError'
+    || isRecord(reason) && reason.code === 'OS-PLUG-CONT-0006';
+}
 
 function emptyPolicyDraft(holderName = ''): PolicyDraft {
   const doc = currentDate();
@@ -123,7 +195,7 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
     const movedTransactions = customers.flatMap((customer) => customer.transactions.filter((transaction) => movedNumbers.has(transaction.policyNumber)));
     const movedIndirectEntries = customers.flatMap((customer) => (customer.indirectEntries ?? []).filter((entry) => entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber)));
     const targetEntries = [...(previousTarget?.indirectEntries ?? []), ...movedIndirectEntries];
-    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
+    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.tehsil.trim() || form.district.trim() || form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), district: form.district.trim(), tehsil: form.tehsil.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
     onUpdate((current) => {
       const withoutMoved = current.filter((customer) => customer.id !== targetId).map((customer) => ({ ...customer, policies: customer.policies.filter((policy) => !movedNumbers.has(policy.number)), transactions: customer.transactions.filter((transaction) => !movedNumbers.has(transaction.policyNumber)), indirectEntries: (customer.indirectEntries ?? []).filter((entry) => !(entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber))) }));
       return [...withoutMoved, target];
@@ -252,7 +324,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Family Accounts</button>
     <div className="mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-4 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-5">
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-        <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, customer.address || `Full address not added${customer.city ? ` · City: ${customer.city}` : ''}`, customer.pinCode ? `Pin Code ${customer.pinCode}` : ''].filter(Boolean).join(', ')}</span></p></div></div>
+        <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, customer.address || `Full address not added${customer.city ? ` · City: ${customer.city}` : ''}`, customer.tehsil, customer.district, customer.pinCode ? `Pin Code ${customer.pinCode}` : ''].filter(Boolean).join(', ')}</span></p></div></div>
         <div className="rounded-2xl bg-white/10 px-4 py-3 sm:min-w-48 sm:text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Total family net balance</p><p className={`mt-1 text-xl font-black ${balance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{balance < 0 ? '-' : ''}{formatCurrency(Math.abs(balance))}</p></div>
       </div>
       <button onClick={() => setShowEdit((open) => !open)} className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-5 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit Profile</button>
@@ -339,16 +411,111 @@ function FamilyDocumentsPage({ documents, onBack, onSave, onDelete }: { document
 }
 
 function FamilyAccountModal({ customers, customer, onClose, onSave, inline, personalOnly }: { customers: Customer[]; customer: Customer | null; onClose: () => void; onSave: (form: FamilyForm, mergeNumbers: string[]) => void; inline?: boolean; personalOnly?: boolean }) {
-  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', pinCode: customer.pinCode || '', phone: customer.phone, email: customer.email || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', pinCode: '', phone: '', email: '', openingBalance: '0.00', policies: [] });
+  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', district: customer.district || '', tehsil: customer.tehsil || '', pinCode: customer.pinCode || '', phone: customer.phone, email: customer.email || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', district: '', tehsil: '', pinCode: '', phone: '', email: '', openingBalance: '0.00', policies: [] });
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeSearch, setMergeSearch] = useState('');
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
   const [amountError, setAmountError] = useState('');
+  const [contactError, setContactError] = useState('');
+  const [postOfficeMatches, setPostOfficeMatches] = useState<PostOffice[]>([]);
+  const [postOfficeError, setPostOfficeError] = useState('');
+  const [pinCodeError, setPinCodeError] = useState('');
+  const [pinLookupQuery, setPinLookupQuery] = useState('');
   const available = customers.flatMap((item) => item.policies.map((policy) => ({ customer: item, policy }))).filter(({ customer: item, policy }) => item.id !== customer?.id && (!mergeSearch.trim() || `${item.name} ${policyText(policy)}`.toLowerCase().includes(mergeSearch.trim().toLowerCase())));
   const update = (key: keyof Omit<FamilyForm, 'policies'>, value: string) => setForm((current) => ({ ...current, [key]: value }));
   const updatePolicy = (index: number, key: keyof PolicyDraft, value: string) => {
     setAmountError('');
     setForm((current) => ({ ...current, policies: current.policies.map((policy, itemIndex) => itemIndex === index ? updateDraft(policy, key, value) : policy) }));
+  };
+  useEffect(() => {
+    const query = form.tehsil.trim();
+    if (query.length < 3) {
+      setPostOfficeMatches([]);
+      setPostOfficeError('');
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`https://api.postalpincode.in/postoffice/${encodeURIComponent(query)}`, { signal: controller.signal });
+        if (!response.ok) throw new Error(`India Post lookup failed (${response.status}).`);
+        const offices = parsePostOfficeResponse(await response.json());
+        setPostOfficeMatches(offices);
+        setPostOfficeError(offices.length ? '' : 'No matching post offices were found.');
+      } catch (reason) {
+        if (reason instanceof Error && reason.name === 'AbortError') return;
+        setPostOfficeError(reason instanceof Error ? reason.message : 'Unable to look up post offices.');
+      }
+    }, 350);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [form.tehsil]);
+  useEffect(() => {
+    if (!/^\d{6}$/.test(pinLookupQuery)) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`https://api.postalpincode.in/pincode/${pinLookupQuery}`, { signal: controller.signal });
+        if (!response.ok) throw new Error(`India Post PIN lookup failed (${response.status}).`);
+        const offices = parsePostOfficeResponse(await response.json());
+        const office = offices[0];
+        if (!office) {
+          setPinCodeError(`No post office matches PIN code ${pinLookupQuery}.`);
+          return;
+        }
+        setForm((current) => ({ ...current, district: office.district, tehsil: office.block || office.name }));
+        setPinCodeError('');
+        setPostOfficeError('');
+      } catch (reason) {
+        if (reason instanceof Error && reason.name === 'AbortError') return;
+        setPinCodeError(reason instanceof Error ? reason.message : 'Unable to look up this PIN code.');
+      }
+    }, 300);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [pinLookupQuery]);
+  const pickPhoneContact = async () => {
+    setContactError('');
+    try {
+      let candidateNumbers: string[] = [];
+      let pickedName = '';
+      if (Capacitor.isNativePlatform()) {
+        const picked = await Contacts.pickContactField({ field: 'phone' });
+        candidateNumbers = [picked.value];
+        pickedName = picked.displayName || '';
+      } else {
+        const picker = (navigator as Navigator & { contacts?: BrowserContactPicker }).contacts;
+        if (!picker?.select) {
+          setContactError('Contact picking is not available in this browser. Enter the mobile number manually.');
+          return;
+        }
+        const picked = await picker.select(['name', 'tel'], { multiple: false });
+        candidateNumbers = picked.flatMap((contact) => contact.tel ?? []);
+        pickedName = picked[0]?.name?.[0] || '';
+      }
+      const phone = candidateNumbers.map(normalizeIndianContactMobile).find(Boolean);
+      if (!phone) {
+        setContactError('The selected contact does not have a valid 10-digit Indian mobile number.');
+        return;
+      }
+      setForm((current) => ({ ...current, phone, name: current.name.trim() ? current.name : pickedName.trim() || current.name }));
+    } catch (reason) {
+      if (isContactPickerCancellation(reason)) return;
+      setContactError(reason instanceof Error ? `Unable to open contacts: ${reason.message}` : 'Unable to open contacts. Enter the mobile number manually.');
+    }
+  };
+  const chooseTehsil = (value: string) => {
+    const office = [...punjabPostOffices, ...postOfficeMatches].find((item) => item.name.toLowerCase() === value.trim().toLowerCase()
+      || postOfficeOptionValue(item).toLowerCase() === value.trim().toLowerCase());
+    setForm((current) => office
+      ? { ...current, tehsil: office.name, district: office.district, pinCode: office.pinCode }
+      : { ...current, tehsil: value });
+    setPinLookupQuery('');
+    setPinCodeError('');
+  };
+  const changePinCode = (value: string) => {
+    const pinCode = value.replace(/\D/g, '').slice(0, 6);
+    update('pinCode', pinCode);
+    setPinCodeError('');
+    setPinLookupQuery(/^\d{6}$/.test(pinCode) ? pinCode : '');
   };
   const save = () => {
     const invalidAmount = !personalOnly && form.policies.some((policy) => [policy.basicPremium, policy.sumAssured].some((value) => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0)));
@@ -362,11 +529,55 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
       return;
     }
     setAmountError('');
-    onSave(form, personalOnly ? [] : mergeNumbers);
+    onSave(form, mergeNumbers);
   };
-  const personalFields = <section><SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field><Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field><Field label="Mobile Number"><input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="field" /></Field><Field label="Pin Code"><input value={form.pinCode} onChange={(event) => update('pinCode', event.target.value)} placeholder="143001" className="field" /></Field><Field label="Full Address" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="Village / Mohalla, Post Office, District" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field><Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field><Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field></div></section>;
-  const policyFields = <section><SectionHeading number="02" title="Link / add policies" text="Merge existing policies or add new policy details under this family." /><button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Merge Existing Policies {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>{mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search available policies" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div><div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div></div>}<div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div><button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button></section>;
-  const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
+  const mergePicker = <>
+    <button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Merge Existing Policies {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>
+    {mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4">
+      <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search by policy number or customer name" aria-label="Search available policies to merge" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div>
+      <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under: {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div>
+    </div>}
+  </>;
+  const personalFields = <section>
+    <SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." />
+    <div className="grid gap-4 sm:grid-cols-2">
+      <Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field>
+      <Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field>
+      <label className="block text-xs font-bold text-slate-500">Mobile Number
+        <span className="mt-2 flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399] focus-within:ring-4 focus-within:ring-blue-100">
+          <input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="min-w-0 flex-1 px-3 text-sm text-slate-900 outline-none" />
+          <button type="button" onClick={() => void pickPhoneContact()} aria-label="Choose mobile number from contacts" title="Choose from contacts" className="grid w-12 shrink-0 place-items-center border-l border-slate-200 text-[#003399] transition hover:bg-blue-50"><Contact size={19} /></button>
+        </span>
+        {contactError && <span role="alert" className="mt-1 block text-[11px] font-semibold text-red-600">{contactError}</span>}
+      </label>
+      <Field label="Full Address" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="House, street, village / mohalla" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field>
+      <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+        <label className="block text-xs font-bold text-slate-500">District
+          <input list="punjab-district-options" value={form.district} onChange={(event) => update('district', event.target.value)} placeholder="Search district" className="field mt-2" />
+          <datalist id="punjab-district-options">{[...new Set([...punjabDistricts, ...postOfficeMatches.map((office) => office.district)])].map((district) => <option key={district} value={district} />)}</datalist>
+        </label>
+        <label className="block text-xs font-bold text-slate-500">Tehsil / Post Office
+          <input list="punjab-post-office-options" value={form.tehsil} onChange={(event) => chooseTehsil(event.target.value)} placeholder="Search tehsil or post office" className="field mt-2" />
+          <datalist id="punjab-post-office-options">{[...new Map([...punjabPostOffices, ...postOfficeMatches].map((office) => [`${office.name.toLowerCase()}-${office.pinCode}`, office])).values()].map((office) => <option key={`${office.name}-${office.pinCode}`} value={postOfficeOptionValue(office)}>{office.district}</option>)}</datalist>
+          {postOfficeError && <span role="status" className="mt-1 block text-[11px] font-semibold text-slate-500">{postOfficeError}</span>}
+        </label>
+        <label className="block text-xs font-bold text-slate-500">Pin Code
+          <input value={form.pinCode} onChange={(event) => changePinCode(event.target.value)} inputMode="numeric" maxLength={6} placeholder="6-digit PIN" className="field mt-2" />
+          {pinCodeError && <span role="status" className="mt-1 block text-[11px] font-semibold text-slate-500">{pinCodeError}</span>}
+        </label>
+      </div>
+      <Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field>
+      <Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field>
+    </div>
+  </section>;
+  const policyFields = <section>
+    <SectionHeading number="02" title="Link / add policies" text="Merge existing policies or add new policy details under this family." />
+    {mergePicker}
+    <div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div>
+    <button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button>
+  </section>;
+  const editMergeFields = <section><SectionHeading number="02" title="Link existing policies" text="Search for policies currently under another account and move selected policies here." />{mergePicker}</section>;
+  const body = <><div className="space-y-6">{personalFields}{personalOnly ? editMergeFields : policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
@@ -388,12 +599,16 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [isLapsedView, setIsLapsedView] = useState(false);
   const [selectedLapsedKey, setSelectedLapsedKey] = useState<string | null>(null);
   const [isLapsedImportOpen, setIsLapsedImportOpen] = useState(false);
+  const [lapsedQuery, setLapsedQuery] = useState('');
   const allPolicies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy }))), [customers]);
   const plans = useMemo(() => [...new Set(allPolicies.map(({ policy }) => policy.planNumber || policy.plan))].filter(Boolean).sort(), [allPolicies]);
   const inforceCount = allPolicies.filter(({ policy }) => !policyIsLapsed(policy)).length;
   const lapsedCount = allPolicies.length - inforceCount;
   const selectedRecord = selectedKey ? allPolicies.find(({ policy }) => policy.number === selectedKey) ?? null : null;
   const lapsedRecords = allPolicies.filter(({ policy }) => policyIsLapsed(policy));
+  const lapsedTerm = lapsedQuery.trim().toLowerCase();
+  const filteredLapsedRecords = useMemo(() => lapsedRecords.filter(({ customer, policy }) => !lapsedTerm
+    || `${policy.number} ${policy.holderName || customer.name}`.toLowerCase().includes(lapsedTerm)), [lapsedRecords, lapsedTerm]);
   const selectedLapsedRecord = selectedLapsedKey ? lapsedRecords.find(({ customer, policy }) => `${customer.id}:${policy.number}` === selectedLapsedKey) ?? null : null;
   useEffect(() => {
     if (selectedLapsedKey && !selectedLapsedRecord) {
@@ -620,11 +835,12 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     }
   };
 
-  if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
+  if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
   if (isLapsedView) return <section>
     <button onClick={() => { setIsLapsedView(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-red-600">Policy recovery</p><h2 className="text-2xl font-black tracking-tight text-slate-950">Lapsed Policies</h2><p className="mt-1 text-sm text-slate-500">{lapsedRecords.length} lapsed policies</p></div><button onClick={() => setIsLapsedImportOpen(true)} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><UploadCloud size={16} />Import Lapsed List</button></div>
-    <div className="space-y-3">{lapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!lapsedRecords.length && <EmptyState icon={<FileText size={28} />} title="No lapsed policies found" text="Import a lapsed list or check policy FUP dates." />}</div>
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-red-600">Policy recovery</p><h2 className="text-2xl font-black tracking-tight text-slate-950">Lapsed Policies</h2><p className="mt-1 text-sm text-slate-500">{filteredLapsedRecords.length} of {lapsedRecords.length} lapsed policies</p></div><button onClick={() => setIsLapsedImportOpen(true)} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><UploadCloud size={16} />Import Lapsed List</button></div>
+    <div className="mb-4 relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input value={lapsedQuery} onChange={(event) => setLapsedQuery(event.target.value)} placeholder="Search policy number or customer name" aria-label="Search lapsed policies" className="h-12 w-full min-w-0 rounded-xl border border-slate-200 bg-white pl-11 pr-4 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>
+    <div className="space-y-3">{filteredLapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!filteredLapsedRecords.length && <EmptyState icon={<FileText size={28} />} title={lapsedRecords.length ? 'No lapsed policies match your search' : 'No lapsed policies found'} text={lapsedRecords.length ? 'Try another policy number or customer name.' : 'Import a lapsed list or check policy FUP dates.'} />}</div>
     {isLapsedImportOpen && <LapsedPolicyImportModal onClose={() => setIsLapsedImportOpen(false)} onImport={importLapsedPolicies} />}
   </section>;
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} receiptSettings={receiptSettings} />;
@@ -686,7 +902,7 @@ function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => vo
   </article>;
 }
 
-function LapsedPolicyDetailPage({ customers, customer, policy, onBack, onUpdate, onToast, onStartTransaction, onPageChange }: { customers: Customer[]; customer: Customer; policy: Policy; onBack: () => void; onUpdate: UpdateCustomers; onToast: (message: string) => void; onStartTransaction: ViewProps['onStartTransaction']; onPageChange?: PolicyPageChange }) {
+function LapsedPolicyDetailPage({ customers, customer, policy, manageData, onManageDataUpdate, onBack, onUpdate, onToast, onStartTransaction, onPageChange }: { customers: Customer[]; customer: Customer; policy: Policy; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onUpdate: UpdateCustomers; onToast: (message: string) => void; onStartTransaction: ViewProps['onStartTransaction']; onPageChange?: PolicyPageChange }) {
   const [isEditing, setIsEditing] = useState(false);
   const calculation = calculateLapsedRevival(policy);
   const mode = modeCodes[policy.mode] || policy.mode || '—';
@@ -694,6 +910,29 @@ function LapsedPolicyDetailPage({ customers, customer, policy, onBack, onUpdate,
   const backFromEdit = () => {
     setIsEditing(false);
     onPageChange?.('Lapsed Policy Details', onBack);
+  };
+  const deletePolicy = () => {
+    if (!window.confirm('Are you sure you want to delete this lapsed policy?')) return;
+    const policyTransactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
+    const transactionIds = new Set(policyTransactions.map((transaction) => transaction.id));
+    const linkedEntries = [...manageData.indirectEntries, ...(customer.indirectEntries ?? [])].filter((entry) => entry.policyNumber === policy.number
+      || Boolean(entry.linkedTransactionId && transactionIds.has(entry.linkedTransactionId)));
+    const linkedEntryIds = new Set(linkedEntries.map((entry) => entry.id));
+    const linkedLedgerIds = new Set([
+      ...[...transactionIds].map((id) => `account-entry-${id}`),
+      ...[...linkedEntryIds].map((id) => `account-entry-${id}`),
+      ...[...transactionIds].map((id) => `legacy-${customer.id}-${id}`),
+    ]);
+    onUpdate((current) => current.map((item) => item.id === customer.id
+      ? { ...item, policies: item.policies.filter((existing) => existing.number !== policy.number), transactions: item.transactions.filter((transaction) => !transactionIds.has(transaction.id)), indirectEntries: (item.indirectEntries ?? []).filter((entry) => !linkedEntryIds.has(entry.id)) }
+      : item));
+    onManageDataUpdate((current) => ({
+      ...current,
+      indirectEntries: current.indirectEntries.filter((entry) => !linkedEntryIds.has(entry.id)),
+      accountEntries: current.accountEntries.filter((entry) => !linkedLedgerIds.has(entry.id)),
+    }));
+    onToast('Lapsed policy deleted.');
+    onBack();
   };
   if (isEditing) return <PolicyFormPage customers={customers} policy={policy} family={customer} onCancel={backFromEdit} onSave={(updatedPolicy) => {
     onUpdate((current) => current.map((item) => item.id === customer.id
@@ -711,6 +950,7 @@ function LapsedPolicyDetailPage({ customers, customer, policy, onBack, onUpdate,
         <div className="flex flex-wrap gap-2">
           <button onClick={() => { setIsEditing(true); onPageChange?.('Edit Policy', backFromEdit); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-xs font-black text-white hover:bg-white/20"><Pencil size={14} />Edit Policy</button>
           <button onClick={() => onStartTransaction('payout', customer.id, policy.number)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#FFD700] px-4 text-xs font-black text-[#003399] hover:bg-yellow-300"><ReceiptText size={14} />Revival / Pay-Out</button>
+          <button onClick={deletePolicy} className="inline-flex h-10 items-center px-2 text-xs font-black text-red-200 underline decoration-red-300 underline-offset-4 hover:text-white">Delete</button>
         </div>
       </div>
     </div>
@@ -808,20 +1048,34 @@ function calculateLapsedRevival(policy: Policy) {
 
 function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; onImport: (rows: LapsedImportRow[]) => void }) {
   const [fileName, setFileName] = useState('');
-  const [rows, setRows] = useState<LapsedImportRow[]>([]);
+  const [batch, setBatch] = useState<LapsedImportBatch | null>(null);
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
+  const [rowsPerPage, setRowsPerPage] = useState<'10' | '25'>('10');
+  const [currentPage, setCurrentPage] = useState(1);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [passwordFile, setPasswordFile] = useState<File | null>(null);
   const [passwordError, setPasswordError] = useState('');
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const rows = batch?.rows ?? [];
+  const pageSize = Number(rowsPerPage);
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const pageStart = (currentPage - 1) * pageSize;
+  const pageRows = rows.slice(pageStart, pageStart + pageSize).map((row, offset) => ({ row, index: pageStart + offset }));
+  const allSelected = rows.length > 0 && selectedRows.length === rows.length;
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, pageCount));
+  }, [pageCount]);
   const parseFile = async (file: File, password?: string) => {
     setBusy(true);
     setError('');
     try {
       const content = await readImportFile(file, password);
       const parsed = parseLapsedImportRows(content.rows, content.text);
-      if (!parsed.length) throw new Error('No lapsed policies found. Include Policy No., Name, DOC, Plan/Term, Frequency or Mode, FUP, and Basic Premium columns.');
-      setRows(parsed);
+      setBatch(parsed);
+      setSelectedRows(parsed.rows.map((_, index) => index));
+      setCurrentPage(1);
+      if (!parsed.rows.length) setError('No valid lapsed policies were found. Policy numbers must contain 8 to 10 digits and each row must include a customer name.');
       setPasswordOpen(false);
       setPasswordFile(null);
       setPasswordError('');
@@ -839,49 +1093,88 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
     const file = event.target.files?.[0];
     if (!file) return;
     setFileName(file.name);
-    setRows([]);
+    setBatch(null);
+    setSelectedRows([]);
+    setCurrentPage(1);
     setError('');
     void parseFile(file);
     event.target.value = '';
   };
   return <>
-    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><section className="w-full max-w-2xl rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
-      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">PDF · Excel · CSV</p><h3 className="text-lg font-black">Import Lapsed List</h3></div><button onClick={onClose} className="text-sm font-bold text-slate-500">Close</button></div>
-      <p className="mt-2 text-xs leading-5 text-slate-500">Policy No., Name, DOC, Plan/Term, PPT, Frequency or Mode, FUP, Basic Premium, and Mobile are imported. Password-protected PDF and Excel files will prompt for their password.</p>
-      <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#003399] px-4 py-5 text-sm font-black text-[#003399] hover:bg-blue-50"><UploadCloud size={18} />{fileName || 'Choose lapsed-list file'}<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={handleFile} disabled={busy} className="hidden" /></label>
+    <ModalShell title="Import Lapsed List" eyebrow="Preview before adding" onClose={onClose} wide>
+      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">PDF, Excel (.xlsx / .xls), and CSV lapsed policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy No., Name, Mobile, Plan / Table, Term, PPT, DOC, Frequency / Mode, FUP, and Basic Premium are imported. Password-protected files will prompt for their password.</p></div>
+      <label className={`mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-5 text-sm font-black text-[#003399] transition hover:bg-blue-50 ${busy ? 'pointer-events-none opacity-60' : ''}`}><UploadCloud size={18} />{fileName || 'Choose lapsed-list file'}<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={handleFile} disabled={busy} className="hidden" /></label>
       {busy && <p className="mt-3 text-xs font-bold text-[#003399]">Reading lapsed list…</p>}
       {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
-      {!!rows.length && <><p className="mt-4 rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">{rows.length} lapsed policy rows ready to import.</p><div className="mt-3 max-h-56 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[940px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Policy No.', 'Name', 'Mobile', 'DOC', 'Plan / Term', 'PPT', 'Frequency / Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody>{rows.slice(0, 20).map((row, index) => <tr key={`${row.number}-${index}`} className="border-t"><td className="px-3 py-2 font-mono">{row.number}</td><td className="px-3 py-2">{row.holderName}</td><td className="px-3 py-2">{row.mobile || '—'}</td><td className="px-3 py-2">{row.doc || '—'}</td><td className="px-3 py-2">{row.planNumber} / {row.term}</td><td className="px-3 py-2">{row.ppt}</td><td className="px-3 py-2">{row.mode}</td><td className="px-3 py-2">{row.nextDue || '—'}</td><td className="px-3 py-2">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div><button onClick={() => onImport(rows)} className="mt-4 h-11 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Import {rows.length} Lapsed Policies</button></>}
-    </section></div>
+      {batch && <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <SummaryCount label="Parsed Valid Policies" value={rows.length} color="text-emerald-700" />
+        <SummaryCount label="Skipped Header / Invalid Lines" value={batch.skippedCount} color="text-amber-700" />
+        <SummaryCount label="Selected to Import" value={selectedRows.length} color="text-[#003399]" />
+      </div>}
+      {!!rows.length && <>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-600">Rows per page<select value={rowsPerPage} onChange={(event) => { setRowsPerPage(event.target.value as '10' | '25'); setCurrentPage(1); }} disabled={busy} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-bold text-slate-800"><option value="10">10</option><option value="25">25</option></select></label>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setCurrentPage((page) => Math.max(1, page - 1))} disabled={busy || currentPage <= 1} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#003399] px-3 text-xs font-black text-[#003399] enabled:hover:bg-blue-50 disabled:opacity-40"><ArrowLeft size={14} />Previous</button>
+            <span className="min-w-20 text-center text-xs font-bold text-slate-600">Page {currentPage} of {pageCount}</span>
+            <button type="button" onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))} disabled={busy || currentPage >= pageCount} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#003399] px-3 text-xs font-black text-[#003399] enabled:hover:bg-blue-50 disabled:opacity-40">Next<ChevronRight size={14} /></button>
+          </div>
+        </div>
+        <div className="mt-3 max-w-full overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[940px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>
+          <th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={allSelected} onChange={() => setSelectedRows(allSelected ? [] : rows.map((_, index) => index))} disabled={busy} className="h-4 w-4 accent-[#003399]" />{allSelected ? 'Deselect All' : 'Select All'}</label></th>
+          {['Policy No.', 'Name', 'Mobile', 'DOC', 'Plan / Term', 'PPT', 'Frequency / Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-3 font-black">{label}</th>)}
+        </tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}>
+          <td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td>
+          <td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.mobile || '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{row.planNumber || '—'} / {row.term || '—'}</td><td className="px-3 py-3">{row.ppt || '—'}</td><td className="px-3 py-3">{row.mode}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td>
+        </tr>)}</tbody></table></div>
+        <p className="mt-2 text-right text-xs text-slate-500">Showing {pageStart + 1}–{Math.min(pageStart + pageRows.length, rows.length)} of {rows.length} valid rows</p>
+      </>}
+      <ModalActions onClose={onClose} onPrimary={() => onImport(rows.filter((_, index) => selectedRows.includes(index)))} primary={`Import ${selectedRows.length} Lapsed Policies`} disabled={busy || selectedRows.length === 0} />
+    </ModalShell>
     {passwordOpen && passwordFile && <FilePasswordModal fileName={passwordFile.name} error={passwordError} onCancel={() => { setPasswordOpen(false); setPasswordFile(null); }} onSubmit={(password) => { setPasswordError(''); void parseFile(passwordFile, password); }} />}
   </>;
 }
 
-function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): LapsedImportRow[] {
+function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): LapsedImportBatch {
   const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
   const headerIndex = sourceRows.findIndex((row) => row.some((value) => ['policyno', 'policynumber', 'policy'].includes(normalize(value)))
     && row.some((value) => ['name', 'customer', 'customername', 'nameofassured', 'assuredname', 'holdername', 'policyholder', 'policyholdername'].includes(normalize(value))));
   if (headerIndex >= 0) {
     const headers = sourceRows[headerIndex].map((value) => String(value ?? '').trim());
-    const rows = sourceRows.slice(headerIndex + 1).map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index] ?? ''])));
-    return rows.map((record) => {
+    const records = sourceRows.slice(headerIndex + 1);
+    const rows: LapsedImportRow[] = [];
+    let skippedCount = sourceRows.slice(0, headerIndex).filter((row) => row.some((value) => String(value ?? '').trim())).length + 1;
+    records.forEach((values) => {
+      if (!values.some((value) => String(value ?? '').trim())) return;
+      if (isRepeatedLapsedHeader(values)) {
+        skippedCount += 1;
+        return;
+      }
+      const record = Object.fromEntries(headers.map((header, index) => [header, values[index] ?? '']));
       const row = toImportRow(record);
-      return { ...row, mobile: extractLapsedMobile(record, row.number) };
-    }).filter((row) => row.number && row.holderName).map((row) => ({
-      number: row.number.trim(),
-      holderName: row.holderName.trim(),
-      planNumber: row.planNumber,
-      term: row.term,
-      ppt: row.ppt,
-      doc: row.doc,
-      mode: row.mode,
-      nextDue: row.nextDue,
-      basicPremium: row.basicPremium,
-      mobile: row.mobile,
-    }));
+      const number = row.number.trim();
+      const holderName = row.holderName.trim();
+      if (!/^\d{8,10}$/.test(number) || !holderName) {
+        skippedCount += 1;
+        return;
+      }
+      rows.push({
+        number,
+        holderName,
+        planNumber: row.planNumber,
+        term: row.term,
+        ppt: row.ppt,
+        doc: row.doc,
+        mode: row.mode,
+        nextDue: row.nextDue,
+        basicPremium: row.basicPremium,
+        mobile: extractLapsedMobile(record, number),
+      });
+    });
+    return { rows, skippedCount };
   }
   const dueList = parseLicDueListText(sourceText);
-  return dueList.rows.filter((row) => row.number && row.holderName).map((row) => ({
+  const rows = dueList.rows.filter((row) => /^\d{8,10}$/.test(row.number) && row.holderName.trim()).map((row) => ({
     number: row.number.trim(),
     holderName: row.holderName.trim(),
     planNumber: row.planNumber,
@@ -893,6 +1186,14 @@ function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): Lap
     basicPremium: row.basicPremium,
     mobile: row.mobile,
   }));
+  const nonEmptyLines = sourceRows.filter((row) => row.some((value) => String(value ?? '').trim())).length;
+  return { rows, skippedCount: Math.max(0, nonEmptyLines - rows.length) };
+}
+
+function isRepeatedLapsedHeader(values: unknown[]) {
+  const normalized = values.map((value) => normalizeHeader(String(value ?? '')));
+  return normalized.some((value) => ['policyno', 'policynumber', 'policy'].includes(value))
+    && normalized.some((value) => ['name', 'customer', 'customername', 'nameofassured', 'assuredname', 'holdername', 'policyholder', 'policyholdername'].includes(value));
 }
 
 function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImport: (batch: PolicyImportBatch, reportProgress: (current: number, total: number) => void) => Promise<PolicyImportSummary> }) {
@@ -1110,7 +1411,7 @@ function splitDelimitedLine(line: string, delimiter: string) {
 
 function isSummaryOrHeader(line: string) {
   return /(?:page\s*total|grand\s*total|total\s+premium)/i.test(line)
-    || /^\s*(?:branch\s*code|premdue\b|lic\s+(?:of|life)|life\s+insurance\s+corporation|page\s+\d+\b)/i.test(line)
+    || /^\s*(?:total\b|sub\s*total\b|summary\b|branch\b|premdue\b|lic\s+(?:of|life)|life\s+insurance\s+corporation|page\s+\d+\b)/i.test(line)
     || (/policy\s*(?:no|number)/i.test(line) && /(?:assured|holder|name)/i.test(line));
 }
 
@@ -1240,10 +1541,7 @@ function parseLicDueListText(text: string, branchCode = extractBranchCode(text))
       const end = start + match[0].length;
       return !/\d/.test(line[start - 1] || '') && !/\d/.test(line[end] || '');
     });
-    const policies = candidates.filter((match, index) => {
-      if (index === 0) return true;
-      return !(match[0].length === 10 && /^[6-9]/.test(match[0]));
-    });
+    const policies = candidates.filter((match) => !(candidates.length > 1 && match[0].length === 10 && /^[6-9]/.test(match[0])));
     if (policies.length) {
       finishCurrent();
       finishOrphan();
@@ -1284,9 +1582,16 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   const modeIndex = modeMatch?.index ?? (singleModeMatch && planMatch
     ? planMatch.index! + planMatch[0].length + singleModeMatch.index! + singleModeMatch[0].lastIndexOf(singleModeMatch[1])
     : undefined);
-  const premiumMatches = [...afterNumber.matchAll(/\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})\b/g)];
-  const firstPremiumMatch = premiumMatches[0];
-  const anchors = [fullDates[0]?.index, planMatch?.index, modeIndex, monthYearDates[0]?.index, firstPremiumMatch?.index].filter((index): index is number => index !== undefined);
+  const excludedNumericRanges = [...fullDates, ...monthYearDates, ...planMatches]
+    .map((match) => [match.index!, match.index! + match[0].length] as const);
+  const premiumMatches = [...afterNumber.matchAll(/\b\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?\b/g)]
+    .filter((match) => {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      return !excludedNumericRanges.some(([rangeStart, rangeEnd]) => start < rangeEnd && end > rangeStart);
+    });
+  const premiumMatch = premiumMatches[premiumMatches.length - 1];
+  const anchors = [fullDates[0]?.index, planMatch?.index, modeIndex, monthYearDates[0]?.index, premiumMatch?.index].filter((index): index is number => index !== undefined);
   const nameEnd = anchors.length ? Math.min(...anchors) : afterNumber.length;
   const holderName = afterNumber.slice(0, nameEnd).replace(/(?:s\.?\s*no\.?|serial\s*(?:no|number))\s*[:#-]?\s*\d{1,3}/gi, ' ').replace(/\b\d{1,3}\b/g, ' ').replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
   const nextDueToken = monthYearDates.length ? monthYearDates[0][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
@@ -1294,7 +1599,7 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   const nextDue = nextDueToken ? normalizeFupDate(nextDueToken, doc) : '';
   const planNumber = planMatch?.[1] || '';
   const term = planMatch?.[2] || '25';
-  const premium = premiumMatches.length ? formatAmountInput(premiumMatches[0][0]) : '';
+  const premium = premiumMatch ? formatAmountInput(premiumMatch[0]) : '';
   return {
     number,
     holderName,
@@ -1351,7 +1656,7 @@ function PolicyEditor({ index, policy, onChange, onRemove }: { index: number; po
 function PolicyText(policy: Policy) { return `${policy.number} ${policy.holderName || ''} ${policy.planNumber || policy.plan}`; }
 function policyText(policy: Policy) { return PolicyText(policy); }
 
-function ModalShell({ title, eyebrow, onClose, wide, children }: { title: string; eyebrow: string; onClose: () => void; wide?: boolean; children: ReactNode }) { return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className={`max-h-[94vh] w-full overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl ${wide ? 'max-w-4xl' : 'max-w-2xl'}`}><div className="sticky top-0 z-10 flex items-center justify-between border-b-2 border-[#003399] bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">{eyebrow}</p><h2 className="mt-1 text-lg font-black text-slate-950">{title}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{children}</div></div></div>; }
+function ModalShell({ title, eyebrow, onClose, wide, children }: { title: string; eyebrow: string; onClose: () => void; wide?: boolean; children: ReactNode }) { return <div className="fixed inset-0 z-40 flex items-end justify-center overflow-hidden bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className={`max-h-[94vh] w-full max-w-full overflow-x-hidden overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl ${wide ? 'sm:max-w-4xl' : 'sm:max-w-2xl'}`}><div className="sticky top-0 z-10 flex items-center justify-between border-b-2 border-[#003399] bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">{eyebrow}</p><h2 className="mt-1 text-lg font-black text-slate-950">{title}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="min-w-0 p-5 sm:p-7">{children}</div></div></div>; }
 function ModalActions({ onClose, onPrimary, primary, disabled, onBack }: { onClose: () => void; onPrimary: () => void; primary: string; disabled?: boolean; onBack?: () => void }) { return <div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button>{onBack && <button onClick={onBack} className="rounded-xl px-5 py-3 text-sm font-bold text-[#003399] hover:bg-blue-50">Back</button>}<button disabled={disabled} onClick={onPrimary} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{primary}</button></div>; }
 function SectionHeading({ number, title, text }: { number: string; title: string; text: string }) { return <div className="mb-5 flex gap-3"><span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#003399] text-xs font-black text-white">{number}</span><div><h3 className="text-base font-black text-slate-950">{title}</h3><p className="mt-1 text-xs leading-5 text-slate-500">{text}</p></div></div>; }
 function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) { return <label className={`block text-xs font-bold text-slate-500 ${wide ? 'sm:col-span-2' : ''}`}>{label}<span className="mt-2 block">{children}</span></label>; }
