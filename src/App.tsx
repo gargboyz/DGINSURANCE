@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
@@ -70,6 +72,7 @@ const STORAGE_KEY = 'dg-insurance-customers';
 const MANAGE_STORAGE_KEY = 'dg-insurance-manage-data';
 const SYNC_UPDATED_AT_KEY = 'dg-insurance-sync-updated-at';
 const LOGIN_IDENTIFIER_KEY = 'dg-insurance-last-login-identifier';
+const DAILY_LOGIN_DATE_KEY = 'dg-insurance-login-date';
 const CLOUD_STORE_KEY = 'main_advisor_state';
 const FINANCIAL_YEARS = ['2022-23', '2023-24', '2024-25', '2025-26', '2026-27'];
 const today = new Date().toISOString().slice(0, 10);
@@ -132,6 +135,14 @@ const emptyForm = (branchCode = '164'): FormState => ({
 const formatCurrencyPrecise = formatCurrency;
 const formatDate = (value: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`));
 const toLocalDateString = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+function hasCurrentDailyLoginSession() {
+  try {
+    return localStorage.getItem(DAILY_LOGIN_DATE_KEY) === toLocalDateString(new Date());
+  } catch (error) {
+    console.error('Unable to read the daily login session.', error);
+    return false;
+  }
+}
 const getMonthRange = (month: string) => {
   const [year, monthNumber] = month.split('-').map(Number);
   const lastDay = new Date(year, monthNumber, 0).getDate();
@@ -252,7 +263,8 @@ function readRememberedLoginIdentifier() {
 
 function App() {
   const [isSplashVisible, setIsSplashVisible] = useState(true);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(hasCurrentDailyLoginSession);
+  const [updateAvailable, setUpdateAvailable] = useState('');
   const [loginIdentifier, setLoginIdentifier] = useState(readRememberedLoginIdentifier);
   const [loginPin, setLoginPin] = useState('');
   const [isPinVisible, setIsPinVisible] = useState(false);
@@ -295,6 +307,89 @@ function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   appStateRef.current = { customers, manageData };
+
+  const logoutApp = useCallback(() => {
+    try {
+      localStorage.removeItem(DAILY_LOGIN_DATE_KEY);
+    } catch (error) {
+      console.error('Unable to clear the daily login session.', error);
+      setToast('Unable to clear the saved login date on this device.');
+    }
+
+    if (supabase) {
+      void supabase.auth.signOut().then(({ error }) => {
+        if (error) console.error('Unable to clear the Supabase Auth session.', error);
+      }).catch((error: unknown) => {
+        console.error('Unable to clear the Supabase Auth session.', error);
+      });
+    }
+
+    setIsAuthenticated(false);
+    setLoginPin('');
+    setLoginError('');
+    setIsPinVisible(false);
+    setActiveTab('home');
+    setSubPage(null);
+    setProfileCustomerId(null);
+    setLedgerCustomerId(null);
+    ledgerReturnPageRef.current = null;
+    setHomeView('dashboard');
+    setTransactionType(null);
+    setSelectedTransactionCustomerId(null);
+    setReceiptAttachment(null);
+  }, []);
+
+  const checkDailyLoginSession = useCallback(() => {
+    try {
+      const savedLoginDate = localStorage.getItem(DAILY_LOGIN_DATE_KEY);
+      if (savedLoginDate && savedLoginDate !== toLocalDateString(new Date())) logoutApp();
+    } catch (error) {
+      console.error('Unable to validate the daily login session.', error);
+    }
+  }, [logoutApp]);
+
+  const checkForAppUpdate = useCallback(async () => {
+    if (import.meta.env.DEV) return;
+
+    try {
+      const configuredManifestUrl = import.meta.env.VITE_UPDATE_MANIFEST_URL?.trim();
+      const manifestUrl = new URL(configuredManifestUrl || `${import.meta.env.BASE_URL}version.json`, window.location.origin);
+      manifestUrl.searchParams.set('check', String(Date.now()));
+      const response = await fetch(manifestUrl, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Update manifest request failed with status ${response.status}.`);
+      const manifest: unknown = await response.json();
+      const remoteVersion = typeof manifest === 'object' && manifest !== null && 'version' in manifest && typeof manifest.version === 'string'
+        ? manifest.version
+        : '';
+      setUpdateAvailable(remoteVersion && remoteVersion !== __APP_BUILD_VERSION__ ? remoteVersion : '');
+    } catch (error) {
+      console.error('Unable to check for an app update.', error);
+    }
+  }, []);
+
+  const applyAppUpdate = async () => {
+    if ('caches' in window) {
+      try {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(cacheNames.map((cacheName) => window.caches.delete(cacheName)));
+      } catch (error) {
+        console.error('Unable to clear the browser cache before updating.', error);
+      }
+    }
+
+    if ('serviceWorker' in navigator) {
+      try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.map((registration) => registration.unregister()));
+      } catch (error) {
+        console.error('Unable to clear service worker registrations before updating.', error);
+      }
+    }
+
+    const reloadUrl = new URL(window.location.href);
+    reloadUrl.searchParams.set('app_update', updateAvailable);
+    window.location.replace(reloadUrl.toString());
+  };
 
   const syncToCloud = useCallback(async () => {
     const client = supabase;
@@ -351,6 +446,40 @@ function App() {
     const timer = window.setInterval(() => setCurrentDate(new Date()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let appStateListener: PluginListenerHandle | undefined;
+    const checkOnResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      checkDailyLoginSession();
+      void checkForAppUpdate();
+    };
+
+    checkDailyLoginSession();
+    void checkForAppUpdate();
+    document.addEventListener('visibilitychange', checkOnResume);
+
+    if (Capacitor.isNativePlatform()) {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          checkDailyLoginSession();
+          void checkForAppUpdate();
+        }
+      }).then((listener) => {
+        if (disposed) void listener.remove();
+        else appStateListener = listener;
+      }).catch((error: unknown) => {
+        console.error('Unable to listen for native app resume events.', error);
+      });
+    }
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', checkOnResume);
+      if (appStateListener) void appStateListener.remove();
+    };
+  }, [checkDailyLoginSession, checkForAppUpdate]);
 
   useEffect(() => {
     const previous = previousPersistedStateRef.current;
@@ -804,22 +933,6 @@ function App() {
     }
   };
 
-  const lockApp = () => {
-    setIsAuthenticated(false);
-    setLoginPin('');
-    setLoginError('');
-    setIsPinVisible(false);
-    setActiveTab('home');
-    setSubPage(null);
-    setProfileCustomerId(null);
-    setLedgerCustomerId(null);
-    ledgerReturnPageRef.current = null;
-    setHomeView('dashboard');
-    setTransactionType(null);
-    setSelectedTransactionCustomerId(null);
-    setReceiptAttachment(null);
-  };
-
   const handleLoginSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const validIdentifier = canonicalLoginIdentifier(loginIdentifier);
@@ -833,9 +946,10 @@ function App() {
     setLoginError('');
     try {
       localStorage.setItem(LOGIN_IDENTIFIER_KEY, validIdentifier);
+      localStorage.setItem(DAILY_LOGIN_DATE_KEY, toLocalDateString(new Date()));
     } catch (error) {
-      console.error('Unable to remember the login identifier.', error);
-      setToast('Unlocked. This browser could not remember your identifier.');
+      console.error('Unable to save the login session locally.', error);
+      setToast('Logged in, but this browser could not save the daily session.');
     }
     setIsAuthenticated(true);
   };
@@ -856,6 +970,8 @@ function App() {
           <span className="w-16" />
         </div>
       </header>
+
+      {updateAvailable && <button type="button" onClick={() => void applyAppUpdate()} className="sticky top-14 z-20 flex w-full items-center justify-center gap-2 border-b-2 border-[#FFD700] bg-[#0f144a] px-4 py-3 text-center text-sm font-black text-[#FFD700] shadow-md">New Update Available — Tap to Update</button>}
 
       <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
         {activeTab === 'home' && (
@@ -899,7 +1015,7 @@ function App() {
         }} onPageChange={handlePageChange} receiptSettings={manageData.settings} /></div>}
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} receiptSettings={manageData.settings} onClearAllData={clearAllCustomerData} />}
-        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onExit={lockApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
+        {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />

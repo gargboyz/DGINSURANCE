@@ -85,7 +85,7 @@ type Props = {
   onDataChange: Dispatch<SetStateAction<ManageData>>;
   onToast: (message: string) => void;
   onPageChange: (title: string | null, onBack?: () => void) => void;
-  onExit: () => void;
+  onLogout: () => void;
   cloudSyncStatus: 'syncing' | 'synced' | 'offline';
   onForceCloudSync: () => Promise<void>;
 };
@@ -114,7 +114,7 @@ const cards: { page: Exclude<ManagePage, 'home'>; icon: typeof Printer; descript
   { page: 'settings', icon: Settings, description: 'Advisor details and data backup' },
 ];
 
-export function ManageTab({ customers, onCustomersChange, data, onDataChange, onToast, onPageChange, onExit, cloudSyncStatus, onForceCloudSync }: Props) {
+export function ManageTab({ customers, onCustomersChange, data, onDataChange, onToast, onPageChange, onLogout, cloudSyncStatus, onForceCloudSync }: Props) {
   const [page, setPage] = useState<ManagePage>('home');
   const navigate = (next: Exclude<ManagePage, 'home'>) => {
     setPage(next);
@@ -123,8 +123,8 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
       onPageChange(null);
     });
   };
-  const exit = () => {
-    if (window.confirm('Close this active session? Your saved data will remain available when you reopen the app.')) onExit();
+  const requestLogout = () => {
+    if (window.confirm('Are you sure you want to logout?')) onLogout();
   };
 
   if (page === 'receipts') return <ReceiptsPage customers={customers} settings={data.settings} />;
@@ -133,14 +133,14 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
   if (page === 'p2p') return <PolicyTransferPage customers={customers} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
   if (page === 'profit') return <ProfitLossPage customers={customers} entries={data.indirectEntries} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
-  if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} onLock={onExit} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
+  if (page === 'settings') return <SettingsPage customers={customers} data={data} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} onLogout={requestLogout} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={onForceCloudSync} />;
 
   return <section className="space-y-5">
     <div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Business tools</p><h2 className="mt-1 text-2xl font-black text-slate-950">Manage</h2></div>
     <div className="grid gap-3 sm:grid-cols-2">
       {cards.map(({ page: destination, icon: Icon, description }) => <button key={destination} onClick={() => navigate(destination)} className="group flex min-h-24 items-center gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:bg-blue-50 hover:shadow-md"><span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl border-2 border-[#FFD700] bg-[#003399] text-white"><Icon size={21} /></span><span className="min-w-0 flex-1"><span className="block text-sm font-black text-slate-950">{pageTitles[destination]}</span><span className="mt-1 block text-xs text-slate-500">{description}</span></span><span className="text-xl font-black text-slate-300 group-hover:text-[#003399]">›</span></button>)}
     </div>
-    <button onClick={exit} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-red-300 bg-red-50 px-5 text-sm font-black text-red-700 transition hover:bg-red-100"><LockKeyhole size={18} />Close / Exit App</button>
+    <button onClick={requestLogout} className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-red-300 bg-red-50 px-5 text-sm font-black text-red-700 transition hover:bg-red-100"><LockKeyhole size={18} />Logout</button>
   </section>;
 }
 function PageHeading({ title, text }: { title: string; text?: string }) {
@@ -871,7 +871,7 @@ function SummaryCard({ title, value, icon, color }: { title: string; value: numb
   return <div className="rounded-2xl border-2 border-[#003399] bg-white p-4"><div className="flex items-center justify-between text-xs font-bold text-slate-500">{title}<span className={color}>{icon}</span></div><p className={`mt-2 text-xl font-black ${color}`}>{formatCurrency(value)}</p></div>;
 }
 
-function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToast, onLock, cloudSyncStatus, onForceCloudSync }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void; onLock: () => void; cloudSyncStatus: 'syncing' | 'synced' | 'offline'; onForceCloudSync: () => Promise<void> }) {
+function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToast, onLogout, cloudSyncStatus, onForceCloudSync }: { customers: Customer[]; data: ManageData; onDataChange: Dispatch<SetStateAction<ManageData>>; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void; onLogout: () => void; cloudSyncStatus: 'syncing' | 'synced' | 'offline'; onForceCloudSync: () => Promise<void> }) {
   const [restoreError, setRestoreError] = useState('');
   const updateSetting = (key: keyof AdvisorSettings, value: string) => onDataChange((current) => ({ ...current, settings: { ...current.settings, [key]: value } }));
   const exportBackup = () => {
@@ -917,6 +917,6 @@ function SettingsPage({ customers, data, onDataChange, onCustomersChange, onToas
       <label className="text-xs font-bold text-slate-600 sm:col-span-2">Receipt Footer Contact Text<textarea value={data.settings.receiptFooterContact} onChange={(event) => updateSetting('receiptFooterContact', event.target.value)} className="mt-2 min-h-20 w-full rounded-xl border border-slate-200 p-3 text-sm" /></label>
     </div>
     <div className="rounded-2xl border-2 border-[#003399] bg-white p-5"><h3 className="font-black">JSON Backup / Restore</h3><p className="mt-1 text-sm text-slate-500">Includes family accounts, policies, transactions, tagged entries, account ledgers, categories, and settings.</p><div className="mt-4 flex flex-wrap gap-3"><button onClick={exportBackup} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><FileDown size={17} />Export JSON Backup</button><label className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-sm font-black text-[#003399]"><ShieldCheck size={17} />Restore JSON Backup<input type="file" accept=".json,application/json" className="hidden" onChange={(event) => void restoreBackup(event)} /></label></div>{restoreError && <p role="alert" className="mt-3 text-sm font-bold text-red-600">{restoreError}</p>}</div>
-    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-red-200 bg-red-50 p-4"><div><h3 className="text-sm font-black text-red-800">Session access</h3><p className="mt-1 text-xs text-red-700">Lock the app and require your identifier and 4-digit PIN to continue.</p></div><button onClick={() => { if (window.confirm('Lock the app now? You will need your identifier and 4-digit PIN to unlock it.')) onLock(); }} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-300 bg-white px-4 text-sm font-black text-red-700 hover:bg-red-100"><LockKeyhole size={17} />Lock App / Logout</button></div>
+    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-red-200 bg-red-50 p-4"><div><h3 className="text-sm font-black text-red-800">Session access</h3><p className="mt-1 text-xs text-red-700">End today's login session. You will need to log in again.</p></div><button onClick={onLogout} className="inline-flex h-11 items-center gap-2 rounded-xl border border-red-300 bg-white px-4 text-sm font-black text-red-700 hover:bg-red-100"><LockKeyhole size={17} />Logout</button></div>
   </section>;
 }
