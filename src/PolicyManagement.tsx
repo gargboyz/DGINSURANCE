@@ -1370,7 +1370,7 @@ function parseWorkbook(buffer: ArrayBuffer): PolicyImportBatch {
   if (!sheet) throw new Error('The workbook contains no sheets.');
   const sourceText = XLSX.utils.sheet_to_csv(sheet);
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true, blankrows: false });
-  return createImportBatch(rows.map(toImportRow), extractBranchCode(sourceText));
+  return createImportBatch(rows.map((row) => toImportRow(row, true)), extractBranchCode(sourceText));
 }
 
 function parseDelimitedText(text: string): PolicyImportBatch {
@@ -1384,7 +1384,8 @@ function parseDelimitedText(text: string): PolicyImportBatch {
   if (headerIndex < 0) return parseLicDueListText(source, branchCode);
   const headerLine = lines[headerIndex];
   const normalizedHeader = normalizeHeader(headerLine);
-  if (/(?:sno|serialnumber)/.test(normalizedHeader) && /plntm/.test(normalizedHeader) && /instprem/.test(normalizedHeader)) {
+  if (/(?:sno|serialnumber)/.test(normalizedHeader) && /plntm/.test(normalizedHeader) && /instprem/.test(normalizedHeader)
+    && !/(?:estimatedcommission|estcomm|commission)/.test(normalizedHeader)) {
     return parseLicDueListText(source, branchCode);
   }
   const delimiter = detectDelimiter(headerLine);
@@ -1393,7 +1394,7 @@ function parseDelimitedText(text: string): PolicyImportBatch {
     const values = splitDelimitedLine(line, delimiter);
     const record: Record<string, unknown> = {};
     headers.forEach((header, index) => { record[header] = values[index]?.trim() || ''; });
-    return toImportRow(record);
+    return toImportRow(record, true);
   });
   return createImportBatch(rows, branchCode);
 }
@@ -1477,7 +1478,7 @@ function validIsoDate(year: number, month: number, day: number) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-function toImportRow(record: Record<string, unknown>): PolicyImportRow {
+function toImportRow(record: Record<string, unknown>, mainPolicyImport = false): PolicyImportRow {
   const entries = Object.entries(record);
   const valueFor = (keys: string[]) => {
     const normalizedKeys = keys.map(normalizeHeader);
@@ -1491,6 +1492,21 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
   const doc = normalizeImportDate(valueFor(['doc', 'docdate', 'startdate', 'dateofcommencement']));
   const fupValue = valueFor(['fup', 'fupduedate', 'fupstoppeddue', 'fupstoppedduedate', 'stoppeddue', 'lastunpaidpremiumdate'])
     ?? entries.find(([key, value]) => normalizeHeader(key).startsWith('fup') && value !== undefined && value !== null && String(value).trim())?.[1];
+  const commissionHeaders = ['estimatedcommission', 'estcomm', 'commission'];
+  const premiumHeaders = mainPolicyImport
+    ? ['instprem', 'installmentpremium', 'basicpremium']
+    : [
+      'installmentpremium', 'installmentprem', 'instalmentpremium', 'instalmentprem',
+      'instpremium', 'instprem', 'basicpremium', 'basicprem', 'premium',
+    ];
+  const premiumEntry = entries.find(([key, value]) => {
+    const header = normalizeHeader(key);
+    return !commissionHeaders.includes(header)
+      && premiumHeaders.includes(header)
+      && value !== undefined
+      && value !== null
+      && String(value).trim();
+  });
   return {
     number: text(['policynumber', 'policyno', 'policy', 'number']),
     holderName: text(['customername', 'customer', 'policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']),
@@ -1500,10 +1516,7 @@ function toImportRow(record: Record<string, unknown>): PolicyImportRow {
     doc,
     nextDue: normalizeFupDate(fupValue, doc),
     mode: normalizePolicyMode(text(['mode', 'frequency', 'paymentmode', 'mod'])) || 'YLY',
-    basicPremium: normalizeImportAmount(text([
-      'installmentpremium', 'installmentprem', 'instalmentpremium', 'instalmentprem',
-      'instpremium', 'instprem', 'basicpremium', 'basicprem', 'premium',
-    ])),
+    basicPremium: normalizeImportAmount(String(premiumEntry?.[1] ?? '').trim()),
     dob: '',
     mobile: '',
     branchCode: '',
@@ -1664,7 +1677,7 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
       .join('\n'));
     reportProgress(pageNumber, document.numPages);
   }
-  return parseLicDueListText(pages.join('\n'));
+  return parseDelimitedText(pages.join('\n'));
 }
 
 function PolicyEditor({ index, policy, onChange, onRemove }: { index: number; policy: PolicyDraft; onChange: (index: number, key: keyof PolicyDraft, value: string) => void; onRemove?: () => void }) {
