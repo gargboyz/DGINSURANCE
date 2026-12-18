@@ -24,7 +24,7 @@ import {
 import * as XLSX from 'xlsx';
 import { Capacitor } from '@capacitor/core';
 import { Contacts } from '@capacitor/contacts';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { FilePasswordModal } from '@/lib/FilePasswordModal';
@@ -35,7 +35,9 @@ type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
 type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
 type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
-type FamilyForm = { name: string; relation: string; address: string; district: string; tehsil: string; pinCode: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
+type FamilyForm = { name: string; relation: string; address: string; district: string; state: string; tehsil: string; pinCode: string; country: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
+type FamilyImportRow = { name: string; phone: string; address: string; city: string; state: string; pinCode: string; country: string };
+type FamilyImportBatch = { rows: FamilyImportRow[]; skippedCloth: number; skippedInvalid: number };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
 type PolicyImportSummary = { added: number; updated: { number: string; holderName: string }[]; invalidRows: string[] };
@@ -66,6 +68,7 @@ type PostOffice = { name: string; district: string; state: string; pinCode: stri
 type BrowserContact = { name?: string[]; tel?: string[] };
 type BrowserContactPicker = { select: (properties: string[], options?: { multiple?: boolean }) => Promise<BrowserContact[]> };
 const punjabDistricts = ['Amritsar', 'Barnala', 'Bathinda', 'Faridkot', 'Fatehgarh Sahib', 'Fazilka', 'Ferozepur', 'Gurdaspur', 'Hoshiarpur', 'Jalandhar', 'Kapurthala', 'Ludhiana', 'Malerkotla', 'Mansa', 'Moga', 'Pathankot', 'Patiala', 'Rupnagar', 'S.A.S. Nagar', 'Sangrur', 'Shaheed Bhagat Singh Nagar', 'Sri Muktsar Sahib', 'Tarn Taran'];
+const indiaStates = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry'];
 const punjabPostOffices: PostOffice[] = [
   { name: 'Sangrur', district: 'Sangrur', state: 'Punjab', pinCode: '148001', block: 'Sangrur' },
   { name: 'Longowal', district: 'Sangrur', state: 'Punjab', pinCode: '148106', block: 'Sangrur' },
@@ -99,7 +102,6 @@ const punjabPostOffices: PostOffice[] = [
 const currentDate = () => new Date().toISOString().slice(0, 10);
 const formatShortDate = (value: string) => value ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${value}T00:00:00`)) : '—';
 const isLockedImportedPolicy = (manageData: ManageData, policyNumber: string) => manageData.importedPolicyBatches.some((batch) => batch.locked && batch.policyNumbers.includes(policyNumber));
-const addressOf = (customer: Customer) => [customer.address || customer.city, customer.tehsil, customer.district].filter(Boolean).join(', ') || 'Address not added';
 const initials = (name: string) => name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
 
 function parsePostOfficeResponse(payload: unknown): PostOffice[] {
@@ -198,9 +200,19 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   const [query, setQuery] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [selectAccounts, setSelectAccounts] = useState(false);
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [familyImportOpen, setFamilyImportOpen] = useState(false);
+  const [familyImportBatch, setFamilyImportBatch] = useState<FamilyImportBatch | null>(null);
+  const [familyImportFileName, setFamilyImportFileName] = useState('');
+  const [familyImportError, setFamilyImportError] = useState('');
+  const [familyImportBusy, setFamilyImportBusy] = useState(false);
+  const [familyPasswordFile, setFamilyPasswordFile] = useState<File | null>(null);
+  const [familyPasswordError, setFamilyPasswordError] = useState('');
+  const [familyPasswordOpen, setFamilyPasswordOpen] = useState(false);
   const term = query.trim().toLowerCase();
   const accountCustomers = useMemo(() => customers.filter((customer) => !customer.accountHidden), [customers]);
-  const filtered = useMemo(() => accountCustomers.filter((customer) => !term || [customer.name, customer.phone, customer.address, customer.pinCode, ...customer.policies.map((policy) => `${policy.number} ${policy.holderName || ''}`)].some((value) => value?.toLowerCase().includes(term))), [accountCustomers, term]);
+  const filtered = useMemo(() => accountCustomers.filter((customer) => !term || [customer.name, customer.phone, customer.address, customer.city, customer.tehsil, customer.district, customer.state, customer.pinCode, ...customer.policies.map((policy) => `${policy.number} ${policy.holderName || ''}`)].some((value) => value?.toLowerCase().includes(term))), [accountCustomers, term]);
 
   const saveFamily = (form: FamilyForm, mergeNumbers: string[], existingId?: string) => {
     const targetId = existingId ?? `family-${Date.now()}`;
@@ -211,13 +223,55 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
     const movedTransactions = customers.flatMap((customer) => customer.transactions.filter((transaction) => movedNumbers.has(transaction.policyNumber)));
     const movedIndirectEntries = customers.flatMap((customer) => (customer.indirectEntries ?? []).filter((entry) => entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber)));
     const targetEntries = [...(previousTarget?.indirectEntries ?? []), ...movedIndirectEntries];
-    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.tehsil.trim() || form.district.trim() || form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), district: form.district.trim(), tehsil: form.tehsil.trim(), pinCode: form.pinCode.trim(), email: form.email.trim(), accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
+    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.tehsil.trim() || form.district.trim() || form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), district: form.district.trim(), state: form.state.trim(), tehsil: form.tehsil.trim(), pinCode: form.pinCode.trim(), country: form.country.trim(), email: form.email.trim(), accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: [...(previousTarget?.transactions ?? []), ...movedTransactions], indirectEntries: [...new Map(targetEntries.map((entry) => [entry.id, entry])).values()] };
     onUpdate((current) => {
       const withoutMoved = current.filter((customer) => customer.id !== targetId).map((customer) => ({ ...customer, policies: customer.policies.filter((policy) => !movedNumbers.has(policy.number)), transactions: customer.transactions.filter((transaction) => !movedNumbers.has(transaction.policyNumber)), indirectEntries: (customer.indirectEntries ?? []).filter((entry) => !(entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber))) }));
       return [...withoutMoved, target];
     });
     setIsCreating(false);
     onToast(existingId ? 'Family account updated.' : 'Family account created.');
+  };
+
+  const parseFamilyFile = async (file: File, password?: string) => {
+    setFamilyImportBusy(true);
+    setFamilyImportError('');
+    setFamilyImportBatch(null);
+    setFamilyImportFileName(file.name);
+    setFamilyImportOpen(true);
+    try {
+      const contents = await readImportFile(file, password);
+      const batch = parseFamilyImportRows(contents.rows);
+      setFamilyImportBatch(batch);
+      if (!batch.rows.length) setFamilyImportError('No eligible family accounts were found. Check the required column headers and remove Cloth entries.');
+      setFamilyPasswordOpen(false);
+      setFamilyPasswordFile(null);
+      setFamilyPasswordError('');
+    } catch (reason) {
+      if (reason instanceof ImportPasswordError) {
+        setFamilyPasswordFile(file);
+        setFamilyPasswordError(reason.message);
+        setFamilyPasswordOpen(true);
+      } else setFamilyImportError(reason instanceof Error ? reason.message : 'Unable to read this family-account file.');
+    } finally {
+      setFamilyImportBusy(false);
+    }
+  };
+  const importFamilyAccounts = () => {
+    if (!familyImportBatch?.rows.length) return;
+    const result = mergeFamilyImportRows(customers, familyImportBatch.rows);
+    onUpdate((current) => mergeFamilyImportRows(current, familyImportBatch.rows).customers);
+    onToast(`${result.added} family account${result.added === 1 ? '' : 's'} added; ${result.updated} updated; ${familyImportBatch.skippedCloth} Cloth rows excluded.`);
+    setFamilyImportOpen(false);
+    setFamilyImportBatch(null);
+  };
+  const deleteSelectedAccounts = () => {
+    const selected = new Set(selectedAccountIds.filter((id) => filtered.some((customer) => customer.id === id)));
+    if (!selected.size || !window.confirm(`Remove ${selected.size} selected family account${selected.size === 1 ? '' : 's'}? Linked policies will remain unchanged in the Policy List.`)) return;
+    // Hide the customer record rather than removing its nested policies from the shared store.
+    onUpdate((current) => current.map((customer) => selected.has(customer.id) ? { ...customer, accountHidden: true } : customer));
+    setSelectedAccountIds([]);
+    setSelectAccounts(false);
+    onToast(`${selected.size} family account${selected.size === 1 ? '' : 's'} removed. Linked policies remain unchanged in the Policy List.`);
   };
 
   const profileCustomer = accountCustomers.find((customer) => customer.id === profileId) ?? null;
@@ -274,10 +328,12 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   useEffect(() => { if (profileId && !accountCustomers.some((customer) => customer.id === profileId)) setProfileId(null); }, [accountCustomers, profileId]);
   if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} />;
   return <section>
-    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span><button onClick={() => setIsCreating(true)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={18} />Create Family Account</button></div></div>
-    <div className="relative mb-4"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-12 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div>
-    <div className="space-y-2">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
+    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span><div className="flex gap-2"><button onClick={() => setIsCreating(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={15} />Create Family</button><label className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={15} />Import F/A<input type="file" accept=".pdf,.xlsx,.xls,.csv" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void parseFamilyFile(file); event.target.value = ''; }} /></label></div></div></div>
+    <div className="mb-4 flex flex-wrap items-center gap-3"><div className="relative min-w-[220px] flex-1"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-12 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div><label className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399]"><input type="checkbox" checked={selectAccounts} onChange={(event) => { setSelectAccounts(event.target.checked); setSelectedAccountIds([]); }} className="h-4 w-4 accent-[#003399]" />Select Accounts</label>{selectAccounts && <button type="button" onClick={deleteSelectedAccounts} disabled={!selectedAccountIds.length} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-4 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({selectedAccountIds.length})</button>}</div>
+    <div className="space-y-2">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} selectMode={selectAccounts} selected={selectedAccountIds.includes(customer.id)} onSelect={() => setSelectedAccountIds((current) => current.includes(customer.id) ? current.filter((id) => id !== customer.id) : [...current, customer.id])} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
     {isCreating && <FamilyAccountModal customers={customers} customer={null} onClose={() => setIsCreating(false)} onSave={saveFamily} />}
+    {familyImportOpen && <FamilyImportPreviewModal fileName={familyImportFileName} batch={familyImportBatch} error={familyImportError} busy={familyImportBusy} onClose={() => { setFamilyImportOpen(false); setFamilyImportBatch(null); setFamilyImportError(''); }} onImport={importFamilyAccounts} />}
+    {familyPasswordOpen && familyPasswordFile && <FilePasswordModal fileName={familyPasswordFile.name} error={familyPasswordError} onCancel={() => { setFamilyPasswordOpen(false); setFamilyPasswordFile(null); }} onSubmit={(password) => { setFamilyPasswordError(''); void parseFamilyFile(familyPasswordFile, password); }} />}
   </section>;
 }
 
@@ -286,8 +342,28 @@ function Avatar({ customer, size, onPhoto }: { customer: Customer; size: 'sm' | 
   return <div className={`relative shrink-0 ${size === 'lg' ? 'h-16 w-16' : 'h-10 w-10'}`}><div className={`${dims} grid place-items-center overflow-hidden rounded-full border-2 border-[#FFD700] bg-blue-50 font-black text-[#003399] shadow-[0_0_12px_rgba(250,204,21,0.35)]`}>{customer.profilePhoto ? <img src={customer.profilePhoto} alt={customer.name} className="h-full w-full object-cover" /> : initials(customer.name)}</div>{onPhoto && <label className="absolute -bottom-1 -right-1 cursor-pointer rounded-full border-2 border-white bg-[#003399] p-1 text-white transition hover:bg-[#1E3A8A]" title="Upload profile photo"><Camera size={10} /><input type="file" accept="image/png,image/jpeg" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => onPhoto(String(reader.result)); reader.readAsDataURL(file); }} /></label>}</div>;
 }
 
-function FamilyCard({ customer, onOpen }: { customer: Customer; onOpen: () => void }) {
-  return <article className="rounded-2xl border-2 border-[#003399] bg-white p-2.5 shadow-sm transition hover:shadow-md sm:p-3"><button onClick={onOpen} className="flex w-full items-center gap-2.5 text-left"><Avatar customer={customer} size="sm" /><span className="flex min-w-0 flex-1 items-center gap-2.5"><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-950">{customer.name}</span><span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500"><Phone size={11} />{customer.phone || 'No mobile added'}</span><span className="mt-0.5 flex items-start gap-1.5 text-[11px] text-slate-500"><MapPin size={11} className="mt-0.5 shrink-0" /><span className="line-clamp-1">{addressOf(customer)}{customer.pinCode ? ` · ${customer.pinCode}` : ''}</span></span></span><ChevronRight size={16} className="shrink-0 text-slate-300" /></span></button></article>;
+function FamilyCard({ customer, onOpen, selectMode, selected, onSelect }: { customer: Customer; onOpen: () => void; selectMode: boolean; selected: boolean; onSelect: () => void }) {
+  const [addressExpanded, setAddressExpanded] = useState(false);
+  const address = formatCustomerAddress(customer).join(', ');
+  return <article className="flex items-start gap-2 rounded-2xl border-2 border-[#003399] bg-white p-2.5 shadow-sm transition hover:shadow-md sm:p-3">
+    {selectMode && <input type="checkbox" aria-label={`Select family account ${customer.name}`} checked={selected} onChange={onSelect} className="mt-3 h-4 w-4 shrink-0 accent-[#003399]" />}
+    <div className="min-w-0 flex-1">
+      <button onClick={onOpen} className="flex w-full items-center gap-2.5 text-left"><Avatar customer={customer} size="sm" /><span className="flex min-w-0 flex-1 items-center gap-2.5"><span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-950">{customer.name}</span><span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500"><Phone size={11} />{customer.phone || 'No mobile added'}</span></span><ChevronRight size={16} className="shrink-0 text-slate-300" /></span></button>
+      <div className="mt-1 flex min-w-0 items-center gap-1.5 pl-[50px] text-[11px] text-slate-500"><MapPin size={11} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{address || 'Address not added'}</span>{address && <button type="button" aria-expanded={addressExpanded} onClick={() => setAddressExpanded((expanded) => !expanded)} className="shrink-0 font-black text-[#003399] hover:underline">{addressExpanded ? 'Less' : 'More'}</button>}</div>
+      {addressExpanded && <p className="mt-1 pl-[50px] text-[11px] leading-5 text-slate-600">{address}</p>}
+    </div>
+  </article>;
+}
+
+function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImport }: { fileName: string; batch: FamilyImportBatch | null; error: string; busy: boolean; onClose: () => void; onImport: () => void }) {
+  return <ModalShell title="Import Family Accounts" eyebrow="Review before importing" onClose={onClose} wide>
+    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">{fileName || 'Family account file'}</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Only Name, Mobile Number, Billing Address 1/2, Billing City, State, Pincode, and Billing Country are read. Other columns are ignored.</p></div>
+    {busy && <p className="mt-4 text-sm font-bold text-[#003399]">Reading file…</p>}
+    {error && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{error}</p>}
+    {batch && <div className="mt-4 grid gap-3 sm:grid-cols-3"><SummaryCount label="Accounts to import" value={batch.rows.length} color="text-emerald-700" /><SummaryCount label="Cloth rows excluded" value={batch.skippedCloth} color="text-amber-700" /><SummaryCount label="Rows without a name" value={batch.skippedInvalid} color="text-slate-600" /></div>}
+    {!!batch?.rows.length && <div className="mt-4 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Main Party Name', 'Phone Number', 'Full Address', 'City / Tehsil / Post Office', 'State', 'Pincode', 'Country'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 5).map((row, index) => <tr key={`${row.name}-${row.phone}-${index}`}><td className="px-3 py-2 font-bold">{row.name}</td><td className="px-3 py-2">{row.phone || '—'}</td><td className="px-3 py-2">{row.address || '—'}</td><td className="px-3 py-2">{row.city || '—'}</td><td className="px-3 py-2">{row.state || '—'}</td><td className="px-3 py-2">{row.pinCode || '—'}</td><td className="px-3 py-2">{row.country || '—'}</td></tr>)}</tbody></table>{batch.rows.length > 5 && <p className="border-t border-slate-100 px-3 py-2 text-right text-[11px] text-slate-500">Showing 5 of {batch.rows.length} accounts; all eligible rows will be imported.</p>}</div>}
+    <ModalActions onClose={onClose} onPrimary={onImport} primary={`Import ${batch?.rows.length ?? 0} Accounts`} disabled={busy || !batch?.rows.length} />
+  </ModalShell>;
 }
 
 function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onOpenLedger, onPageChange }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange }) {
@@ -301,6 +377,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
   const [openPolicy, setOpenPolicy] = useState<Policy | null>(null);
   const balance = netBalance(customer);
+  const formattedAddress = formatCustomerAddress(customer).join(', ') || 'Full address not added';
   const selectedRecord = openPolicy ? { customer, policy: customer.policies.find((policy) => policy.number === openPolicy.number) ?? openPolicy } : null;
   const returnToFamily = () => onPageChange?.('Family Account', onBack);
   const openDocuments = () => {
@@ -347,7 +424,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Family Accounts</button>
     <div className="mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-4 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-5">
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-        <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, customer.address || `Full address not added${customer.city ? ` · City: ${customer.city}` : ''}`, customer.tehsil, customer.district, customer.pinCode ? `Pin Code ${customer.pinCode}` : ''].filter(Boolean).join(', ')}</span></p></div></div>
+        <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, formattedAddress].filter(Boolean).join(', ')}</span></p></div></div>
         <div className="rounded-2xl bg-white/10 px-4 py-3 sm:min-w-48 sm:text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Total family net balance</p><p className={`mt-1 text-xl font-black ${balance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{balance < 0 ? '-' : ''}{formatCurrency(Math.abs(balance))}</p></div>
       </div>
       <button onClick={() => setShowEdit((open) => !open)} className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-5 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit Profile</button>
@@ -434,7 +511,7 @@ function FamilyDocumentsPage({ documents, onBack, onSave, onDelete }: { document
 }
 
 function FamilyAccountModal({ customers, customer, onClose, onSave, inline, personalOnly }: { customers: Customer[]; customer: Customer | null; onClose: () => void; onSave: (form: FamilyForm, mergeNumbers: string[]) => void; inline?: boolean; personalOnly?: boolean }) {
-  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', district: customer.district || '', tehsil: customer.tehsil || '', pinCode: customer.pinCode || '', phone: customer.phone, email: customer.email || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', district: '', tehsil: '', pinCode: '', phone: '', email: '', openingBalance: '0.00', policies: [] });
+  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', district: customer.district || '', state: customer.state || '', tehsil: customer.tehsil || customer.city || '', pinCode: customer.pinCode || '', country: customer.country || 'India', phone: customer.phone, email: customer.email || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', district: '', state: '', tehsil: '', pinCode: '', country: 'India', phone: '', email: '', openingBalance: '0.00', policies: [] });
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeSearch, setMergeSearch] = useState('');
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
@@ -444,14 +521,24 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   const [postOfficeError, setPostOfficeError] = useState('');
   const [pinCodeError, setPinCodeError] = useState('');
   const [pinLookupQuery, setPinLookupQuery] = useState('');
+  const [addressLookupQuery, setAddressLookupQuery] = useState('');
   const available = customers.flatMap((item) => item.policies.map((policy) => ({ customer: item, policy }))).filter(({ customer: item, policy }) => item.id !== customer?.id && (!mergeSearch.trim() || `${item.name} ${policyText(policy)}`.toLowerCase().includes(mergeSearch.trim().toLowerCase())));
-  const update = (key: keyof Omit<FamilyForm, 'policies'>, value: string) => setForm((current) => ({ ...current, [key]: value }));
+  const update = (key: keyof Omit<FamilyForm, 'policies'>, value: string) => {
+    setForm((current) => {
+      const next = { ...current, [key]: value };
+      if (key === 'state') Object.assign(next, { district: '', tehsil: '', pinCode: '' });
+      if (key === 'district') Object.assign(next, { tehsil: '', pinCode: '' });
+      if (key === 'tehsil') Object.assign(next, { pinCode: '' });
+      return next;
+    });
+    if (key === 'state' || key === 'district' || key === 'tehsil') setAddressLookupQuery(value);
+  };
   const updatePolicy = (index: number, key: keyof PolicyDraft, value: string) => {
     setAmountError('');
     setForm((current) => ({ ...current, policies: current.policies.map((policy, itemIndex) => itemIndex === index ? updateDraft(policy, key, value) : policy) }));
   };
   useEffect(() => {
-    const query = form.tehsil.trim();
+    const query = addressLookupQuery.trim();
     if (query.length < 3) {
       setPostOfficeMatches([]);
       setPostOfficeError('');
@@ -464,14 +551,14 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
         if (!response.ok) throw new Error(`India Post lookup failed (${response.status}).`);
         const offices = parsePostOfficeResponse(await response.json());
         setPostOfficeMatches(offices);
-        setPostOfficeError(offices.length ? '' : 'No matching post offices were found.');
+        setPostOfficeError(offices.length ? '' : 'No India Post matches. You can enter the address manually.');
       } catch (reason) {
         if (reason instanceof Error && reason.name === 'AbortError') return;
-        setPostOfficeError(reason instanceof Error ? reason.message : 'Unable to look up post offices.');
+        setPostOfficeError('India Post lookup is unavailable. You can enter the address manually.');
       }
     }, 350);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [form.tehsil]);
+  }, [addressLookupQuery]);
   useEffect(() => {
     if (!/^\d{6}$/.test(pinLookupQuery)) return;
     const controller = new AbortController();
@@ -485,12 +572,12 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
           setPinCodeError(`No post office matches PIN code ${pinLookupQuery}.`);
           return;
         }
-        setForm((current) => ({ ...current, district: office.district, tehsil: office.block || office.name }));
+        setForm((current) => ({ ...current, state: office.state, district: office.district, tehsil: office.block || office.name, country: 'India' }));
         setPinCodeError('');
         setPostOfficeError('');
       } catch (reason) {
         if (reason instanceof Error && reason.name === 'AbortError') return;
-        setPinCodeError(reason instanceof Error ? reason.message : 'Unable to look up this PIN code.');
+        setPinCodeError('India Post PIN lookup is unavailable. You can keep or edit this PIN manually.');
       }
     }, 300);
     return () => { window.clearTimeout(timer); controller.abort(); };
@@ -525,18 +612,22 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
       setContactError(reason instanceof Error ? `Unable to open contacts: ${reason.message}` : 'Unable to open contacts. Enter the mobile number manually.');
     }
   };
+  const addressSuggestions = [...(form.state.toLowerCase() === 'punjab' ? punjabPostOffices : []), ...postOfficeMatches]
+    .filter((office) => (!form.state || office.state.toLowerCase() === form.state.trim().toLowerCase())
+      && (!form.district || office.district.toLowerCase() === form.district.trim().toLowerCase()));
   const chooseTehsil = (value: string) => {
-    const office = [...punjabPostOffices, ...postOfficeMatches].find((item) => item.name.toLowerCase() === value.trim().toLowerCase()
+    const office = addressSuggestions.find((item) => item.name.toLowerCase() === value.trim().toLowerCase()
       || postOfficeOptionValue(item).toLowerCase() === value.trim().toLowerCase());
     setForm((current) => office
-      ? { ...current, tehsil: office.name, district: office.district, pinCode: office.pinCode }
-      : { ...current, tehsil: value });
+      ? { ...current, state: office.state, district: office.district, tehsil: office.block || office.name, pinCode: office.pinCode, country: 'India' }
+      : { ...current, tehsil: value, pinCode: '' });
+    setAddressLookupQuery(office?.name || value);
     setPinLookupQuery('');
     setPinCodeError('');
   };
   const changePinCode = (value: string) => {
     const pinCode = value.replace(/\D/g, '').slice(0, 6);
-    update('pinCode', pinCode);
+    setForm((current) => ({ ...current, pinCode }));
     setPinCodeError('');
     setPinLookupQuery(/^\d{6}$/.test(pinCode) ? pinCode : '');
   };
@@ -562,7 +653,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     </div>}
   </>;
   const personalFields = <section>
-    <SectionHeading number="01" title="Family profile details" text="Enter the complete postal address, including village or mohalla, post office, district, and pin code." />
+    <SectionHeading number="01" title="Family profile details" text="Enter the full postal address. State, district, city / post office, and PIN use live India Post suggestions; all fields remain editable for manual entry." />
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field>
       <Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field>
@@ -574,20 +665,25 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
         {contactError && <span role="alert" className="mt-1 block text-[11px] font-semibold text-red-600">{contactError}</span>}
       </label>
       <Field label="Full Address" wide><textarea value={form.address} onChange={(event) => update('address', event.target.value)} placeholder="House, street, village / mohalla" className="min-h-24 w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></Field>
-      <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
-        <label className="block text-xs font-bold text-slate-500">District
-          <input list="punjab-district-options" value={form.district} onChange={(event) => update('district', event.target.value)} placeholder="Search district" className="field mt-2" />
-          <datalist id="punjab-district-options">{[...new Set([...punjabDistricts, ...postOfficeMatches.map((office) => office.district)])].map((district) => <option key={district} value={district} />)}</datalist>
+      <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="block text-xs font-bold text-slate-500">State
+          <input list="india-state-options" value={form.state} onChange={(event) => update('state', event.target.value)} placeholder="Choose or enter State / UT" className="field mt-2" />
+          <datalist id="india-state-options">{indiaStates.map((state) => <option key={state} value={state} />)}</datalist>
         </label>
-        <label className="block text-xs font-bold text-slate-500">Tehsil / Post Office
-          <input list="punjab-post-office-options" value={form.tehsil} onChange={(event) => chooseTehsil(event.target.value)} placeholder="Search tehsil or post office" className="field mt-2" />
-          <datalist id="punjab-post-office-options">{[...new Map([...punjabPostOffices, ...postOfficeMatches].map((office) => [`${office.name.toLowerCase()}-${office.pinCode}`, office])).values()].map((office) => <option key={`${office.name}-${office.pinCode}`} value={postOfficeOptionValue(office)}>{office.district}</option>)}</datalist>
+        <label className="block text-xs font-bold text-slate-500">District
+          <input list="india-district-options" value={form.district} onChange={(event) => update('district', event.target.value)} placeholder={form.state ? 'Search or enter district' : 'Choose State first'} className="field mt-2" />
+          <datalist id="india-district-options">{[...new Set([...((form.state.toLowerCase() === 'punjab') ? punjabDistricts : []), ...addressSuggestions.map((office) => office.district)])].map((district) => <option key={district} value={district} />)}</datalist>
+        </label>
+        <label className="block text-xs font-bold text-slate-500">Tehsil / City / Post Office
+          <input list="india-post-office-options" value={form.tehsil} onChange={(event) => chooseTehsil(event.target.value)} placeholder={form.district ? 'Search or enter city / post office' : 'Choose District first'} className="field mt-2" />
+          <datalist id="india-post-office-options">{[...new Map(addressSuggestions.map((office) => [`${office.name.toLowerCase()}-${office.pinCode}`, office])).values()].map((office) => <option key={`${office.name}-${office.pinCode}`} value={postOfficeOptionValue(office)}>{office.district}, {office.state}</option>)}</datalist>
           {postOfficeError && <span role="status" className="mt-1 block text-[11px] font-semibold text-slate-500">{postOfficeError}</span>}
         </label>
-        <label className="block text-xs font-bold text-slate-500">Pin Code
+        <label className="block text-xs font-bold text-slate-500">Pincode
           <input value={form.pinCode} onChange={(event) => changePinCode(event.target.value)} inputMode="numeric" maxLength={6} placeholder="6-digit PIN" className="field mt-2" />
           {pinCodeError && <span role="status" className="mt-1 block text-[11px] font-semibold text-slate-500">{pinCodeError}</span>}
         </label>
+        <Field label="Country"><input value={form.country} onChange={(event) => update('country', event.target.value)} placeholder="India" className="field" /></Field>
       </div>
       <Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field>
       <Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field>
@@ -1459,6 +1555,89 @@ function parseDelimitedText(text: string): PolicyImportBatch {
 }
 
 function normalizeHeader(value: string) { return value.toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
+  const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
+  const headerIndex = sourceRows.findIndex((row) => row.some((value) => normalize(value) === 'name')
+    && row.some((value) => normalize(value) === 'mobilenumber'));
+  if (headerIndex < 0) throw new Error('Required Name and Mobile Number headers were not found.');
+  const headers = sourceRows[headerIndex].map((value) => normalize(value));
+  const column = (name: string) => headers.indexOf(name);
+  const textAt = (values: unknown[], name: string) => {
+    const index = column(name);
+    return index < 0 ? '' : String(values[index] ?? '').trim();
+  };
+  const rows: FamilyImportRow[] = [];
+  let skippedCloth = 0;
+  let skippedInvalid = 0;
+  sourceRows.slice(headerIndex + 1).forEach((values) => {
+    if (!values.some((value) => String(value ?? '').trim())) return;
+    if (values.some((value) => normalize(value) === 'name') && values.some((value) => normalize(value) === 'mobilenumber')) return;
+    const name = textAt(values, 'name');
+    if (/\bcloth\b/i.test(name)) {
+      skippedCloth += 1;
+      return;
+    }
+    if (!name) {
+      skippedInvalid += 1;
+      return;
+    }
+    rows.push({
+      name,
+      phone: textAt(values, 'mobilenumber'),
+      address: [textAt(values, 'billingaddress1'), textAt(values, 'billingaddress2')].filter(Boolean).join(', '),
+      city: textAt(values, 'billingcity'),
+      state: textAt(values, 'state'),
+      pinCode: textAt(values, 'pincode').replace(/\.0+$/, ''),
+      country: textAt(values, 'billingcountry'),
+    });
+  });
+  return { rows, skippedCloth, skippedInvalid };
+}
+
+function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
+  const next = [...customers];
+  let added = 0;
+  let updated = 0;
+  rows.forEach((row, index) => {
+    const digits = row.phone.replace(/\D/g, '');
+    const normalizedName = row.name.toLowerCase().replace(/\s+/g, ' ').trim();
+    const existingIndex = digits ? next.findIndex((customer) => customer.name.toLowerCase().replace(/\s+/g, ' ').trim() === normalizedName
+      && customer.phone.replace(/\D/g, '') === digits) : -1;
+    if (existingIndex >= 0) {
+      const existing = next[existingIndex];
+      next[existingIndex] = {
+        ...existing,
+        name: row.name,
+        phone: row.phone || existing.phone,
+        address: row.address || existing.address || '',
+        city: row.city || existing.city,
+        tehsil: row.city || existing.tehsil || '',
+        state: row.state || existing.state || '',
+        pinCode: row.pinCode || existing.pinCode || '',
+        country: row.country || existing.country || '',
+      };
+      updated += 1;
+      return;
+    }
+    next.push({
+      id: `family-import-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+      name: row.name,
+      phone: row.phone,
+      city: row.city,
+      address: row.address,
+      district: '',
+      state: row.state,
+      tehsil: row.city,
+      pinCode: row.pinCode,
+      country: row.country,
+      policies: [],
+      transactions: [],
+    });
+    added += 1;
+  });
+  return { customers: next, added, updated };
+}
 
 function detectDelimiter(line: string) {
   const delimiters = ['\t', '|', ',', ';'];

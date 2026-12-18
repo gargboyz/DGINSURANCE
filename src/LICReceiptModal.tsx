@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
+import { defaultAdvisorSettings, formatCustomerAddress, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
 import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 
@@ -93,8 +93,7 @@ export function LICReceiptModal({ customer, policy, transaction, onClose, settin
   const paymentTime = paymentStamp(transaction);
   const acknowledgementDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(new Date(paymentTime.slice(0, 10).split('/').reverse().join('-')));
   const acknowledgementTime = paymentTime.match(/\(([^)]+)\)/)?.[1] || '00:00:00';
-  const address = customer.address || customer.city || '—';
-  const addressLines = address.split(',');
+  const addressLines = formatCustomerAddress(customer);
 
   const receiptRows: StatementRow[] = [{
     date: paymentTime,
@@ -173,8 +172,7 @@ export function LICReceiptModal({ customer, policy, transaction, onClose, settin
             <div className="space-y-1 break-words">
               <p className="lic-customer-name">{customer.name}</p>
               <p className="lic-customer-details">{relationLabel(customer.relation)}</p>
-              <p className="lic-customer-details">{addressLines.map((line, index) => <span key={`${line}-${index}`}>{line.trim()}{index < addressLines.length - 1 && <br />}</span>)}</p>
-              {customer.pinCode && <p className="lic-customer-details">Pin Code : {customer.pinCode}</p>}
+              <p className="lic-customer-details">{addressLines.length ? addressLines.map((line, index) => <span key={`${line}-${index}`}>{line}{index < addressLines.length - 1 && <br />}</span>) : '—'}</p>
               <p className="lic-customer-details">Mobile : {maskMobile(customer.phone)}</p>
               <p className="lic-customer-details">Email : {customer.email || 'dginsurance0@gmail.com'}</p>
             </div>

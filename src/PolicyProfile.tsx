@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Save, Trash2 } from 'lucide-react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 import { formatAccountDropdownLabel, type ManageData } from '@/manageData';
@@ -359,7 +359,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
       <div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-3 lg:grid-cols-4">
         <Detail label="Date of Birth (DOB)" value={displayDate(policy.dob)} />
         <Detail label="Mobile" value={policy.mobile || customer.phone || '—'} />
-        <Detail label="Address" value={policy.address || customer.address || customer.city || '—'} />
+        <Detail label="Address" value={formatCustomerAddress({ ...customer, address: policy.address || customer.address }).join(', ') || '—'} />
         <Detail label="Email" value={policy.email || customer.email || '—'} />
         <Detail label="Plan / Table · Term" value={`${policy.planNumber || policy.plan || '—'} · ${policy.term || '—'} yrs`} />
         <Detail label="DOC" value={displayDate(policy.doc)} />

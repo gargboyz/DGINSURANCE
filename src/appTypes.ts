@@ -103,8 +103,10 @@ export type Customer = {
   relation?: string;
   address?: string;
   district?: string;
+  state?: string;
   tehsil?: string;
   pinCode?: string;
+  country?: string;
   email?: string;
   profilePhoto?: string;
   documents?: CustomerDocument[];
@@ -112,6 +114,18 @@ export type Customer = {
   transactions: Transaction[];
   indirectEntries?: IndirectEntry[];
 };
+
+export function formatCustomerAddress(customer: Pick<Customer, 'address' | 'city' | 'tehsil' | 'district' | 'state' | 'pinCode'>): string[] {
+  const addressLines = (customer.address || '').split(/[,\n]+/).map((line) => line.trim()).filter(Boolean);
+  const city = customer.tehsil?.trim() || (customer.city || '').trim();
+  return [
+    ...addressLines,
+    city ? `Tehsil / Post Office / City: ${city}` : '',
+    customer.district?.trim() ? `District: ${customer.district.trim()}` : '',
+    customer.state?.trim() ? `State: ${customer.state.trim()}` : '',
+    customer.pinCode?.trim() ? `Pincode: ${customer.pinCode.trim()}` : '',
+  ].filter(Boolean);
+}
 
 export type SearchResult = { customer: Customer; policy?: Policy };
 

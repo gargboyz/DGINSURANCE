@@ -173,8 +173,10 @@ function normalizeCustomers(savedCustomers: Customer[]) {
     relation: customer.relation || '',
     address: customer.address && customer.address !== customer.city ? customer.address : '',
     district: customer.district || '',
+    state: customer.state || '',
     tehsil: customer.tehsil || '',
     pinCode: customer.pinCode || '',
+    country: customer.country || '',
     email: customer.email || '',
     policies: customer.policies.map((policy) => {
       const term = policy.term ?? 25;
