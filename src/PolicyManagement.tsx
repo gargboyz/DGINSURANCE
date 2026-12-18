@@ -43,6 +43,9 @@ type PolicyRecord = { customer: Customer; policy: Policy };
 type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
 type MasterPolicyStatus = 'all' | 'inforce' | 'lapsed';
+type PremduePdfItem = { x: number; y: number; text: string };
+type PremduePdfLine = { y: number; items: PremduePdfItem[] };
+type PremduePdfPage = PremduePdfLine[];
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
@@ -1681,7 +1684,131 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   };
 }
 
-function parsePremduePdfText(text: string): PolicyImportBatch | null {
+const premdueHeaderGroups: { name: string; aliases: string[] }[] = [
+  { name: 'sno', aliases: ['sno', 'serialno', 'serialnumber'] },
+  { name: 'policyno', aliases: ['policyno', 'policynumber'] },
+  { name: 'nameofassured', aliases: ['nameofassured', 'assuredname', 'holdername', 'policyholdername'] },
+  { name: 'doc', aliases: ['doc', 'docdate', 'dateofcommencement'] },
+  { name: 'plntm', aliases: ['plntm', 'plantm', 'plantableterm'] },
+  { name: 'mod', aliases: ['mod', 'mode'] },
+  { name: 'fup', aliases: ['fup'] },
+  { name: 'flg', aliases: ['flg', 'flag'] },
+  { name: 'instprem', aliases: ['instprem'] },
+  { name: 'due', aliases: ['due'] },
+  { name: 'gst', aliases: ['gst'] },
+  { name: 'totprem', aliases: ['totprem', 'totalpremium'] },
+  { name: 'estcom', aliases: ['estcom', 'estcomm', 'estimatedcomn', 'estimatedcommission'] },
+];
+
+function findPremdueHeaderStart(items: PremduePdfItem[], aliases: string[]) {
+  for (let start = 0; start < items.length; start += 1) {
+    let combined = '';
+    for (let end = start; end < Math.min(items.length, start + 4); end += 1) {
+      combined += normalizeHeader(items[end].text);
+      if (aliases.includes(combined)) return start;
+      if (!aliases.some((alias) => alias.startsWith(combined))) break;
+    }
+  }
+  return -1;
+}
+
+function findPremdueHeaderColumns(items: PremduePdfItem[]) {
+  const columns = premdueHeaderGroups.flatMap(({ name, aliases }) => {
+    const index = findPremdueHeaderStart(items, aliases);
+    return index >= 0 ? [{ name, x: items[index].x }] : [];
+  }).sort((first, second) => first.x - second.x);
+  if (!columns.some(({ name }) => name === 'policyno')
+    || !columns.some(({ name }) => name === 'nameofassured')
+    || !columns.some(({ name }) => name === 'instprem')) return null;
+  return columns;
+}
+
+function premdueColumnAtX(x: number, columns: { name: string; x: number }[]) {
+  const index = columns.findIndex((column, columnIndex) => {
+    const lowerBound = columnIndex === 0 ? Number.NEGATIVE_INFINITY : (columns[columnIndex - 1].x + column.x) / 2;
+    const upperBound = columnIndex === columns.length - 1 ? Number.POSITIVE_INFINITY : (column.x + columns[columnIndex + 1].x) / 2;
+    return x >= lowerBound && x < upperBound;
+  });
+  return index < 0 ? columns[columns.length - 1]?.name : columns[index].name;
+}
+
+function isPremduePositionedHeaderLine(line: PremduePdfLine) {
+  const compact = line.items.map(({ text }) => normalizeHeader(text)).join('');
+  return compact.includes('sno')
+    && compact.includes('policyno')
+    && compact.includes('nameofassured')
+    && compact.includes('instprem');
+}
+
+function parsePremduePositionedPages(text: string, pages: PremduePdfPage[]): PolicyImportBatch | null {
+  const pageColumns = pages.map((page) => {
+    const header = page.find((line) => findPremdueHeaderColumns(line.items));
+    return header ? { y: header.y, columns: findPremdueHeaderColumns(header.items) } : null;
+  });
+  const defaultColumns = pageColumns.find((entry) => entry)?.columns;
+  if (!defaultColumns) return null;
+
+  const rows: PolicyImportRow[] = [];
+  const seenPolicyNumbers = new Set<string>();
+  pages.forEach((page, pageIndex) => {
+    const layout = pageColumns[pageIndex];
+    const columns = layout?.columns ?? defaultColumns;
+    const cleanLines = page.filter((line) => !isPremdueFooterLine(line.items.map(({ text }) => text).join(' '))
+      && !isPremduePositionedHeaderLine(line));
+    const anchors = cleanLines.flatMap((line) => line.items.flatMap((item) => {
+      if (premdueColumnAtX(item.x, columns) !== 'policyno') return [];
+      return [...item.text.matchAll(/\b\d{8,10}\b/g)].map((match) => ({ number: match[0], y: item.y }));
+    })).filter(({ number, y }, index, all) => all.findIndex((anchor) => anchor.number === number && anchor.y === y) === index)
+      .sort((first, second) => second.y - first.y);
+    if (!anchors.length) return;
+
+    const gaps = anchors.slice(1).map((anchor, index) => anchors[index].y - anchor.y).filter((gap) => gap > 0);
+    const rowSpacing = gaps.length
+      ? [...gaps].sort((first, second) => first - second)[Math.floor(gaps.length / 2)]
+      : 18;
+    anchors.forEach((anchor, index) => {
+      if (seenPolicyNumbers.has(anchor.number)) return;
+      const previous = anchors[index - 1];
+      const next = anchors[index + 1];
+      const top = previous ? (previous.y + anchor.y) / 2 : anchor.y + rowSpacing / 2;
+      const bottom = next ? (anchor.y + next.y) / 2 : anchor.y - rowSpacing / 2;
+      const rowItems = cleanLines.flatMap((line) => line.items)
+        .filter((item) => item.y <= top && item.y >= bottom);
+      const cell = (name: string) => rowItems
+        .filter((item) => premdueColumnAtX(item.x, columns) === name)
+        .sort((first, second) => second.y - first.y || first.x - second.x)
+        .map(({ text: value }) => value)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const record = {
+        policyno: anchor.number,
+        nameofassured: cell('nameofassured'),
+        doc: cell('doc'),
+        plntm: cell('plntm'),
+        mod: cell('mod'),
+        fup: cell('fup'),
+        instprem: cell('instprem'),
+      };
+      const imported = toImportRow(record, true);
+      rows.push({
+        ...imported,
+        number: anchor.number,
+        holderName: record.nameofassured || imported.holderName,
+        basicPremium: normalizeImportAmount(record.instprem),
+      });
+      seenPolicyNumbers.add(anchor.number);
+    });
+  });
+
+  return rows.length ? createImportBatch(rows, extractBranchCode(text)) : null;
+}
+
+function parsePremduePdfText(text: string, positionedPages?: PremduePdfPage[]): PolicyImportBatch | null {
+  if (positionedPages) {
+    const positioned = parsePremduePositionedPages(text, positionedPages);
+    if (positioned) return positioned;
+  }
   const lines = text.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
   const headerIndex = lines.findIndex((line) => {
     const headers = splitDelimitedLine(line, detectDelimiter(line)).map(normalizeHeader);
@@ -1693,19 +1820,18 @@ function parsePremduePdfText(text: string): PolicyImportBatch | null {
   if (headerIndex < 0) return null;
 
   const headers = splitDelimitedLine(lines[headerIndex], detectDelimiter(lines[headerIndex])).map(normalizeHeader);
-  const serialIndex = headers.indexOf('sno');
   const policyIndex = headers.indexOf('policyno');
   const holderIndex = headers.indexOf('nameofassured');
   const premiumIndex = headers.indexOf('instprem');
   const rows: PolicyImportRow[] = [];
+  const seenPolicyNumbers = new Set<string>();
 
   lines.slice(headerIndex + 1).forEach((line) => {
     if (isPremdueFooterLine(line)) return;
     const values = splitDelimitedLine(line, detectDelimiter(line));
     if (isPremdueHeaderRow(values)) return;
-    const serialNumber = (values[serialIndex] ?? '').trim().replace(/\.$/, '');
     const number = (values[policyIndex] ?? '').trim();
-    if (!/^\d+$/.test(serialNumber) || !/^\d{8,10}$/.test(number)) return;
+    if (!/^\d{8,10}$/.test(number) || seenPolicyNumbers.has(number)) return;
 
     const record: Record<string, unknown> = {};
     headers.forEach((header, index) => { record[header] = values[index]?.trim() || ''; });
@@ -1716,6 +1842,7 @@ function parsePremduePdfText(text: string): PolicyImportBatch | null {
       holderName: (values[holderIndex] ?? '').trim() || imported.holderName,
       basicPremium: normalizeImportAmount((values[premiumIndex] ?? '').trim()),
     });
+    seenPolicyNumbers.add(number);
   });
 
   return createImportBatch(rows, extractBranchCode(text));
@@ -1734,7 +1861,8 @@ function isPremdueFooterLine(line: string) {
     || /page\s*total|grand\s*total/i.test(line)
     || /lic04877172|lic04878172/i.test(line)
     || /due\s*month|fy\s*-\s*first\s*year/i.test(line)
-    || /st\s*->|\blp\s*:|\bmt\s*\/\s*mn\s*:|\bmn\s*:/i.test(line);
+    || /st\s*->|\blp\s*:|\bmt\s*\/\s*mn\s*:|\bmn\s*:/i.test(line)
+    || /s\.?\s*no|policy\s*no|name\s+of\s+assured|d\.?\s*o\.?\s*c|inst\s*\.?\s*prem/i.test(line);
 }
 
 async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, total: number) => void): Promise<PolicyImportBatch> {
@@ -1745,6 +1873,7 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
   pdfjs.GlobalWorkerOptions.workerSrc = workerAsset.default;
   const document = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
   const pages: string[] = [];
+  const positionedPages: PremduePdfPage[] = [];
   for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
     const page = await document.getPage(pageNumber);
     const content = await page.getTextContent();
@@ -1755,14 +1884,18 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
     });
     const grouped = new Map<number, { x: number; text: string }[]>();
     lines.forEach(({ y, x, text: lineText }) => grouped.set(y, [...(grouped.get(y) ?? []), { x, text: lineText }]));
-    pages.push([...grouped.entries()]
+    const pageLines: PremduePdfPage = [...grouped.entries()]
       .sort(([firstY], [secondY]) => secondY - firstY)
-      .map(([, items]) => items.sort((first, second) => first.x - second.x).map(({ text: itemText }) => itemText).join(' | '))
-      .join('\n'));
+      .map(([y, items]) => ({
+        y,
+        items: items.sort((first, second) => first.x - second.x).map(({ x, text: itemText }) => ({ x, y, text: itemText })),
+      }));
+    positionedPages.push(pageLines);
+    pages.push(pageLines.map(({ items }) => items.map(({ text: itemText }) => itemText).join(' | ')).join('\n'));
     reportProgress(pageNumber, document.numPages);
   }
   const text = pages.join('\n');
-  return parsePremduePdfText(text) ?? parseDelimitedText(text);
+  return parsePremduePdfText(text, positionedPages) ?? parseDelimitedText(text);
 }
 
 function PolicyEditor({ index, policy, onChange, onRemove }: { index: number; policy: PolicyDraft; onChange: (index: number, key: keyof PolicyDraft, value: string) => void; onRemove?: () => void }) {
