@@ -357,7 +357,7 @@ function FamilyCard({ customer, onOpen, selectMode, selected, onSelect }: { cust
 
 function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImport }: { fileName: string; batch: FamilyImportBatch | null; error: string; busy: boolean; onClose: () => void; onImport: () => void }) {
   return <ModalShell title="Import Family Accounts" eyebrow="Review before importing" onClose={onClose} wide>
-    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">{fileName || 'Family account file'}</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Only Name, Mobile Number, Billing Address 1/2, Billing City, State, Pincode, and Billing Country are read. Other columns are ignored.</p></div>
+    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">{fileName || 'Family account file'}</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Only Name, Phone / Phone Number / Mobile Number / Mobile, Billing Address 1/2, City, State, Pincode, and Country columns are read. City, State, Pincode, and Country support Billing-prefixed or unprefixed headers; other columns are ignored.</p></div>
     {busy && <p className="mt-4 text-sm font-bold text-[#003399]">Reading file…</p>}
     {error && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{error}</p>}
     {batch && <div className="mt-4 grid gap-3 sm:grid-cols-3"><SummaryCount label="Accounts to import" value={batch.rows.length} color="text-emerald-700" /><SummaryCount label="Cloth rows excluded" value={batch.skippedCloth} color="text-amber-700" /><SummaryCount label="Rows without a name" value={batch.skippedInvalid} color="text-slate-600" /></div>}
@@ -1558,21 +1558,25 @@ function normalizeHeader(value: string) { return value.toLowerCase().replace(/[^
 
 function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
   const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
+  const phoneHeaders = ['phone', 'phonenumber', 'mobilenumber', 'mobile'];
   const headerIndex = sourceRows.findIndex((row) => row.some((value) => normalize(value) === 'name')
-    && row.some((value) => normalize(value) === 'mobilenumber'));
-  if (headerIndex < 0) throw new Error('Required Name and Mobile Number headers were not found.');
+    && row.some((value) => phoneHeaders.includes(normalize(value))));
+  if (headerIndex < 0) throw new Error('Required Name and Phone / Phone Number / Mobile Number / Mobile headers were not found.');
   const headers = sourceRows[headerIndex].map((value) => normalize(value));
-  const column = (name: string) => headers.indexOf(name);
-  const textAt = (values: unknown[], name: string) => {
-    const index = column(name);
-    return index < 0 ? '' : String(values[index] ?? '').trim();
+  const textAt = (values: unknown[], ...names: string[]) => {
+    for (const name of names) {
+      const index = headers.indexOf(name);
+      const value = index < 0 ? '' : String(values[index] ?? '').trim();
+      if (value) return value;
+    }
+    return '';
   };
   const rows: FamilyImportRow[] = [];
   let skippedCloth = 0;
   let skippedInvalid = 0;
   sourceRows.slice(headerIndex + 1).forEach((values) => {
     if (!values.some((value) => String(value ?? '').trim())) return;
-    if (values.some((value) => normalize(value) === 'name') && values.some((value) => normalize(value) === 'mobilenumber')) return;
+    if (values.some((value) => normalize(value) === 'name') && values.some((value) => phoneHeaders.includes(normalize(value)))) return;
     const name = textAt(values, 'name');
     if (/\bcloth\b/i.test(name)) {
       skippedCloth += 1;
@@ -1584,12 +1588,12 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
     }
     rows.push({
       name,
-      phone: textAt(values, 'mobilenumber'),
+      phone: textAt(values, 'phone', 'phonenumber', 'mobilenumber', 'mobile'),
       address: [textAt(values, 'billingaddress1'), textAt(values, 'billingaddress2')].filter(Boolean).join(', '),
-      city: textAt(values, 'billingcity'),
-      state: textAt(values, 'state'),
-      pinCode: textAt(values, 'pincode').replace(/\.0+$/, ''),
-      country: textAt(values, 'billingcountry'),
+      city: textAt(values, 'billingcity', 'city'),
+      state: textAt(values, 'billingstate', 'state'),
+      pinCode: textAt(values, 'billingpincode', 'pincode').replace(/\.0+$/, ''),
+      country: textAt(values, 'billingcountry', 'country'),
     });
   });
   return { rows, skippedCloth, skippedInvalid };
@@ -1615,7 +1619,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
         tehsil: row.city || existing.tehsil || '',
         state: row.state || existing.state || '',
         pinCode: row.pinCode || existing.pinCode || '',
-        country: row.country || existing.country || '',
+        country: row.country || existing.country || 'India',
       };
       updated += 1;
       return;
@@ -1630,7 +1634,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
       state: row.state,
       tehsil: row.city,
       pinCode: row.pinCode,
-      country: row.country,
+      country: row.country || 'India',
       policies: [],
       transactions: [],
     });
