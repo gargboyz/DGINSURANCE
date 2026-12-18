@@ -46,11 +46,13 @@ type PolicyRecord = { customer: Customer; policy: Policy };
 type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
 type MasterPolicyStatus = 'all' | 'inforce' | 'lapsed';
+type FamilyAccountSort = 'default' | 'ascending' | 'descending';
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
 const importModeNames: Record<string, string> = { YLY: 'Yearly', HLY: 'Half-yearly', QLY: 'Quarterly', MLY: 'Monthly' };
 const MASTER_POLICY_STATUS_DEFAULT_KEY = 'dg-insurance-master-policy-status-default';
+const FAMILY_ACCOUNT_SORT_KEY = 'dg-insurance-family-account-sort';
 const masterPolicyStatusOptions: { value: MasterPolicyStatus; label: string }[] = [
   { value: 'inforce', label: 'In-Force' },
   { value: 'lapsed', label: 'Lapsed' },
@@ -64,6 +66,15 @@ function readMasterPolicyStatusDefault(): MasterPolicyStatus {
     console.error('Unable to load the Master Policy List status default.', error);
   }
   return 'inforce';
+}
+function readFamilyAccountSortDefault(): FamilyAccountSort {
+  try {
+    const saved = localStorage.getItem(FAMILY_ACCOUNT_SORT_KEY);
+    if (saved === 'default' || saved === 'ascending' || saved === 'descending') return saved;
+  } catch (error) {
+    console.error('Unable to load the Family Accounts sort preference.', error);
+  }
+  return 'default';
 }
 type PostOffice = { name: string; district: string; state: string; pinCode: string; block: string };
 type BrowserContact = { name?: string[]; tel?: string[] };
@@ -204,7 +215,7 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   const [selectAccounts, setSelectAccounts] = useState(false);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [accountMenu, setAccountMenu] = useState<'select' | 'sort' | null>(null);
-  const [accountSort, setAccountSort] = useState<'default' | 'ascending' | 'descending'>('default');
+  const [accountSort, setAccountSort] = useState<FamilyAccountSort>(readFamilyAccountSortDefault);
   const [familyImportOpen, setFamilyImportOpen] = useState(false);
   const [familyImportBatch, setFamilyImportBatch] = useState<FamilyImportBatch | null>(null);
   const [familyImportFileName, setFamilyImportFileName] = useState('');
@@ -223,6 +234,16 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
       return accountSort === 'ascending' ? order : -order;
     });
   }, [accountCustomers, accountSort, term]);
+  const changeAccountSort = (sort: FamilyAccountSort) => {
+    setAccountSort(sort);
+    setAccountMenu(null);
+    try {
+      localStorage.setItem(FAMILY_ACCOUNT_SORT_KEY, sort);
+    } catch (error) {
+      console.error('Unable to save the Family Accounts sort preference.', error);
+      onToast('Unable to save the Family Accounts sort preference on this device.');
+    }
+  };
 
   const saveFamily = (form: FamilyForm, mergeNumbers: string[], existingId?: string) => {
     const targetId = existingId ?? `family-${Date.now()}`;
@@ -342,17 +363,19 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
       <p className="mb-1 text-sm font-black uppercase tracking-[0.14em] text-[#003399]">Family Management</p>
       <div className="flex flex-col items-start gap-2 sm:items-end">
         <span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setIsCreating(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={15} />Create Family</button>
-          <label className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={15} />Import F/A<input type="file" accept=".pdf,.xlsx,.xls,.csv" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void parseFamilyFile(file); event.target.value = ''; }} /></label>
-          <div className="relative">
-            <button type="button" aria-haspopup="menu" aria-expanded={accountMenu === 'select'} onClick={() => setAccountMenu((menu) => menu === 'select' ? null : 'select')} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50">Select Accounts<ChevronDown size={14} /></button>
+        <div className="w-full sm:w-auto">
+          <div className="grid w-full grid-cols-3 gap-1.5 sm:w-auto">
+            <button type="button" onClick={() => setIsCreating(true)} className="inline-flex h-10 w-full min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#FFD700] bg-[#003399] px-2 py-2 text-[11px] font-medium text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A] sm:text-xs"><Plus size={14} className="shrink-0" /><span className="truncate">Create Family</span></button>
+            <label className="inline-flex h-10 w-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 py-2 text-[11px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><UploadCloud size={14} className="shrink-0" /><span className="truncate">Import F/A</span><input type="file" accept=".pdf,.xlsx,.xls,.csv" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void parseFamilyFile(file); event.target.value = ''; }} /></label>
+            <div className="relative min-w-0">
+              <button type="button" aria-haspopup="menu" aria-expanded={accountMenu === 'select'} onClick={() => setAccountMenu((menu) => menu === 'select' ? null : 'select')} className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 py-2 text-[11px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><span className="truncate">Select Accounts</span><ChevronDown size={13} className="shrink-0" /></button>
             {accountMenu === 'select' && <div role="menu" className="absolute right-0 z-20 mt-2 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
               <button type="button" role="menuitem" onClick={() => { setSelectAccounts(true); setSelectedAccountIds(filtered.map((customer) => customer.id)); setAccountMenu(null); }} className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">All Accounts</button>
               <button type="button" role="menuitem" onClick={() => { setSelectAccounts(true); setSelectedAccountIds([]); setAccountMenu(null); }} className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">One by One</button>
             </div>}
+            </div>
           </div>
-          {selectAccounts && <button type="button" onClick={deleteSelectedAccounts} disabled={!selectedAccountIds.length} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-3 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({selectedAccountIds.length})</button>}
+          {selectAccounts && <button type="button" onClick={deleteSelectedAccounts} disabled={!selectedAccountIds.length} className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-3 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({selectedAccountIds.length})</button>}
         </div>
       </div>
     </div>
@@ -364,7 +387,7 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
       <div className="relative shrink-0">
         <button type="button" aria-label="Sort family accounts" aria-haspopup="menu" aria-expanded={accountMenu === 'sort'} onClick={() => setAccountMenu((menu) => menu === 'sort' ? null : 'sort')} className="inline-flex h-12 w-12 items-center justify-center rounded-xl border-2 border-[#003399] bg-white text-[#003399] shadow-sm transition hover:bg-blue-50"><Filter size={19} /></button>
         {accountMenu === 'sort' && <div role="menu" className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
-          {([['default', 'Default (Order Added)'], ['ascending', 'A to Z'], ['descending', 'Z to A']] as const).map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={accountSort === value} onClick={() => { setAccountSort(value); setAccountMenu(null); }} className={`block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold hover:bg-blue-50 ${accountSort === value ? 'text-[#003399]' : 'text-slate-700'}`}>{label}</button>)}
+          {([['default', 'Default'], ['ascending', 'A to Z'], ['descending', 'Z to A']] as const).map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={accountSort === value} onClick={() => changeAccountSort(value)} className={`block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold hover:bg-blue-50 ${accountSort === value ? 'text-[#003399]' : 'text-slate-700'}`}>{label}</button>)}
         </div>}
       </div>
     </div>
