@@ -38,7 +38,7 @@ type PolicyDraft = { number: string; holderName: string; planNumber: string; ter
 type FamilyForm = { name: string; relation: string; address: string; district: string; tehsil: string; pinCode: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
-type PolicyImportSummary = { added: number; duplicates: { number: string; holderName: string }[]; invalidRows: string[] };
+type PolicyImportSummary = { added: number; updated: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
 type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
@@ -787,10 +787,8 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     onToast('Policy added to the master list.');
   };
   const importPolicies = async (batch: PolicyImportBatch, reportProgress: (current: number, total: number) => void): Promise<PolicyImportSummary> => {
-    const seenNumbers = new Set(allPolicies.map(({ policy }) => policy.number.trim()).filter(Boolean));
-    const duplicates: PolicyImportSummary['duplicates'] = [];
     const invalidRows = [...batch.invalidRows];
-    const additions: { row: PolicyImportRow; index: number }[] = [];
+    const rowsByNumber = new Map<string, { row: PolicyImportRow; index: number }>();
     batch.rows.forEach((row, index) => {
       const number = row.number.trim();
       const holderName = row.holderName.trim();
@@ -798,53 +796,52 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
         invalidRows.push(`Import row ${index + 1}: ${!number ? 'missing policy number' : 'missing policyholder name'}.`);
         return;
       }
-      if (seenNumbers.has(number)) {
-        duplicates.push({ number, holderName });
-        return;
-      }
-      seenNumbers.add(number);
-      additions.push({ row: { ...row, number, holderName }, index });
+      rowsByNumber.set(number, { row: { ...row, number, holderName }, index });
     });
+    const importRows = [...rowsByNumber.values()].sort((first, second) => first.index - second.index);
+    const existingByNumber = new Map<string, { customerId: string; policy: Policy }>();
+    allPolicies.forEach(({ customer, policy }) => {
+      const number = policy.number.trim();
+      if (number && !existingByNumber.has(number)) existingByNumber.set(number, { customerId: customer.id, policy });
+    });
+    const updates = importRows.filter(({ row }) => existingByNumber.has(row.number));
+    const additions = importRows.filter(({ row }) => !existingByNumber.has(row.number));
 
     const total = batch.rows.length + batch.invalidRows.length;
     const chunkSize = 25;
     let processed = 0;
+    const importedAt = new Date().toISOString();
     for (let start = 0; start < batch.rows.length; start += chunkSize) {
       const end = Math.min(start + chunkSize, batch.rows.length);
-      const chunk = additions.filter(({ index }) => index >= start && index < end);
+      const chunk = importRows.filter(({ index }) => index >= start && index < end);
       if (chunk.length) {
-        const policies = chunk.map(({ row }) => {
-          const mode = importModeNames[row.mode] || (modes.includes(row.mode) ? row.mode : 'Yearly');
-          const term = Number(row.term) || 25;
-          const ppt = Number(row.ppt) || term;
-          const schedule = calculatePolicyDates(row.doc, term, ppt, mode);
-          const nextDue = row.nextDue || schedule.lpd;
-          return {
-            number: row.number,
-            holderName: row.holderName,
-            planNumber: row.planNumber,
-            plan: row.planNumber ? `Plan ${row.planNumber}` : 'LIC Policy',
-            mode,
-            doc: row.doc,
-            premium: Number(row.basicPremium.replace(/,/g, '')) || 0,
-            nextDue,
-            lpd: nextDue,
-            dom: schedule.dom,
-            term,
-            ppt,
-            totalInstallments: schedule.totalInstallments,
-            dob: row.dob || '',
-            mobile: row.mobile || '',
-            servicingBranchCode: row.branchCode || batch.branchCode || '172',
-          } satisfies Policy;
+        const updatesByCustomer = new Map<string, Map<string, PolicyImportRow>>();
+        chunk.forEach(({ row }) => {
+          const existing = existingByNumber.get(row.number);
+          if (!existing) return;
+          const customerUpdates = updatesByCustomer.get(existing.customerId) ?? new Map<string, PolicyImportRow>();
+          customerUpdates.set(row.number, row);
+          updatesByCustomer.set(existing.customerId, customerUpdates);
         });
+        const newRows = chunk.filter(({ row }) => !existingByNumber.has(row.number));
         onUpdate((current) => {
-          const next = current.map((customer) => ({ ...customer, policies: [...customer.policies] }));
-          policies.forEach((importedPolicy, policyIndex) => {
+          const next = current.map((customer) => {
+            const customerUpdates = updatesByCustomer.get(customer.id);
+            if (!customerUpdates) return customer;
+            return {
+              ...customer,
+              policies: customer.policies.map((policy) => {
+                const row = customerUpdates.get(policy.number.trim());
+                return row ? createImportedMasterPolicy(row, batch.branchCode, policy) : policy;
+              }),
+            };
+          });
+          newRows.forEach(({ row, index }) => {
+            const importedPolicy = createImportedMasterPolicy(row, batch.branchCode);
             next.push({
-              id: `family-import-${Date.now()}-${start + policyIndex}-${importedPolicy.number}`,
-              name: importedPolicy.holderName || 'Policyholder',
-              phone: importedPolicy.mobile || '',
+              id: `family-import-${Date.now()}-${index}-${importedPolicy.number}`,
+              name: row.holderName || 'Policyholder',
+              phone: row.mobile || '',
               city: '',
               address: '',
               pinCode: '',
@@ -864,8 +861,11 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       processed += batch.invalidRows.length;
       reportProgress(processed, total);
     }
-    if (additions.length) {
-      const importedAt = new Date().toISOString();
+    if (importRows.length) {
+      const previousPolicies = updates.flatMap(({ row }) => {
+        const existing = existingByNumber.get(row.number);
+        return existing ? [{ customerId: existing.customerId, policy: existing.policy }] : [];
+      });
       onManageDataUpdate((current) => ({
         ...current,
         importedPolicyBatches: [...current.importedPolicyBatches, {
@@ -873,13 +873,17 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
           kind: 'master',
           label: 'Active / Master Import',
           importedAt,
-          policyNumbers: additions.map(({ row }) => row.number),
-          previousPolicies: [],
+          policyNumbers: importRows.map(({ row }) => row.number),
+          previousPolicies,
           locked: false,
         }],
       }));
     }
-    return { added: additions.length, duplicates, invalidRows };
+    return {
+      added: additions.length,
+      updated: updates.map(({ row }) => ({ number: row.number, holderName: row.holderName })),
+      invalidRows,
+    };
   };
   if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
   if (isLapsedView) return <section>
@@ -929,6 +933,36 @@ function policyIsLapsed(policy: Policy) {
   const due = policy.nextDue || policy.lpd || policy.doc;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return false;
   return currentDate() > addMonthsPreservingDay(due, 6);
+}
+
+function createImportedMasterPolicy(row: PolicyImportRow, branchCode: string, existing?: Policy): Policy {
+  const mode = importModeNames[row.mode] || (modes.includes(row.mode) ? row.mode : existing?.mode || 'Yearly');
+  const term = Number(row.term) || existing?.term || 25;
+  const ppt = Number(row.ppt) || existing?.ppt || term;
+  const doc = row.doc || existing?.doc || '';
+  const schedule = calculatePolicyDates(doc, term, ppt, mode);
+  const importedPremium = row.basicPremium.trim() ? Number(row.basicPremium.replace(/,/g, '')) : Number.NaN;
+  const nextDue = row.nextDue || existing?.nextDue || schedule.lpd;
+  return {
+    ...existing,
+    number: row.number,
+    holderName: row.holderName || existing?.holderName,
+    planNumber: row.planNumber || existing?.planNumber || '',
+    plan: row.planNumber ? `Plan ${row.planNumber}` : existing?.plan || 'LIC Policy',
+    mode,
+    doc,
+    premium: Number.isFinite(importedPremium) ? importedPremium : existing?.premium ?? 0,
+    nextDue,
+    lpd: row.nextDue || existing?.lpd || nextDue,
+    dom: existing?.dom || schedule.dom,
+    term,
+    ppt,
+    totalInstallments: schedule.totalInstallments,
+    dob: existing?.dob || row.dob || '',
+    mobile: existing?.mobile || row.mobile || '',
+    servicingBranchCode: row.branchCode || branchCode || existing?.servicingBranchCode,
+    status: 'Inforce',
+  };
 }
 
 function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => void }) {
@@ -1309,7 +1343,7 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
         setProgress(total ? Math.min(100, Math.round(current / total * 100)) : 100);
       }));
     } catch (reason) {
-      console.error('Policy batch insertion failed.', reason);
+      console.error('Policy batch import failed.', reason);
       setError(reason instanceof Error ? `Unable to import policies: ${reason.message}` : 'Unable to import policies. Please try again.');
     } finally {
       setPhase('idle');
@@ -1334,13 +1368,10 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
     {summary ? <>
       <div className="grid gap-3 sm:grid-cols-3">
         <SummaryCount label="New Policies Added" value={summary.added} color="text-emerald-700" />
-        <SummaryCount label="Duplicates Skipped" value={summary.duplicates.length} color="text-amber-700" />
+        <SummaryCount label="Existing Policies Updated" value={summary.updated.length} color="text-[#003399]" />
         <SummaryCount label="Failed / Invalid Rows" value={summary.invalidRows.length} color="text-red-600" />
       </div>
-      <details className="mt-4 rounded-2xl border-2 border-[#003399] bg-white p-4">
-        <summary className="cursor-pointer text-sm font-black text-[#003399]">Duplicates Skipped ({summary.duplicates.length})</summary>
-        <div className="mt-3 max-h-48 divide-y divide-slate-100 overflow-y-auto">{summary.duplicates.map((duplicate, index) => <p key={`${duplicate.number}-${index}`} className="py-2 text-xs"><span className="font-mono font-black">{duplicate.number}</span><span className="text-slate-600"> · {duplicate.holderName}</span></p>)}{!summary.duplicates.length && <p className="py-2 text-xs text-slate-500">No duplicate policies were found.</p>}</div>
-      </details>
+      {!!summary.updated.length && <details className="mt-4 rounded-2xl border-2 border-[#003399] bg-white p-4"><summary className="cursor-pointer text-sm font-black text-[#003399]">Existing Policies Updated ({summary.updated.length})</summary><div className="mt-3 max-h-48 divide-y divide-slate-100 overflow-y-auto">{summary.updated.map((policy, index) => <p key={`${policy.number}-${index}`} className="py-2 text-xs"><span className="font-mono font-black">{policy.number}</span><span className="text-slate-600"> · {policy.holderName}</span></p>)}</div></details>}
       {summary.invalidRows.length > 0 && <details className="mt-3 rounded-2xl border border-red-200 bg-red-50 p-4"><summary className="cursor-pointer text-sm font-black text-red-700">Invalid rows ({summary.invalidRows.length})</summary><div className="mt-3 max-h-40 space-y-2 overflow-y-auto">{summary.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-red-700">{row}</p>)}</div></details>}
       <div className="mt-6 flex justify-end"><button onClick={onClose} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-6 py-3 text-sm font-black text-white hover:bg-[#1E3A8A]">Done</button></div>
     </> : <>
