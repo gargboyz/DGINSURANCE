@@ -43,6 +43,7 @@ type PolicyImportRow = { number: string; holderName: string; planNumber: string;
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
 type PolicyImportSummary = { added: number; updated: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
+const policySelectionKey = ({ customer, policy }: PolicyRecord) => `${customer.id}:${policy.number}`;
 type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
 type MasterPolicyStatus = 'all' | 'inforce' | 'lapsed';
@@ -249,7 +250,9 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
     const targetId = existingId ?? `family-${Date.now()}`;
     const selected = customers.flatMap((customer) => customer.policies.map((policy) => ({ customerId: customer.id, policy }))).filter(({ policy, customerId }) => customerId !== targetId && mergeNumbers.includes(policy.number));
     const previousTarget = customers.find((customer) => customer.id === targetId);
-    const addedPolicies = [...form.policies.filter((draft) => draft.number.trim()).map((draft) => policyFromDraft(draft, previousTarget?.policies.find((policy) => policy.number === draft.number.trim()))), ...selected.map(({ policy }) => policy)].filter((policy, index, all) => all.findIndex((item) => item.number === policy.number) === index);
+    const addedPolicies = [...(existingId
+      ? previousTarget?.policies ?? []
+      : form.policies.filter((draft) => draft.number.trim()).map((draft) => policyFromDraft(draft))), ...selected.map(({ policy }) => policy)].filter((policy, index, all) => all.findIndex((item) => item.number === policy.number) === index);
     const movedNumbers = new Set(selected.map(({ policy }) => policy.number));
     const movedTransactions = customers.flatMap((customer) => customer.transactions.filter((transaction) => movedNumbers.has(transaction.policyNumber)));
     const movedIndirectEntries = customers.flatMap((customer) => (customer.indirectEntries ?? []).filter((entry) => entry.tagType === 'policy' && entry.policyNumber && movedNumbers.has(entry.policyNumber)));
@@ -430,6 +433,7 @@ function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImp
 function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onOpenLedger, onPageChange }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
+  const [mergeSearch, setMergeSearch] = useState('');
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
   const [deleteMode, setDeleteMode] = useState<'account-only' | 'account-and-policies'>('account-only');
   const [deletePolicyNumbers, setDeletePolicyNumbers] = useState<string[]>([]);
@@ -450,6 +454,8 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     onPageChange?.('Add New Policy', () => { setShowAddPolicy(false); returnToFamily(); });
   };
   const availablePolicies = customers.flatMap((source) => source.id === customer.id ? [] : source.policies.map((policy) => ({ source, policy }))).filter(({ policy }) => !customer.policies.some((linked) => linked.number === policy.number));
+  const filteredAvailablePolicies = availablePolicies.filter(({ source, policy }) => !mergeSearch.trim()
+    || `${policy.number} ${policy.holderName || source.name} ${source.name}`.toLowerCase().includes(mergeSearch.trim().toLowerCase()));
   const mergeSelectedPolicies = () => {
     const selected = availablePolicies.filter(({ policy }) => mergeNumbers.includes(policy.number));
     if (!selected.length) return;
@@ -495,7 +501,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Linked policies</p><h3 className="mt-1 text-lg font-extrabold text-slate-950">Family policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div>
       <div className="mb-4 flex flex-wrap gap-2"><button onClick={openAddPolicy} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-blue-800"><Plus size={15} />Add Policy</button><button onClick={() => setShowMergePolicies((open) => !open)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] hover:bg-blue-50"><UsersRound size={15} />Merge Existing Policy</button><button onClick={() => onOpenLedger(customer.id)} className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-black text-slate-700 hover:bg-slate-50"><ReceiptText size={15} />Open Ledger</button></div>
-      {showMergePolicies && <div className="mb-4 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="max-h-52 space-y-2 overflow-y-auto">{availablePolicies.map(({ source, policy }) => <label key={`${source.id}-${policy.number}`} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!availablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">There are no unlinked policies to merge.</p>}</div><button disabled={!mergeNumbers.length} onClick={mergeSelectedPolicies} className="mt-3 rounded-xl bg-[#003399] px-4 py-2.5 text-xs font-black text-white disabled:opacity-50">Merge selected policies</button></div>}
+      {showMergePolicies && <div className="mb-4 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search by policy number or policyholder" aria-label="Search policies to link" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div><div className="mt-3 max-h-52 space-y-2 overflow-y-auto">{filteredAvailablePolicies.map(({ source, policy }) => <label key={`${source.id}-${policy.number}`} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!availablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">There are no unlinked policies to merge.</p>}{availablePolicies.length > 0 && !filteredAvailablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">No policies match your search.</p>}</div><button disabled={!mergeNumbers.length} onClick={mergeSelectedPolicies} className="mt-3 rounded-xl bg-[#003399] px-4 py-2.5 text-xs font-black text-white disabled:opacity-50">Merge selected policies</button></div>}
       <div className="space-y-3">{customer.policies.map((policy) => <button key={policy.number} onClick={() => { setOpenPolicy(policy); onPageChange?.('Policy Profile', () => { setOpenPolicy(null); returnToFamily(); }); }} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="min-w-0"><span className="block font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className="mt-1 block truncate text-xs font-bold text-slate-800">{policy.holderName || customer.name} · {policy.planNumber || policy.plan}</span><span className="mt-1 block text-[11px] text-slate-500">DOB: {policy.dob ? formatShortDate(policy.dob) : 'Not added'}</span></span><span className="text-right"><span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">FUP</span><span className="mt-0.5 block text-xs font-black text-[#003399]">{formatShortDate(policy.nextDue)}</span></span></button>)}{!customer.policies.length && <p className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-xs text-slate-500">No policies linked yet. Add a new policy or merge an existing one.</p>}</div>
     </div>
     <div className="flex justify-end"><button onClick={openDeleteAccount} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-red-200 bg-red-50 px-5 text-sm font-black text-red-700 transition hover:bg-red-100"><Trash2 size={16} />Delete Account</button></div>
@@ -693,9 +699,10 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     setPinLookupQuery(/^\d{6}$/.test(pinCode) ? pinCode : '');
   };
   const save = () => {
+    if (!form.name.trim() || (!personalOnly && !form.phone.trim())) return;
     const invalidAmount = !personalOnly && form.policies.some((policy) => [policy.basicPremium, policy.sumAssured].some((value) => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0)));
     const openingBalance = Number(form.openingBalance.replace(/,/g, '').trim() || 0);
-    if (!Number.isFinite(openingBalance)) {
+    if (!personalOnly && !Number.isFinite(openingBalance)) {
       setAmountError('Enter a valid signed opening balance.');
       return;
     }
@@ -746,8 +753,8 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
         </label>
         <Field label="Country"><input value={form.country} onChange={(event) => update('country', event.target.value)} placeholder="India" className="field" /></Field>
       </div>
-      <Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field>
-      <Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field>
+      {!personalOnly && <><Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field>
+      <Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field></>}
     </div>
   </section>;
   const policyFields = <section>
@@ -756,8 +763,8 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     <div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div>
     <button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button>
   </section>;
-  const editMergeFields = <section><SectionHeading number="02" title="Link existing policies" text="Search for policies currently under another account and move selected policies here." />{mergePicker}</section>;
-  const body = <><div className="space-y-6">{personalFields}{personalOnly ? editMergeFields : policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button disabled={!form.name.trim() || !form.phone.trim()} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
+  const profileIsValid = Boolean(form.name.trim()) && (personalOnly || Boolean(form.phone.trim()));
+  const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button type="button" disabled={!profileIsValid} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
@@ -780,6 +787,9 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [selectedLapsedKey, setSelectedLapsedKey] = useState<string | null>(null);
   const [isLapsedImportOpen, setIsLapsedImportOpen] = useState(false);
   const [lapsedQuery, setLapsedQuery] = useState('');
+  const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
+  const [selectPolicies, setSelectPolicies] = useState(false);
+  const [selectedPolicyKeys, setSelectedPolicyKeys] = useState<string[]>([]);
   const allPolicies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy }))), [customers]);
   const plans = useMemo(() => [...new Set(allPolicies.map(({ policy }) => policy.planNumber || policy.plan))].filter(Boolean).sort(), [allPolicies]);
   const inforceCount = allPolicies.filter(({ policy }) => !policyIsLapsed(policy)).length;
@@ -813,6 +823,66 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     });
   }, [allPolicies, dateType, fromDate, mode, plan, query, status, toDate]);
 
+  const beginPolicySelection = (records: PolicyRecord[], selectAll: boolean) => {
+    setSelectPolicies(true);
+    setSelectedPolicyKeys(selectAll ? records.map(policySelectionKey) : []);
+    setPolicyMenuOpen(false);
+  };
+  const togglePolicySelection = (record: PolicyRecord) => {
+    const key = policySelectionKey(record);
+    setSelectedPolicyKeys((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
+  };
+  const deleteSelectedPolicies = (visibleRecords: PolicyRecord[]) => {
+    const selected = visibleRecords.filter((record) => selectedPolicyKeys.includes(policySelectionKey(record)));
+    if (!selected.length) {
+      onToast('Select at least one policy to delete.');
+      return;
+    }
+    const locked = selected.filter(({ policy }) => isLockedImportedPolicy(manageData, policy.number));
+    const deletable = selected.filter(({ policy }) => !isLockedImportedPolicy(manageData, policy.number));
+    if (!deletable.length) {
+      onToast('Locked imported policies cannot be deleted inside the app. Delete them only directly from the Supabase Dashboard.');
+      return;
+    }
+    const lockedNotice = locked.length ? ` ${locked.length} locked imported ${locked.length === 1 ? 'policy will' : 'policies will'} be preserved.` : '';
+    if (!window.confirm(`Delete ${deletable.length} selected ${deletable.length === 1 ? 'policy' : 'policies'}?${lockedNotice}`)) return;
+
+    const deletedTransactions = customers.flatMap((customer) => customer.transactions.filter((transaction) => deletable.some((record) => record.customer.id === customer.id && record.policy.number === transaction.policyNumber)));
+    const transactionIds = new Set(deletedTransactions.map((transaction) => transaction.id));
+    const policyNumbers = new Set(deletable.map(({ policy }) => policy.number));
+    const removedEntries = [...manageData.indirectEntries, ...customers.flatMap((customer) => customer.indirectEntries ?? [])]
+      .filter((entry) => Boolean(entry.policyNumber && policyNumbers.has(entry.policyNumber))
+        || Boolean(entry.linkedTransactionId && transactionIds.has(entry.linkedTransactionId)));
+    const entryIds = new Set(removedEntries.map((entry) => entry.id));
+    const ledgerIds = new Set([
+      ...[...transactionIds].map((id) => `account-entry-${id}`),
+      ...[...entryIds].map((id) => `account-entry-${id}`),
+      ...deletedTransactions.map((transaction) => {
+        const owner = customers.find((customer) => customer.transactions.some((item) => item.id === transaction.id));
+        return owner ? `legacy-${owner.id}-${transaction.id}` : '';
+      }),
+    ]);
+
+    onUpdate((current) => current.map((customer) => {
+      const removedNumbers = new Set(deletable.filter((record) => record.customer.id === customer.id).map(({ policy }) => policy.number));
+      if (!removedNumbers.size) return customer;
+      return {
+        ...customer,
+        policies: customer.policies.filter((policy) => !removedNumbers.has(policy.number)),
+        transactions: customer.transactions.filter((transaction) => !removedNumbers.has(transaction.policyNumber)),
+        indirectEntries: (customer.indirectEntries ?? []).filter((entry) => !entryIds.has(entry.id)),
+      };
+    }));
+    onManageDataUpdate((current) => ({
+      ...current,
+      indirectEntries: current.indirectEntries.filter((entry) => !entryIds.has(entry.id)),
+      accountEntries: current.accountEntries.filter((entry) => !ledgerIds.has(entry.id)),
+    }));
+    setSelectedPolicyKeys([]);
+    setSelectPolicies(false);
+    onToast(`Deleted ${deletable.length} selected ${deletable.length === 1 ? 'policy' : 'policies'}.${locked.length ? ` ${locked.length} locked imported ${locked.length === 1 ? 'policy was' : 'policies were'} preserved.` : ''}`);
+  };
+
   const saveStatusDefault = (value: MasterPolicyStatus) => {
     try {
       localStorage.setItem(MASTER_POLICY_STATUS_DEFAULT_KEY, value);
@@ -840,10 +910,15 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     });
   };
   const openLapsedPolicies = () => {
+    setSelectPolicies(false);
+    setSelectedPolicyKeys([]);
+    setPolicyMenuOpen(false);
     setIsLapsedView(true);
     onPageChange?.('Lapsed Policies', () => {
       setIsLapsedView(false);
       setSelectedLapsedKey(null);
+      setSelectPolicies(false);
+      setSelectedPolicyKeys([]);
       onPageChange?.(null);
     });
   };
@@ -1041,17 +1116,22 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   };
   if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
   if (isLapsedView) return <section>
-    <button onClick={() => { setIsLapsedView(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-red-600">Policy recovery</p><h2 className="text-2xl font-black tracking-tight text-slate-950">Lapsed Policies</h2><p className="mt-1 text-sm text-slate-500">{filteredLapsedRecords.length} of {lapsedRecords.length} lapsed policies</p></div><button onClick={() => setIsLapsedImportOpen(true)} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-sm font-black text-white"><UploadCloud size={16} />Import Lapsed List</button></div>
+    <button onClick={() => { setIsLapsedView(false); setSelectPolicies(false); setSelectedPolicyKeys([]); setPolicyMenuOpen(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
+    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-red-600">Policy recovery</p><h2 className="text-2xl font-black tracking-tight text-slate-950">Lapsed Policies</h2><p className="mt-1 text-sm text-slate-500">{filteredLapsedRecords.length} of {lapsedRecords.length} lapsed policies</p></div>    <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:items-end"><button onClick={() => setIsLapsedImportOpen(true)} className="inline-flex h-10 items-center justify-center gap-2 self-end rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><UploadCloud size={15} />Import Lapsed List</button><PolicySelectionMenu open={policyMenuOpen} onToggle={() => setPolicyMenuOpen((open) => !open)} onAll={() => beginPolicySelection(filteredLapsedRecords, true)} onOneByOne={() => beginPolicySelection(filteredLapsedRecords, false)} /><SelectionDeleteButton visible={selectPolicies} count={selectedPolicyKeys.length} onDelete={() => deleteSelectedPolicies(lapsedRecords)} /></div></div>
     <div className="mb-4 relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input value={lapsedQuery} onChange={(event) => setLapsedQuery(event.target.value)} placeholder="Search policy number or customer name" aria-label="Search lapsed policies" className="h-12 w-full min-w-0 rounded-xl border border-slate-200 bg-white pl-11 pr-4 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>
-    <div className="space-y-3">{filteredLapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!filteredLapsedRecords.length && <EmptyState icon={<FileText size={28} />} title={lapsedRecords.length ? 'No lapsed policies match your search' : 'No lapsed policies found'} text={lapsedRecords.length ? 'Try another policy number or customer name.' : 'Import a lapsed list or check policy FUP dates.'} />}</div>
+    <div className="space-y-3">{filteredLapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} selectMode={selectPolicies} selected={selectedPolicyKeys.includes(policySelectionKey(record))} onSelect={() => togglePolicySelection(record)} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!filteredLapsedRecords.length && <EmptyState icon={<FileText size={28} />} title={lapsedRecords.length ? 'No lapsed policies match your search' : 'No lapsed policies found'} text={lapsedRecords.length ? 'Try another policy number or customer name.' : 'Import a lapsed list or check policy FUP dates.'} />}</div>
     {isLapsedImportOpen && <LapsedPolicyImportModal onClose={() => setIsLapsedImportOpen(false)} onImport={importLapsedPolicies} />}
   </section>;
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="flex flex-wrap gap-2"><button onClick={openLapsedPolicies} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white transition hover:bg-[#1E3A8A]"><FileText size={16} />Lapsed Policies</button><button onClick={() => setIsImportOpen(true)} className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={16} />Bulk Import</button></div></div>
+    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="grid w-full grid-cols-3 gap-1.5 sm:w-auto">
+      <button type="button" onClick={openLapsedPolicies} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#FFD700] bg-[#003399] px-2 text-[10px] font-medium text-white transition hover:bg-[#1E3A8A] sm:text-xs"><FileText size={13} className="shrink-0" /><span className="truncate">Lapsed Policies</span></button>
+      <button type="button" onClick={() => setIsImportOpen(true)} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 text-[10px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><UploadCloud size={13} className="shrink-0" /><span className="truncate">Bulk Import</span></button>
+      <PolicySelectionMenu open={policyMenuOpen} onToggle={() => setPolicyMenuOpen((open) => !open)} onAll={() => beginPolicySelection(filtered, true)} onOneByOne={() => beginPolicySelection(filtered, false)} />
+    </div></div>
+    <SelectionDeleteButton visible={selectPolicies} count={selectedPolicyKeys.length} onDelete={() => deleteSelectedPolicies(allPolicies)} />
     <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <SummaryCount label="Total Policies" value={allPolicies.length} />
@@ -1075,7 +1155,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       </div>}
     </div>
     <p className="mb-3 text-sm font-bold text-slate-500">{filtered.length} matching {filtered.length === 1 ? 'policy' : 'policies'}</p>
-    <div className="space-y-3">{filtered.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} onOpen={() => openProfile(record)} />)}{!filtered.length && <EmptyState icon={<FileText size={28} />} title="No policies match these filters" text="Try changing the search or filters, or add a new policy." />}</div>
+    <div className="space-y-3">{filtered.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} selectMode={selectPolicies} selected={selectedPolicyKeys.includes(policySelectionKey(record))} onSelect={() => togglePolicySelection(record)} onOpen={() => openProfile(record)} />)}{!filtered.length && <EmptyState icon={<FileText size={28} />} title="No policies match these filters" text="Try changing the search or filters, or add a new policy." />}</div>
     <button onClick={openAdd} aria-label="Add New Policy" title="Add New Policy" className="fixed bottom-24 right-5 z-20 grid h-14 w-14 place-items-center rounded-full border-2 border-[#FFD700] bg-[#003399] text-white shadow-[0_0_16px_rgba(250,204,21,0.5)] transition hover:scale-105 hover:bg-[#1E3A8A] sm:right-8"><Plus size={27} /></button>
     {isImportOpen && <PolicyImportModal onClose={() => setIsImportOpen(false)} onImport={importPolicies} />}
   </section>;
@@ -1119,15 +1199,33 @@ function createImportedMasterPolicy(row: PolicyImportRow, branchCode: string, ex
   };
 }
 
-function PolicyCard({ record, onOpen }: { record: PolicyRecord; onOpen: () => void }) {
+function PolicySelectionMenu({ open, onToggle, onAll, onOneByOne }: { open: boolean; onToggle: () => void; onAll: () => void; onOneByOne: () => void }) {
+  return <div className="relative min-w-0">
+    <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={onToggle} className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 py-2 text-[10px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><span className="truncate">Select Policies</span><ChevronDown size={13} className="shrink-0" /></button>
+    {open && <div role="menu" className="absolute right-0 z-20 mt-2 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+      <button type="button" role="menuitem" onClick={onAll} className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">All Policies</button>
+      <button type="button" role="menuitem" onClick={onOneByOne} className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">One by One</button>
+    </div>}
+  </div>;
+}
+
+function SelectionDeleteButton({ visible, count, onDelete }: { visible: boolean; count: number; onDelete: () => void }) {
+  if (!visible) return null;
+  return <button type="button" onClick={onDelete} disabled={!count} className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-3 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({count})</button>;
+}
+
+function PolicyCard({ record, onOpen, selectMode = false, selected = false, onSelect }: { record: PolicyRecord; onOpen: () => void; selectMode?: boolean; selected?: boolean; onSelect?: () => void }) {
   const { customer, policy } = record;
   const lapsed = policyIsLapsed(policy);
   const mobile = policy.mobile || customer.phone || '';
   return <article className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white shadow-sm transition hover:shadow-md">
-    <button onClick={onOpen} className="flex w-full items-center justify-between gap-4 p-4 text-left transition hover:bg-blue-50 sm:p-5">
+    <div className="flex items-stretch">
+    {selectMode && <label className="flex cursor-pointer items-center pl-4 sm:pl-5" aria-label={`Select policy ${policy.number}`}><input type="checkbox" checked={selected} onChange={onSelect} className="h-4 w-4 accent-[#003399]" /></label>}
+    <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center justify-between gap-4 p-4 text-left transition hover:bg-blue-50 sm:p-5">
       <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className={`text-xs font-black ${lapsed ? 'text-red-600' : 'text-emerald-700'}`}>({lapsed ? 'Lapsed' : 'Inforce'})</span></span><span className="mt-2 block truncate text-sm font-bold text-slate-900">{policy.holderName || customer.name}</span></span>
       <span className="shrink-0 text-right"><span className="block text-lg font-black text-slate-950 sm:text-xl">{formatCurrency(policy.premium)}</span><span className="mt-1 block text-[11px] font-semibold text-slate-500">{modeCodes[policy.mode] || policy.mode || '—'} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}</span></span>
     </button>
+    </div>
     {lapsed && <div className="border-t border-blue-100 bg-blue-50/50 px-4 py-3 sm:px-5"><MobileContactActions mobile={mobile} /></div>}
   </article>;
 }
