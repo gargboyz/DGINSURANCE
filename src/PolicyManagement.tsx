@@ -42,10 +42,26 @@ type PolicyImportSummary = { added: number; duplicates: { number: string; holder
 type PolicyRecord = { customer: Customer; policy: Policy };
 type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
+type MasterPolicyStatus = 'all' | 'inforce' | 'lapsed';
 
 const modes = ['Yearly', 'Half-yearly', 'Quarterly', 'Monthly'];
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
 const importModeNames: Record<string, string> = { YLY: 'Yearly', HLY: 'Half-yearly', QLY: 'Quarterly', MLY: 'Monthly' };
+const MASTER_POLICY_STATUS_DEFAULT_KEY = 'dg-insurance-master-policy-status-default';
+const masterPolicyStatusOptions: { value: MasterPolicyStatus; label: string }[] = [
+  { value: 'inforce', label: 'In-Force' },
+  { value: 'lapsed', label: 'Lapsed' },
+  { value: 'all', label: 'All' },
+];
+function readMasterPolicyStatusDefault(): MasterPolicyStatus {
+  try {
+    const saved = localStorage.getItem(MASTER_POLICY_STATUS_DEFAULT_KEY);
+    if (saved === 'inforce' || saved === 'lapsed' || saved === 'all') return saved;
+  } catch (error) {
+    console.error('Unable to load the Master Policy List status default.', error);
+  }
+  return 'inforce';
+}
 type PostOffice = { name: string; district: string; state: string; pinCode: string; block: string };
 type BrowserContact = { name?: string[]; tel?: string[] };
 type BrowserContactPicker = { select: (properties: string[], options?: { multiple?: boolean }) => Promise<BrowserContact[]> };
@@ -591,7 +607,8 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
 
 export function PolicyListView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onPageChange }: ViewProps) {
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState('all');
+  const [defaultStatus, setDefaultStatus] = useState<MasterPolicyStatus>(readMasterPolicyStatusDefault);
+  const [status, setStatus] = useState<MasterPolicyStatus>(() => defaultStatus);
   const [mode, setMode] = useState('all');
   const [plan, setPlan] = useState('all');
   const [dateType, setDateType] = useState('fup');
@@ -639,6 +656,17 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     });
   }, [allPolicies, dateType, fromDate, mode, plan, query, status, toDate]);
 
+  const saveStatusDefault = (value: MasterPolicyStatus) => {
+    try {
+      localStorage.setItem(MASTER_POLICY_STATUS_DEFAULT_KEY, value);
+      setDefaultStatus(value);
+      setStatus(value);
+      onToast(`Master Policy List default set to ${masterPolicyStatusOptions.find((option) => option.value === value)?.label}.`);
+    } catch (error) {
+      console.error('Unable to save the Master Policy List status default.', error);
+      onToast('The status default could not be saved. Check local storage permissions.');
+    }
+  };
   const closeAdd = () => {
     setIsAdding(false);
     onPageChange?.(null);
@@ -874,7 +902,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       {isSearchOpen && <div className="relative mt-4"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search policy number, holder, or family" className="h-12 w-full rounded-xl border border-slate-200 bg-white pl-11 pr-4 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>}
       {isFilterOpen && <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
         <div className="grid gap-3 sm:grid-cols-3">
-          <FilterSelect label="Status" value={status} onChange={setStatus} options={ [['all', 'All'], ['inforce', 'Inforce'], ['lapsed', 'Lapsed']] } />
+          <div className="text-xs font-bold text-slate-500"><span>Status</span><div className="mt-2 space-y-2">{masterPolicyStatusOptions.map(({ value, label }) => <div key={value} className="flex items-center gap-2 rounded-xl border border-slate-200 p-1.5"><button type="button" aria-pressed={status === value} onClick={() => setStatus(value)} className={`min-w-0 flex-1 rounded-lg px-3 py-2 text-left text-xs font-bold transition ${status === value ? 'bg-blue-50 text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}>{label}</button><button type="button" aria-label={`Set ${label} as default status`} aria-pressed={defaultStatus === value} onClick={() => saveStatusDefault(value)} className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-black transition ${defaultStatus === value ? 'bg-green-500 text-white hover:bg-green-600' : 'bg-yellow-400 text-slate-900 hover:bg-yellow-300'}`}>Default</button></div>)}</div></div>
           <FilterSelect label="Mode" value={mode} onChange={setMode} options={ [['all', 'All'], ...modes.map((item) => [modeCodes[item], modeCodes[item]])] } />
           <FilterSelect label="Plan / Table" value={plan} onChange={setPlan} options={ [['all', 'All Plans'], ...plans.map((item) => [item, item])] } />
         </div>
@@ -1653,6 +1681,62 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   };
 }
 
+function parsePremduePdfText(text: string): PolicyImportBatch | null {
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const headerIndex = lines.findIndex((line) => {
+    const headers = splitDelimitedLine(line, detectDelimiter(line)).map(normalizeHeader);
+    return headers.includes('sno')
+      && headers.includes('policyno')
+      && headers.includes('nameofassured')
+      && headers.includes('instprem');
+  });
+  if (headerIndex < 0) return null;
+
+  const headers = splitDelimitedLine(lines[headerIndex], detectDelimiter(lines[headerIndex])).map(normalizeHeader);
+  const serialIndex = headers.indexOf('sno');
+  const policyIndex = headers.indexOf('policyno');
+  const holderIndex = headers.indexOf('nameofassured');
+  const premiumIndex = headers.indexOf('instprem');
+  const rows: PolicyImportRow[] = [];
+
+  lines.slice(headerIndex + 1).forEach((line) => {
+    if (isPremdueFooterLine(line)) return;
+    const values = splitDelimitedLine(line, detectDelimiter(line));
+    if (isPremdueHeaderRow(values)) return;
+    const serialNumber = (values[serialIndex] ?? '').trim().replace(/\.$/, '');
+    const number = (values[policyIndex] ?? '').trim();
+    if (!/^\d+$/.test(serialNumber) || !/^\d{8,10}$/.test(number)) return;
+
+    const record: Record<string, unknown> = {};
+    headers.forEach((header, index) => { record[header] = values[index]?.trim() || ''; });
+    const imported = toImportRow(record, true);
+    rows.push({
+      ...imported,
+      number,
+      holderName: (values[holderIndex] ?? '').trim() || imported.holderName,
+      basicPremium: normalizeImportAmount((values[premiumIndex] ?? '').trim()),
+    });
+  });
+
+  return createImportBatch(rows, extractBranchCode(text));
+}
+
+function isPremdueHeaderRow(values: string[]) {
+  const headers = values.map(normalizeHeader);
+  return headers.includes('sno')
+    && headers.includes('policyno')
+    && headers.includes('nameofassured')
+    && headers.includes('instprem');
+}
+
+function isPremdueFooterLine(line: string) {
+  return /\(?\s*page\s*no\s*:/i.test(line)
+    || /page\s*total|grand\s*total/i.test(line)
+    || /lic04877172|lic04878172/i.test(line)
+    || /due\s*month|fy\s*-\s*first\s*year/i.test(line)
+    || /st\s*->|\blp\s*:|\bmt\s*\/\s*mn\s*:|\bmn\s*:/i.test(line);
+}
+
 async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, total: number) => void): Promise<PolicyImportBatch> {
   const [pdfjs, workerAsset] = await Promise.all([
     import('pdfjs-dist'),
@@ -1677,7 +1761,8 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
       .join('\n'));
     reportProgress(pageNumber, document.numPages);
   }
-  return parseDelimitedText(pages.join('\n'));
+  const text = pages.join('\n');
+  return parsePremduePdfText(text) ?? parseDelimitedText(text);
 }
 
 function PolicyEditor({ index, policy, onChange, onRemove }: { index: number; policy: PolicyDraft; onChange: (index: number, key: keyof PolicyDraft, value: string) => void; onRemove?: () => void }) {
