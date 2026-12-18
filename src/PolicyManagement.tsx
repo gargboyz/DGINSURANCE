@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CalendarDays,
   Camera,
+  ChevronDown,
   ChevronRight,
   Contact,
   Download,
@@ -202,6 +203,8 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   const [profileId, setProfileId] = useState<string | null>(null);
   const [selectAccounts, setSelectAccounts] = useState(false);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [accountMenu, setAccountMenu] = useState<'select' | 'sort' | null>(null);
+  const [accountSort, setAccountSort] = useState<'default' | 'ascending' | 'descending'>('default');
   const [familyImportOpen, setFamilyImportOpen] = useState(false);
   const [familyImportBatch, setFamilyImportBatch] = useState<FamilyImportBatch | null>(null);
   const [familyImportFileName, setFamilyImportFileName] = useState('');
@@ -212,7 +215,14 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   const [familyPasswordOpen, setFamilyPasswordOpen] = useState(false);
   const term = query.trim().toLowerCase();
   const accountCustomers = useMemo(() => customers.filter((customer) => !customer.accountHidden), [customers]);
-  const filtered = useMemo(() => accountCustomers.filter((customer) => !term || [customer.name, customer.phone, customer.address, customer.city, customer.tehsil, customer.district, customer.state, customer.pinCode, ...customer.policies.map((policy) => `${policy.number} ${policy.holderName || ''}`)].some((value) => value?.toLowerCase().includes(term))), [accountCustomers, term]);
+  const filtered = useMemo(() => {
+    const matches = accountCustomers.filter((customer) => !term || [customer.name, customer.phone, customer.address, customer.city, customer.tehsil, customer.district, customer.state, customer.pinCode, ...customer.policies.map((policy) => `${policy.number} ${policy.holderName || ''}`)].some((value) => value?.toLowerCase().includes(term)));
+    if (accountSort === 'default') return matches;
+    return [...matches].sort((first, second) => {
+      const order = first.name.localeCompare(second.name, undefined, { sensitivity: 'base' });
+      return accountSort === 'ascending' ? order : -order;
+    });
+  }, [accountCustomers, accountSort, term]);
 
   const saveFamily = (form: FamilyForm, mergeNumbers: string[], existingId?: string) => {
     const targetId = existingId ?? `family-${Date.now()}`;
@@ -328,8 +338,36 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
   useEffect(() => { if (profileId && !accountCustomers.some((customer) => customer.id === profileId)) setProfileId(null); }, [accountCustomers, profileId]);
   if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} />;
   return <section>
-    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Family management</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Family Accounts</h2><p className="mt-2 text-sm text-slate-500">Keep shared addresses, policy holders, and family balances together.</p></div><div className="flex flex-col items-stretch gap-2 sm:items-end"><span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span><div className="flex gap-2"><button onClick={() => setIsCreating(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={15} />Create Family</button><label className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={15} />Import F/A<input type="file" accept=".pdf,.xlsx,.xls,.csv" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void parseFamilyFile(file); event.target.value = ''; }} /></label></div></div></div>
-    <div className="mb-4 flex flex-wrap items-center gap-3"><div className="relative min-w-[220px] flex-1"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-12 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" /></div><label className="inline-flex h-11 shrink-0 cursor-pointer items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399]"><input type="checkbox" checked={selectAccounts} onChange={(event) => { setSelectAccounts(event.target.checked); setSelectedAccountIds([]); }} className="h-4 w-4 accent-[#003399]" />Select Accounts</label>{selectAccounts && <button type="button" onClick={deleteSelectedAccounts} disabled={!selectedAccountIds.length} className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-4 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({selectedAccountIds.length})</button>}</div>
+    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <p className="mb-1 text-sm font-black uppercase tracking-[0.14em] text-[#003399]">Family Management</p>
+      <div className="flex flex-col items-start gap-2 sm:items-end">
+        <span className="rounded-full border border-[#FFD700] bg-yellow-50 px-4 py-2 text-center text-sm font-black text-[#003399]">Total Accounts: {accountCustomers.length}</span>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setIsCreating(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><Plus size={15} />Create Family</button>
+          <label className="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><UploadCloud size={15} />Import F/A<input type="file" accept=".pdf,.xlsx,.xls,.csv" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void parseFamilyFile(file); event.target.value = ''; }} /></label>
+          <div className="relative">
+            <button type="button" aria-haspopup="menu" aria-expanded={accountMenu === 'select'} onClick={() => setAccountMenu((menu) => menu === 'select' ? null : 'select')} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50">Select Accounts<ChevronDown size={14} /></button>
+            {accountMenu === 'select' && <div role="menu" className="absolute right-0 z-20 mt-2 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+              <button type="button" role="menuitem" onClick={() => { setSelectAccounts(true); setSelectedAccountIds(filtered.map((customer) => customer.id)); setAccountMenu(null); }} className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">All Accounts</button>
+              <button type="button" role="menuitem" onClick={() => { setSelectAccounts(true); setSelectedAccountIds([]); setAccountMenu(null); }} className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-blue-50">One by One</button>
+            </div>}
+          </div>
+          {selectAccounts && <button type="button" onClick={deleteSelectedAccounts} disabled={!selectedAccountIds.length} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-3 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({selectedAccountIds.length})</button>}
+        </div>
+      </div>
+    </div>
+    <div className="mb-4 flex items-center gap-2">
+      <div className="relative min-w-0 flex-1">
+        <Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} />
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search main party, policy holder, mobile, or policy number" className="h-12 w-full rounded-2xl border-2 border-[#003399] bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100" />
+      </div>
+      <div className="relative shrink-0">
+        <button type="button" aria-label="Sort family accounts" aria-haspopup="menu" aria-expanded={accountMenu === 'sort'} onClick={() => setAccountMenu((menu) => menu === 'sort' ? null : 'sort')} className="inline-flex h-12 w-12 items-center justify-center rounded-xl border-2 border-[#003399] bg-white text-[#003399] shadow-sm transition hover:bg-blue-50"><Filter size={19} /></button>
+        {accountMenu === 'sort' && <div role="menu" className="absolute right-0 z-20 mt-2 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+          {([['default', 'Default (Order Added)'], ['ascending', 'A to Z'], ['descending', 'Z to A']] as const).map(([value, label]) => <button key={value} type="button" role="menuitemradio" aria-checked={accountSort === value} onClick={() => { setAccountSort(value); setAccountMenu(null); }} className={`block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold hover:bg-blue-50 ${accountSort === value ? 'text-[#003399]' : 'text-slate-700'}`}>{label}</button>)}
+        </div>}
+      </div>
+    </div>
     <div className="space-y-2">{filtered.map((customer) => <FamilyCard key={customer.id} customer={customer} selectMode={selectAccounts} selected={selectedAccountIds.includes(customer.id)} onSelect={() => setSelectedAccountIds((current) => current.includes(customer.id) ? current.filter((id) => id !== customer.id) : [...current, customer.id])} onOpen={() => { setProfileId(customer.id); onPageChange?.('Family Account', () => { setProfileId(null); onPageChange?.(null); }); }} />)}{!filtered.length && <EmptyState icon={<UsersRound size={28} />} title="No family accounts found" text="Try a different name, phone number, or policy number." />}</div>
     {isCreating && <FamilyAccountModal customers={customers} customer={null} onClose={() => setIsCreating(false)} onSave={saveFamily} />}
     {familyImportOpen && <FamilyImportPreviewModal fileName={familyImportFileName} batch={familyImportBatch} error={familyImportError} busy={familyImportBusy} onClose={() => { setFamilyImportOpen(false); setFamilyImportBatch(null); setFamilyImportError(''); }} onImport={importFamilyAccounts} />}
