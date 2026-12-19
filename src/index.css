@@ -271,9 +271,9 @@ button {
     margin: 6mm;
   }
 
-  #printable-lic-receipt,
+  .lic-receipt-print,
   #lic-print-portal,
-  #printable-lic-receipt .lic-contact-banner {
+  .lic-receipt-print .lic-contact-banner {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -351,23 +351,17 @@ button {
   }
 
   #lic-print-portal {
-    display: flex !important;
-    flex-direction: column !important;
+    display: block !important;
     width: 100% !important;
-    min-height: 96vh !important;
-    max-height: 98vh !important;
     margin: 0 !important;
-    padding: 8mm 10mm !important;
+    padding: 0 !important;
     box-sizing: border-box !important;
   }
 
   #lic-print-portal > .lic-modal-backdrop,
   #lic-print-portal .lic-modal-dialog,
   #lic-print-portal .lic-receipt-scroll {
-    display: flex !important;
-    flex: 1 1 auto !important;
-    flex-direction: column !important;
-    min-height: 0 !important;
+    display: block !important;
     position: static !important;
     width: 100% !important;
     max-width: none !important;
@@ -387,6 +381,16 @@ button {
 
   #lic-print-portal .lic-receipt-scroll {
     height: auto !important;
+  }
+
+  .lic-receipt-page {
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  .lic-receipt-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
   }
 
   #policy-installment-print-portal {
@@ -415,9 +419,9 @@ button {
     display: none !important;
   }
 
-  #printable-lic-receipt {
+  .lic-receipt-print {
     position: static !important;
-    flex: 1 1 auto !important;
+    flex: 0 0 auto !important;
     width: 100% !important;
     max-width: 100% !important;
     height: auto !important;
@@ -436,8 +440,8 @@ button {
     display: block !important;
   }
 
-  #printable-lic-receipt .lic-branch-row,
-  #printable-lic-receipt .lic-acknowledgement {
+  .lic-receipt-print .lic-branch-row,
+  .lic-receipt-print .lic-acknowledgement {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
@@ -500,29 +504,29 @@ button {
     margin: 2mm 0;
   }
 
-  #printable-lic-receipt .lic-receipt-table {
+  .lic-receipt-print .lic-receipt-table {
     display: table !important;
   }
 
-  #printable-lic-receipt .lic-receipt-table thead {
+  .lic-receipt-print .lic-receipt-table thead {
     display: table-header-group !important;
   }
 
-  #printable-lic-receipt .lic-receipt-table tbody {
+  .lic-receipt-print .lic-receipt-table tbody {
     display: table-row-group !important;
   }
 
-  #printable-lic-receipt .lic-receipt-table tr {
+  .lic-receipt-print .lic-receipt-table tr {
     display: table-row !important;
   }
 
-  #printable-lic-receipt .lic-receipt-table th,
-  #printable-lic-receipt .lic-receipt-table td {
+  .lic-receipt-print .lic-receipt-table th,
+  .lic-receipt-print .lic-receipt-table td {
     display: table-cell !important;
   }
 
-  #printable-lic-receipt .lic-receipt-main,
-  #printable-lic-receipt .lic-receipt-bottom {
+  .lic-receipt-print .lic-receipt-main,
+  .lic-receipt-print .lic-receipt-bottom {
     flex: 0 0 auto !important;
   }
 
@@ -530,66 +534,62 @@ button {
     display: none !important;
   }
 
-  #printable-lic-receipt,
-  #printable-lic-receipt > *,
-  #printable-lic-receipt section,
-  #printable-lic-receipt table,
-  #printable-lic-receipt tr,
-  #printable-lic-receipt footer {
+  .lic-receipt-print tr,
+  .lic-receipt-print footer {
     break-inside: avoid;
     page-break-inside: avoid;
   }
 }
 
 @media print and (max-width: 185mm) {
-  #printable-lic-receipt {
+  .lic-receipt-print {
     padding: 4mm 5mm !important;
     font-size: 9px !important;
   }
 
-  #printable-lic-receipt header h1 {
+  .lic-receipt-print header h1 {
     font-size: 12px !important;
   }
 
-  #printable-lic-receipt header img {
+  .lic-receipt-print header img {
     height: 40px !important;
   }
 
-  #printable-lic-receipt .lic-receipt-title-section {
+  .lic-receipt-print .lic-receipt-title-section {
     margin-top: 16px;
   }
 
-  #printable-lic-receipt .lic-branch-row,
-  #printable-lic-receipt .lic-acknowledgement {
+  .lic-receipt-print .lic-branch-row,
+  .lic-receipt-print .lic-acknowledgement {
     padding-left: 8px;
     padding-right: 8px;
   }
 
-  #printable-lic-receipt .lic-branch-row {
+  .lic-receipt-print .lic-branch-row {
     font-size: 14px;
   }
 
-  #printable-lic-receipt .lic-acknowledgement {
+  .lic-receipt-print .lic-acknowledgement {
     margin-top: 12px;
   }
 
-  #printable-lic-receipt .lic-receipt-table th,
-  #printable-lic-receipt .lic-receipt-table td {
+  .lic-receipt-print .lic-receipt-table th,
+  .lic-receipt-print .lic-receipt-table td {
     padding: 2px;
     font-size: 9px !important;
   }
 
-  #printable-lic-receipt .lic-contact-banner {
+  .lic-receipt-print .lic-contact-banner {
     font-size: 11px;
     letter-spacing: 0.3px;
     word-spacing: 1px;
   }
 
-  #printable-lic-receipt .lic-customer-name {
+  .lic-receipt-print .lic-customer-name {
     font-size: 13px;
   }
 
-  #printable-lic-receipt .lic-customer-details {
+  .lic-receipt-print .lic-customer-details {
     font-size: 12px;
   }
 }

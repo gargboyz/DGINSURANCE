@@ -1,13 +1,21 @@
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { Download, Printer, X } from 'lucide-react';
 import { defaultAdvisorSettings, formatCustomerAddress, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
-import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 
-type Props = {
+export type LICReceiptEntry = {
   customer: Customer;
   policy: Policy;
   transaction: Transaction;
+};
+
+type Props = {
+  customer?: Customer;
+  policy?: Policy;
+  transaction?: Transaction;
+  entries?: LICReceiptEntry[];
+  layout?: 'single' | 'combined' | 'separate';
   onClose: () => void;
   settings?: AdvisorSettings;
 };
@@ -83,118 +91,213 @@ function maskMobile(phone: string) {
   return `${digits.slice(0, 2)}${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
 }
 
-export function LICReceiptModal({ customer, policy, transaction, onClose, settings = defaultAdvisorSettings }: Props) {
+function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry[]; settings: AdvisorSettings; combined: boolean }) {
+  const first = entries[0];
+  const { customer, policy, transaction } = first;
   const holder = policy.holderName || customer.name;
-  const total = transaction.amount;
-  const basic = transaction.premiumAmount ?? 0;
-  const installments = transaction.installments ?? 1;
-  const plan = policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '---';
-  const receiptTitle = receiptHeading(transaction.receiptType);
+  const total = entries.reduce((sum, entry) => sum + entry.transaction.amount, 0);
+  const receiptTitle = combined ? 'COMBINED RECEIPT' : receiptHeading(transaction.receiptType);
   const paymentTime = paymentStamp(transaction);
   const acknowledgementDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(new Date(paymentTime.slice(0, 10).split('/').reverse().join('-')));
   const acknowledgementTime = paymentTime.match(/\(([^)]+)\)/)?.[1] || '00:00:00';
   const addressLines = formatCustomerAddress(customer);
+  const distinctHolders = new Set(entries.map((entry) => entry.policy.holderName || entry.customer.name));
+  const paymentMethod = combined
+    ? new Set(entries.map((entry) => entry.transaction.paymentMethod || 'Payment Gateway')).size === 1
+      ? transaction.paymentMethod || 'Payment Gateway'
+      : 'Multiple Payment Methods'
+    : transaction.paymentMethod || 'Payment Gateway';
 
-  const receiptRows: StatementRow[] = [{
-    date: paymentTime,
-    party: `${holder} · Policy ${policy.number}`,
-    description: `${receiptTitle} · Transaction ${transaction.transactionId || transaction.id} · Collecting branch ${transaction.collectingBranchCode || settings.defaultCollectingBranchCode} · Plan ${plan} · Mode ${modeCodes[policy.mode] || policy.mode || '—'} · PPT ${policy.ppt ?? '—'} · Term ${policy.term ?? '—'} · DOC ${dateDisplay(policy.doc)} · Sum assured ${policy.sumAssured === undefined ? '—' : currency(policy.sumAssured)} · Installment premium ${currency(policy.premium)} · Premium ${currency(basic)} × ${installments} installment(s) · Late fee ${currency(transaction.lateFee ?? 0)} · Extra charges ${currency(transaction.extraCharges ?? 0)} · Discount ${currency(transaction.discountAmount ?? 0)} · GST ${currency(transaction.taxGst ?? 0)} · Payment ${transaction.paymentMethod || 'Payment Gateway'} · Due ${dateDisplay(transaction.dueFrom || '')} to ${dateDisplay(transaction.dueTo || '')}${transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}`,
-    amount: total,
-  }];
+  return <article className="lic-receipt-print bg-white text-[10px] leading-[1.35] text-slate-900 shadow-lg">
+    <div className="lic-receipt-main">
+      <header className="relative border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
+        <img src="/lic-logo.png" alt="LIC Logo" className="absolute right-0 top-0 h-14 w-auto object-contain" />
+        <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
+        <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
+        <p className="mt-2 text-xs font-black">Agency Code : {settings.agentCode}</p>
+      </header>
+
+      <section className="lic-branch-row grid grid-cols-2 gap-3 py-3 text-[9px]">
+        <div className="space-y-1">
+          <p><b>Collecting Branch :</b> {combined && entries.length > 1 ? 'Multiple' : transaction.collectingBranchCode || settings.defaultCollectingBranchCode}</p>
+          <p><b>Transaction No :</b> {combined && entries.length > 1 ? 'Multiple Transactions' : transaction.transactionId || '—'}</p>
+          <p><b>Date (Time) :</b> {combined && entries.length > 1 ? `${dateDisplay(entries[entries.length - 1].transaction.date)} – ${dateDisplay(transaction.date)}` : paymentTime}</p>
+        </div>
+        <div className="space-y-0.5 text-right">
+          <p><b>Servicing Branch :</b> 172</p>
+          <p>LIC of India, Sangrur Branch Office</p>
+          <p>JEEVAN JYOTI BUILDING</p>
+          <p>RAILWAY ROAD, SANGRUR</p>
+          <p>SANGRUR, 148001, BO_172@LICINDIA.COM</p>
+        </div>
+      </section>
+
+      <section className="lic-receipt-title-section text-center">
+        <h2 className="text-sm font-black tracking-wide text-[#003399]">{receiptTitle}</h2>
+        <p className="mt-2 text-left">Received with thanks ₹ {currency(total)} through {paymentMethod} from :</p>
+        <p className="mt-1 text-left font-black">Smt./Ms./Shri : {combined && distinctHolders.size > 1 ? `${distinctHolders.size} Policyholders (listed below)` : holder}</p>
+        <p className="mt-1 text-left">towards the following :</p>
+      </section>
+
+      <table className="lic-receipt-table w-full table-fixed border-collapse">
+        <thead><tr className="bg-blue-50 text-[#003399]">
+          <th className="w-[16%] border border-slate-700 p-1">Policy No / Name</th>
+          <th className="w-[17%] border border-slate-700 p-1">Plan / PPT / Term / D.O.C. / Agency Code</th>
+          <th className="w-[15%] border border-slate-700 p-1">Inst. Premium / Mode / Sum Assured (₹)</th>
+          <th className="w-[12%] border border-slate-700 p-1">No of Inst / Due From / Due To</th>
+          <th className="w-[15%] border border-slate-700 p-1">Premium / Late Fee / Extra / Waived (₹)</th>
+          <th className="w-[13%] border border-slate-700 p-1">CGST / SGST / Total Amt (₹)</th>
+          <th className="w-[12%] border border-slate-700 p-1">Collecting Branch / Next Due Date</th>
+        </tr></thead>
+        <tbody>
+          {entries.map((entry, index) => {
+            const rowHolder = entry.policy.holderName || entry.customer.name;
+            const rowTransaction = entry.transaction;
+            const rowPolicy = entry.policy;
+            const rowBasic = rowTransaction.premiumAmount ?? 0;
+            const rowInstallments = rowTransaction.installments ?? 1;
+            const rowPlan = rowPolicy.planNumber || rowPolicy.plan.match(/\d{3,}/)?.[0] || '---';
+            return <tr key={`${entry.customer.id}-${rowTransaction.id}-${index}`}>
+              <td className="border border-slate-700 p-1"><b>{rowPolicy.number}</b><br />{rowHolder}</td>
+              <td className="border border-slate-700 p-1">Plan {rowPlan} / PPT {rowPolicy.ppt ?? '---'} / Term {rowPolicy.term || '---'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
+              <td className="border border-slate-700 p-1">Basic {currency(rowBasic)}<br />{modeCodes[rowPolicy.mode] || rowPolicy.mode || '---'}<br />{rowPolicy.sumAssured === undefined ? '---' : currency(rowPolicy.sumAssured)}</td>
+              <td className="border border-slate-700 p-1">{rowInstallments}<br />{monthYear(rowTransaction.dueFrom || rowPolicy.nextDue)}<br />{monthYear(rowTransaction.dueTo || rowTransaction.updatedFup || rowPolicy.nextDue)}</td>
+              <td className="border border-slate-700 p-1">{currency(rowBasic * rowInstallments)}<br />{currency(rowTransaction.lateFee ?? 0)}<br />{currency((rowTransaction.extraCharges ?? 0) + (rowTransaction.taxGst ?? 0))}<br />{currency(rowTransaction.discountAmount ?? 0)}</td>
+              <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(rowTransaction.amount)}</b></td>
+              <td className="border border-slate-700 p-1">{combined && entries.length > 1 ? rowTransaction.collectingBranchCode || settings.defaultCollectingBranchCode : rowTransaction.collectingBranchCode || settings.defaultCollectingBranchCode}<br />{dateDisplay(rowTransaction.updatedFup || rowPolicy.nextDue)}</td>
+            </tr>;
+          })}
+          <tr><td colSpan={5} className="border border-slate-700 p-1 font-black">{combined ? 'Grand Total' : 'Total Amount'}</td><td className="border border-slate-700 p-1 font-black">{currency(total)}</td><td className="border border-slate-700 p-1" /></tr>
+        </tbody>
+      </table>
+
+      <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
+      <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
+
+      <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
+        <div className="space-y-1 break-words">
+          <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : customer.name}</p>
+          {!combined && <p className="lic-customer-details">{relationLabel(customer.relation)}</p>}
+          {!combined && <p className="lic-customer-details">{addressLines.length ? addressLines.map((line, index) => <span key={`${line}-${index}`}>{line}{index < addressLines.length - 1 && <br />}</span>) : '—'}</p>}
+          {!combined && <p className="lic-customer-details">Mobile : {maskMobile(customer.phone)}</p>}
+          {!combined && <p className="lic-customer-details">Email : {customer.email || 'dginsurance0@gmail.com'}</p>}
+          {combined && <p className="lic-customer-details">Policyholder details are listed in the receipt rows above.</p>}
+        </div>
+        <div className="space-y-1 text-right">
+          <p>Payment Acknowledgement generated through</p>
+          <p>Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
+          <p className="mt-4 font-black">By {settings.advisorName} ({settings.agentCode})</p>
+        </div>
+      </section>
+    </div>
+
+    <div className="lic-receipt-bottom">
+      <p className="lic-contact-banner rounded bg-yellow-100 px-2 py-2 text-[#003399]">{settings.receiptFooterContact}</p>
+      <footer className="mt-4 border-t border-slate-500 pt-2 text-center text-[9px]">
+        <p>This receipt is electronically generated and no signature is required.</p>
+        <p className="mt-1 font-black text-[#003399]">Har Pal Aapke Saath!</p>
+        <p className="mt-2 text-right">Page 1 of 1</p>
+      </footer>
+    </div>
+  </article>;
+}
+
+export function LICReceiptModal({ customer, policy, transaction, entries: providedEntries, layout = 'single', onClose, settings = defaultAdvisorSettings }: Props) {
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const entries = providedEntries?.length
+    ? providedEntries
+    : customer && policy && transaction ? [{ customer, policy, transaction }] : [];
+  if (!entries.length) return null;
+
+  const combined = layout === 'combined';
+  const modalTitle = combined ? 'Combined Receipt' : layout === 'separate' ? 'Separate Receipts' : `LIC ${receiptHeading(entries[0].transaction.receiptType)}`;
+
+  const downloadPdf = async () => {
+    setIsDownloading(true);
+    setDownloadError('');
+    let captureRoot: HTMLDivElement | null = null;
+    try {
+      await document.fonts?.ready;
+      const { default: html2canvas } = await import('html2canvas');
+      const { jsPDF } = await import('jspdf');
+      const receiptPages = Array.from(document.querySelectorAll<HTMLElement>('#lic-print-portal .lic-receipt-print'));
+      if (!receiptPages.length) throw new Error('No receipt pages are available to export.');
+
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const margin = 6;
+      const contentWidth = 210 - margin * 2;
+      const contentHeight = 297 - margin * 2;
+      let hasPage = false;
+      captureRoot = document.createElement('div');
+      captureRoot.id = 'lic-receipt-capture-root';
+      Object.assign(captureRoot.style, { position: 'fixed', top: '0', left: '0', width: '210mm', visibility: 'hidden', zIndex: '49', pointerEvents: 'none' });
+      document.body.appendChild(captureRoot);
+      for (const receiptPage of receiptPages) {
+        const capturePage = receiptPage.cloneNode(true) as HTMLElement;
+        capturePage.style.width = '210mm';
+        capturePage.style.maxWidth = '210mm';
+        capturePage.style.margin = '0';
+        captureRoot.replaceChildren(capturePage);
+        const images = Array.from(capturePage.querySelectorAll('img'));
+        await Promise.all(images.map((image) => image.decode().catch(() => undefined)));
+        const canvas = await html2canvas(capturePage, {
+          scale: 2,
+          useCORS: true,
+          backgroundColor: '#ffffff',
+          logging: false,
+          windowWidth: 1024,
+          onclone: (clonedDocument) => {
+            const clonedRoot = clonedDocument.getElementById('lic-receipt-capture-root');
+            if (clonedRoot) clonedRoot.style.visibility = 'visible';
+          },
+        });
+        const widthRatio = contentWidth / canvas.width;
+        const pageSliceHeight = Math.floor(contentHeight / widthRatio);
+        for (let offsetY = 0; offsetY < canvas.height; offsetY += pageSliceHeight) {
+          if (hasPage) pdf.addPage();
+          hasPage = true;
+          const sliceHeight = Math.min(pageSliceHeight, canvas.height - offsetY);
+          const slice = document.createElement('canvas');
+          slice.width = canvas.width;
+          slice.height = sliceHeight;
+          const context = slice.getContext('2d');
+          if (!context) throw new Error('The receipt image could not be prepared for PDF export.');
+          context.drawImage(canvas, 0, offsetY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+          pdf.addImage(slice.toDataURL('image/jpeg', 0.96), 'JPEG', margin, margin, contentWidth, sliceHeight * widthRatio);
+        }
+      }
+      const filename = `${combined ? 'Combined_Receipt' : layout === 'separate' ? 'Separate_Receipts' : `LIC_Receipt_${entries[0].policy.number}`}.pdf`;
+      pdf.save(filename);
+    } catch (error) {
+      console.error('Unable to generate receipt PDF.', error);
+      setDownloadError('The PDF could not be generated. Try Print and choose Save as PDF.');
+    } finally {
+      captureRoot?.remove();
+      setIsDownloading(false);
+    }
+  };
 
   return createPortal(<div id="lic-print-portal">
     <div className="lic-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6">
-    <div className="lic-modal-dialog flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-100 shadow-2xl">
-      <div className="lic-modal-actions flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
-        <div><p className="text-sm font-black text-[#003399]">LIC {receiptTitle}</p><p className="text-xs text-slate-500">Choose a compact summary or full transaction details to print or download.</p></div>
-        <div className="flex shrink-0 items-center gap-2">
-          <StatementActions title={`LIC ${receiptTitle} · Policy ${policy.number}`} rows={receiptRows} totals={[{ label: 'Receipt Total', value: total }]} />
-          <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+      <div className="lic-modal-dialog flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-slate-100 shadow-2xl">
+        <div className="lic-modal-actions flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
+          <div><p className="text-sm font-black text-[#003399]">{modalTitle}</p><p className="text-xs text-slate-500">Print or download the receipt{layout === 'separate' ? 's' : ''}.</p></div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button type="button" onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print</button>
+            <button type="button" onClick={() => void downloadPdf()} disabled={isDownloading} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Download size={15} />{isDownloading ? 'Preparing PDF…' : 'Download PDF'}</button>
+            <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+          </div>
+          {downloadError && <p role="alert" className="w-full text-xs font-bold text-red-600">{downloadError}</p>}
+        </div>
+        <div className={`lic-receipt-scroll overflow-auto p-3 sm:p-6 ${layout === 'separate' ? 'lic-separate-receipts' : ''}`}>
+          {combined
+            ? <ReceiptPage entries={entries} settings={settings} combined />
+            : layout === 'separate'
+              ? entries.map((entry) => <div className="lic-receipt-page" key={`${entry.customer.id}-${entry.transaction.id}`}><ReceiptPage entries={[entry]} settings={settings} combined={false} /></div>)
+              : <ReceiptPage entries={[entries[0]]} settings={settings} combined={false} />}
         </div>
       </div>
-      <div className="lic-receipt-scroll overflow-auto p-3 sm:p-6">
-        <article id="printable-lic-receipt" className="lic-receipt-print bg-white text-[10px] leading-[1.35] text-slate-900 shadow-lg">
-          <div className="lic-receipt-main">
-            <header className="relative border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
-              <img src="/lic-logo.png" alt="LIC Logo" className="absolute right-0 top-0 h-14 w-auto object-contain" />
-              <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
-              <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
-              <p className="mt-2 text-xs font-black">Agency Code : {settings.agentCode}</p>
-            </header>
-
-            <section className="lic-branch-row grid grid-cols-2 gap-3 py-3 text-[9px]">
-              <div className="space-y-1">
-                <p><b>Collecting Branch :</b> {transaction.collectingBranchCode || settings.defaultCollectingBranchCode}</p>
-                <p><b>Transaction No :</b> {transaction.transactionId || '—'}</p>
-                <p><b>Date (Time) :</b> {paymentTime}</p>
-              </div>
-              <div className="space-y-0.5 text-right">
-                <p><b>Servicing Branch :</b> 172</p>
-                <p>LIC of India, Sangrur Branch Office</p>
-                <p>JEEVAN JYOTI BUILDING</p>
-                <p>RAILWAY ROAD, SANGRUR</p>
-                <p>SANGRUR, 148001, BO_172@LICINDIA.COM</p>
-              </div>
-            </section>
-
-            <section className="lic-receipt-title-section text-center">
-              <h2 className="text-sm font-black tracking-wide text-[#003399]">{receiptTitle}</h2>
-              <p className="mt-2 text-left">Received with thanks ₹ {currency(total)} through {transaction.paymentMethod || 'Payment Gateway'} from :</p>
-              <p className="mt-1 text-left font-black">Smt./Ms./Shri : {holder}</p>
-              <p className="mt-1 text-left">towards the following :</p>
-            </section>
-
-            <table className="lic-receipt-table w-full table-fixed border-collapse">
-              <thead><tr className="bg-blue-50 text-[#003399]">
-              <th className="w-[16%] border border-slate-700 p-1">Policy No / Name</th>
-              <th className="w-[17%] border border-slate-700 p-1">Plan / PPT / Term / D.O.C. / Agency Code</th>
-              <th className="w-[15%] border border-slate-700 p-1">Inst. Premium / Mode / Sum Assured (₹)</th>
-              <th className="w-[12%] border border-slate-700 p-1">No of Inst / Due From / Due To</th>
-              <th className="w-[15%] border border-slate-700 p-1">Premium / Late Fee / Extra / Waived (₹)</th>
-              <th className="w-[13%] border border-slate-700 p-1">CGST / SGST / Total Amt (₹)</th>
-              <th className="w-[12%] border border-slate-700 p-1">Collecting Branch / Next Due Date</th>
-              </tr></thead>
-              <tbody><tr>
-              <td className="border border-slate-700 p-1"><b>{policy.number}</b><br />{holder}</td>
-              <td className="border border-slate-700 p-1">Plan {plan} / PPT {policy.ppt ?? '---'} / Term {policy.term || '---'}<br />{dateDisplay(policy.doc)}<br />{settings.agentCode}</td>
-              <td className="border border-slate-700 p-1">Basic {currency(basic)}<br />{modeCodes[policy.mode] || policy.mode || '---'}<br />{policy.sumAssured === undefined ? '---' : currency(policy.sumAssured)}</td>
-              <td className="border border-slate-700 p-1">{installments}<br />{monthYear(transaction.dueFrom || policy.nextDue)}<br />{monthYear(transaction.dueTo || transaction.updatedFup || policy.nextDue)}</td>
-              <td className="border border-slate-700 p-1">{currency(basic * installments)}<br />{currency(transaction.lateFee ?? 0)}<br />{currency((transaction.extraCharges ?? 0) + (transaction.taxGst ?? 0))}<br />{currency(transaction.discountAmount ?? 0)}</td>
-              <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(total)}</b></td>
-              <td className="border border-slate-700 p-1">{transaction.collectingBranchCode || settings.defaultCollectingBranchCode}<br />{dateDisplay(transaction.updatedFup || policy.nextDue)}</td>
-              </tr><tr><td colSpan={5} className="border border-slate-700 p-1 font-black">Total Amount</td><td className="border border-slate-700 p-1 font-black">{currency(total)}</td><td className="border border-slate-700 p-1" /></tr></tbody>
-            </table>
-
-            <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
-            <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
-
-            <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
-            <div className="space-y-1 break-words">
-              <p className="lic-customer-name">{customer.name}</p>
-              <p className="lic-customer-details">{relationLabel(customer.relation)}</p>
-              <p className="lic-customer-details">{addressLines.length ? addressLines.map((line, index) => <span key={`${line}-${index}`}>{line}{index < addressLines.length - 1 && <br />}</span>) : '—'}</p>
-              <p className="lic-customer-details">Mobile : {maskMobile(customer.phone)}</p>
-              <p className="lic-customer-details">Email : {customer.email || 'dginsurance0@gmail.com'}</p>
-            </div>
-            <div className="space-y-1 text-right">
-              <p>Payment Acknowledgement generated through</p>
-              <p>Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
-              <p className="mt-4 font-black">By {settings.advisorName} ({settings.agentCode})</p>
-            </div>
-            </section>
-          </div>
-
-          <div className="lic-receipt-bottom">
-            <p className="lic-contact-banner rounded bg-yellow-100 px-2 py-2 text-[#003399]">{settings.receiptFooterContact}</p>
-            <footer className="mt-4 border-t border-slate-500 pt-2 text-center text-[9px]">
-              <p>This receipt is electronically generated and no signature is required.</p>
-              <p className="mt-1 font-black text-[#003399]">Har Pal Aapke Saath!</p>
-              <p className="mt-2 text-right">Page 1 of 1</p>
-            </footer>
-          </div>
-        </article>
-      </div>
-    </div>
     </div>
   </div>, document.body);
 }

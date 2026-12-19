@@ -23,6 +23,7 @@ import {
   Trash2,
   UsersRound,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   advancePolicyDueDate,
@@ -32,7 +33,7 @@ import {
   type Policy,
   type Transaction,
 } from '@/appTypes';
-import { LICReceiptModal } from '@/LICReceiptModal';
+import { LICReceiptModal, type LICReceiptEntry } from '@/LICReceiptModal';
 import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type AccountLedgerEntry, type FinancialAccount, type ImportedPolicyBatch, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
@@ -319,10 +320,15 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
   const [receiptMonth, setReceiptMonth] = useState(today().slice(0, 7));
   const [receiptYear, setReceiptYear] = useState(String(new Date().getFullYear()));
   const [receiptFinancialYear, setReceiptFinancialYear] = useState(String(currentFinancialYearStart()));
-  const [selected, setSelected] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
-  const records = useMemo(() => customers.flatMap((customer) => customer.transactions
+  const [receiptPreview, setReceiptPreview] = useState<{ entries: LICReceiptEntry[]; layout: 'single' | 'combined' | 'separate' } | null>(null);
+  const [multipleOpen, setMultipleOpen] = useState(false);
+  const [multipleQuery, setMultipleQuery] = useState('');
+  const [selectedReceiptKeys, setSelectedReceiptKeys] = useState<string[]>([]);
+  const allRecords = useMemo(() => customers.flatMap((customer) => customer.transactions
     .filter((transaction) => transaction.type === 'payout' && Boolean(transaction.policyNumber) && (!transaction.category || transaction.category === 'customer-self-paid'))
     .map((transaction) => ({ customer, transaction })))
+    .sort((first, second) => second.transaction.date.localeCompare(first.transaction.date)), [customers]);
+  const records = useMemo(() => allRecords
     .filter(({ customer, transaction }) => `${customer.name} ${customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName ?? ''} ${transaction.policyNumber} ${transaction.date} ${transaction.transactionId ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()))
     .filter(({ transaction }) => {
       if (dateFilter === 'custom') return (!customFrom || transaction.date >= customFrom) && (!customTo || transaction.date <= customTo);
@@ -333,13 +339,27 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
         return isWithinReportDates(transaction.date, String(start), '', '');
       }
       return true;
-    })
-    .sort((first, second) => second.transaction.date.localeCompare(first.transaction.date)), [customers, query, dateFilter, customFrom, customTo, receiptMonth, receiptYear, receiptFinancialYear]);
-  const selectedPolicy = selected ? selected.customer.policies.find((policy) => policy.number === selected.transaction.policyNumber) ?? {
-    number: selected.transaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: selected.transaction.premiumAmount ?? 0, nextDue: '',
-  } : null;
+    }), [allRecords, query, dateFilter, customFrom, customTo, receiptMonth, receiptYear, receiptFinancialYear]);
+  const multipleRecords = useMemo(() => allRecords.filter(({ customer, transaction }) =>
+    `${customer.name} ${customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName ?? ''} ${transaction.policyNumber}`.toLowerCase().includes(multipleQuery.trim().toLowerCase())), [allRecords, multipleQuery]);
+  const receiptEntry = ({ customer, transaction }: { customer: Customer; transaction: Transaction }): LICReceiptEntry => ({
+    customer,
+    transaction,
+    policy: customer.policies.find((policy) => policy.number === transaction.policyNumber) ?? {
+      number: transaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: transaction.premiumAmount ?? 0, nextDue: '',
+    },
+  });
+  const selectedEntries = allRecords.filter(({ customer, transaction }) => selectedReceiptKeys.includes(`${customer.id}-${transaction.id}`)).map(receiptEntry);
+  const openMultipleReceiptPreview = (layout: 'combined' | 'separate') => {
+    if (!selectedEntries.length) return;
+    setMultipleOpen(false);
+    setReceiptPreview({ entries: selectedEntries, layout });
+  };
   return <section>
     <PageHeading title="Receipt Printing" text="Recorded LIC Pay-Out transactions and their printable receipts." />
+    <div className="mb-4 flex justify-end">
+      <button type="button" onClick={() => setMultipleOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2 text-xs font-black text-white"><Printer size={16} />Multiple Receipt Printing</button>
+    </div>
     <div className="mb-4 flex gap-2">
       <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search policy, policyholder, date, or transaction ID" className="h-12 min-w-0 flex-1 rounded-xl border-2 border-[#003399] bg-white px-4 text-sm outline-none focus:ring-4 focus:ring-blue-100" />
       <button type="button" onClick={() => setDateFilterOpen((open) => !open)} aria-label="Toggle receipt date filters" aria-expanded={dateFilterOpen} className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl border-2 ${dateFilter !== 'all' ? 'border-[#FFD700] bg-blue-50 text-[#003399]' : 'border-[#003399] bg-white text-[#003399]'}`}><CalendarDays size={20} /></button>
@@ -354,11 +374,36 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
     <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
       {records.map(({ customer, transaction }) => <article key={`${customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div><p className="text-sm font-black text-slate-900">Policy {transaction.policyNumber} · {customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName || customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Transaction ID: {transaction.transactionId || '—'}</p></div>
-        <div className="flex items-center justify-between gap-4"><strong className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong><button onClick={() => setSelected({ customer, transaction })} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white">View / Print Receipt</button></div>
+        <div className="flex items-center justify-between gap-4"><strong className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong><button onClick={() => setReceiptPreview({ entries: [receiptEntry({ customer, transaction })], layout: 'single' })} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white">View / Print Receipt</button></div>
       </article>)}
       {!records.length && <p className="py-10 text-center text-sm text-slate-500">No LIC Pay-Out receipts match this search.</p>}
     </div>
-    {selected && selectedPolicy && <LICReceiptModal customer={selected.customer} policy={selectedPolicy} transaction={selected.transaction} onClose={() => setSelected(null)} settings={settings} />}
+    {multipleOpen && <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/60 p-3 sm:p-6">
+      <section role="dialog" aria-modal="true" aria-labelledby="multiple-receipt-title" className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border-2 border-[#FFD700] bg-white shadow-2xl">
+        <div className="border-b border-slate-200 p-4 sm:p-5">
+          <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-wider text-[#003399]">Receipt selection</p><h2 id="multiple-receipt-title" className="mt-1 text-lg font-black">Multiple Receipt Printing</h2></div><button type="button" onClick={() => setMultipleOpen(false)} aria-label="Close selection" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button></div>
+          <input autoFocus value={multipleQuery} onChange={(event) => setMultipleQuery(event.target.value)} placeholder="Search policyholder name or policy number" className="mt-4 h-11 w-full rounded-xl border-2 border-[#003399] px-3 text-sm outline-none focus:ring-4 focus:ring-blue-100" />
+          <p className="mt-2 text-xs font-semibold text-slate-500">{selectedEntries.length} receipt{selectedEntries.length === 1 ? '' : 's'} selected</p>
+        </div>
+        <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto px-4">
+          {multipleRecords.map(({ customer, transaction }) => {
+            const key = `${customer.id}-${transaction.id}`;
+            const policyholder = customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName || customer.name;
+            return <label key={key} className="flex cursor-pointer items-center gap-3 py-3">
+              <input type="checkbox" checked={selectedReceiptKeys.includes(key)} onChange={(event) => setSelectedReceiptKeys((current) => event.target.checked ? [...current, key] : current.filter((value) => value !== key))} className="h-5 w-5 shrink-0 accent-[#003399]" />
+              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-900">{policyholder}</span><span className="mt-1 block text-xs text-slate-500">Policy {transaction.policyNumber} · {formatDate(transaction.date)} · {transaction.transactionId || 'No transaction ID'}</span></span>
+              <strong className="shrink-0 text-sm font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong>
+            </label>;
+          })}
+          {!multipleRecords.length && <p className="py-8 text-center text-sm text-slate-500">No paid policy receipts match this search.</p>}
+        </div>
+        {selectedEntries.length > 0 && <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50 p-4 sm:flex-row sm:justify-end">
+          <button type="button" onClick={() => openMultipleReceiptPreview('combined')} className="min-h-11 rounded-xl border-2 border-[#003399] bg-white px-4 py-2 text-xs font-black text-[#003399]">Combined Receipt</button>
+          <button type="button" onClick={() => openMultipleReceiptPreview('separate')} className="min-h-11 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2 text-xs font-black text-white">Separate Receipts</button>
+        </div>}
+      </section>
+    </div>}
+    {receiptPreview && <LICReceiptModal entries={receiptPreview.entries} layout={receiptPreview.layout} onClose={() => setReceiptPreview(null)} settings={settings} />}
   </section>;
 }
 

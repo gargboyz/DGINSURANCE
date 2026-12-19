@@ -1,8 +1,9 @@
 import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Save, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Printer, Save, Trash2 } from 'lucide-react';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { StatementActions, type StatementRow } from '@/lib/StatementActions';
+import { LICReceiptModal } from '@/LICReceiptModal';
 import { formatAccountDropdownLabel, type ManageData } from '@/manageData';
 
 export type PolicyPageChange = (title: string | null, onBack?: () => void) => void;
@@ -241,6 +242,7 @@ type PolicyStatementEntry = { id: string; date: string; type: 'income' | 'expens
 export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction }: PolicyProfileProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [profilePage, setProfilePage] = useState<'installments' | 'indirect' | null>(null);
+  const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
   const isLockedImport = manageData.importedPolicyBatches.some((batch) => batch.locked && batch.policyNumbers.includes(policy.number));
   const policyTransactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
   const paidTransactions = policyTransactions.filter((transaction) => transaction.type === 'payout').sort((first, second) => first.date.localeCompare(second.date));
@@ -341,7 +343,23 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
 
   if (isEditing) return <PolicyFormPage customers={customers} policy={policy} family={customer} onCancel={backFromEdit} onSave={(updatedPolicy) => savePolicy(updatedPolicy)} />;
   if (profilePage === 'installments') return <>
-    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} fupDate={fupDate} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />
+    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} onPrintInstallment={(installment) => setReceiptTransaction(installment.transaction ?? {
+      id: `scheduled-installment-${policy.number}-${installment.number}`,
+      type: 'payout',
+      amount: policy.premium,
+      date: installment.dueDate,
+      remarks: 'FUP-derived installment summary',
+      description: 'Payment details not recorded; installment shown as paid based on current FUP.',
+      policyNumber: policy.number,
+      receiptType: 'Renewal Premium',
+      installments: 1,
+      premiumAmount: policy.premium,
+      paymentMethod: 'Payment details not recorded',
+      dueFrom: installment.dueDate,
+      dueTo: installment.dueDate,
+      updatedFup: installment.dueDate,
+    })} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />
+    {receiptTransaction && <LICReceiptModal customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={manageData.settings} />}
   </>;
   if (profilePage === 'indirect') return <PolicyIndirectPage customer={customer} policy={policy} entries={statementEntries} income={indirectIncome} expenses={indirectExpenses} net={indirectNet} manageData={manageData} onBack={backToProfile} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />;
 
@@ -394,7 +412,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   </section>;
 }
 
-function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, fupDate, onUpdate, onManageDataUpdate, onToast }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; fupDate: string; onUpdate: PolicyProfileProps['onUpdate']; onManageDataUpdate: PolicyProfileProps['onManageDataUpdate']; onToast: (message: string) => void }) {
+function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, onPrintInstallment, onUpdate, onManageDataUpdate, onToast }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; onPrintInstallment: (installment: ScheduledInstallment) => void; onUpdate: PolicyProfileProps['onUpdate']; onManageDataUpdate: PolicyProfileProps['onManageDataUpdate']; onToast: (message: string) => void }) {
   const today = todayIso();
   const hasDoc = isIsoDate(policy.doc);
   const [editing, setEditing] = useState<Transaction | null>(null);
@@ -455,21 +473,12 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
       <div className="divide-y divide-slate-100">{schedule.map((installment) => {
         const status = installment.paid ? 'PAID' : installment.dueDate < today ? 'Overdue / Lapsed' : 'Upcoming';
         const statusClass = installment.paid ? 'bg-emerald-50 text-emerald-700' : installment.dueDate < today ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800';
-        const premium = installment.transaction?.premiumAmount ?? policy.premium;
-        const receiptRows: StatementRow[] = [{
-          date: installment.transaction?.date ? displayDate(installment.transaction.date) : displayDate(installment.dueDate),
-          party: `${policy.holderName || customer.name} · Policy ${policy.number}`,
-          description: installment.transaction
-            ? `Installment ${installment.number} · Transaction ${installment.transaction.transactionId || installment.transaction.id} · ${installment.transaction.receiptType || 'LIC Pay-Out'} · ${installment.transaction.remarks} · Installment premium ${currency(policy.premium)} · Premium ${currency(installment.transaction.premiumAmount ?? policy.premium)} · Late fee ${currency(installment.transaction.lateFee ?? 0)} · Extra charges ${currency(installment.transaction.extraCharges ?? 0)} · Discount ${currency(installment.transaction.discountAmount ?? 0)} · GST ${currency(installment.transaction.taxGst ?? 0)} · Due ${displayDate(installment.transaction.dueFrom || '')} to ${displayDate(installment.transaction.dueTo || '')} · ${installment.transaction.paymentMethod || 'Payment method not recorded'}${installment.transaction.referenceNote ? ` · ${installment.transaction.referenceNote}` : ''}`
-            : `Installment ${installment.number} · Scheduled due date ${displayDate(installment.dueDate)} · Installment premium ${currency(policy.premium)} · PAID based on current FUP ${displayDate(fupDate)}. This FUP-derived record is not an original LIC transaction receipt.`,
-          amount: installment.transaction?.amount ?? policy.premium,
-        }];
         return <div key={installment.number} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[1.2fr_1fr_1fr_auto]">
           <span><span className="block text-sm font-black text-slate-900">Installment {installment.number}</span><span className="mt-1 block text-xs text-slate-500">Due {displayDate(installment.dueDate)} · {mode}</span><span className="mt-1 block text-xs font-bold text-slate-700 sm:hidden">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</span></span>
           <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</strong>
           <span className={`hidden w-fit rounded-full px-3 py-1 text-[10px] font-black sm:inline-flex ${statusClass}`}>{status}</span>
           {installment.paid
-            ? <span className="flex flex-col items-end gap-1"><StatementActions title={`Installment Receipt · Policy ${policy.number} · #${installment.number}`} rows={receiptRows} totals={[{ label: 'Installment Amount', value: installment.transaction?.amount ?? premium }]} />{installment.transaction && <span className="flex items-center gap-1"><button type="button" onClick={() => startEdit(installment.transaction!)} aria-label={`Edit installment ${installment.number}`} title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button><button type="button" onClick={() => deleteInstallment(installment.transaction!)} aria-label={`Delete installment ${installment.number}`} title="Delete" className="rounded-md p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></span>}</span>
+            ? <span className="flex flex-col items-end gap-1"><button type="button" onClick={() => onPrintInstallment(installment)} className="inline-flex h-9 items-center gap-2 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={14} />Print</button>{installment.transaction && <span className="flex items-center gap-1"><button type="button" onClick={() => startEdit(installment.transaction!)} aria-label={`Edit installment ${installment.number}`} title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button><button type="button" onClick={() => deleteInstallment(installment.transaction!)} aria-label={`Delete installment ${installment.number}`} title="Delete" className="rounded-md p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></span>}</span>
             : <span className="flex flex-col items-end gap-2 sm:flex-row sm:items-center"><span className={`w-fit rounded-full px-3 py-1 text-[10px] font-black sm:hidden ${statusClass}`}>{status}</span><button onClick={onRecordPayment} className="rounded-lg border-2 border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Record Payment</button></span>}
         </div>;
       })}</div>
