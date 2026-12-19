@@ -205,14 +205,13 @@ button {
   width: 100%;
   min-width: 0;
   overflow: hidden;
-  display: flex;
-  justify-content: center;
+  display: block;
 }
 
 .lic-receipt-preview-sheet {
-  flex: 0 0 794px;
   width: 794px;
-  transform-origin: top center;
+  transform-origin: top left;
+  will-change: transform;
 }
 
 .lic-receipt-main,
@@ -279,6 +278,27 @@ button {
   font-weight: 700;
   letter-spacing: 0.6px;
   word-spacing: 3px;
+}
+
+@media (max-width: 639px) {
+  #lic-print-portal .lic-modal-backdrop {
+    padding: 8px !important;
+  }
+
+  #lic-print-portal .lic-modal-dialog {
+    width: 100% !important;
+    height: 94vh !important;
+    max-height: 94vh !important;
+  }
+
+  #lic-print-portal .lic-receipt-scroll {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    overflow: auto !important;
+    -webkit-overflow-scrolling: touch;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
 }
 
 @media print {

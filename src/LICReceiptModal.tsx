@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Capacitor } from '@capacitor/core';
 import { Download, Printer, X } from 'lucide-react';
 import { defaultAdvisorSettings, formatCustomerAddress, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
@@ -202,9 +203,9 @@ function ReceiptPreviewFrame({ children }: { children: ReactNode }) {
     if (!frame || !sheet) return;
 
     const updateDimensions = () => {
-      const width = frame.clientWidth;
-      const scale = width > 0 ? Math.min(1, width / 794) : 1;
-      const height = Math.max(100, sheet.offsetHeight * scale);
+      const availableWidth = Math.max(280, frame.clientWidth);
+      const scale = Math.min(1, availableWidth / 794);
+      const height = Math.max(100, Math.ceil(sheet.offsetHeight * scale));
       setDimensions((current) => current.scale === scale && current.height === height ? current : { scale, height });
     };
     const observer = new ResizeObserver(updateDimensions);
@@ -333,6 +334,7 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
 export function LICReceiptModal({ customer, policy, transaction, entries: providedEntries, layout = 'single', onClose, settings = defaultAdvisorSettings }: Props) {
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [downloadMessage, setDownloadMessage] = useState('');
   const rawEntries: Array<Partial<LICReceiptEntry> | null | undefined> = Array.isArray(providedEntries) && providedEntries.length
     ? providedEntries
     : customer || policy || transaction ? [{ customer, policy, transaction }] : [];
@@ -341,6 +343,13 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
 
   const combined = layout === 'combined';
   const modalTitle = combined ? 'Combined Receipt' : layout === 'separate' ? 'Separate Receipts' : `LIC ${receiptHeading(entries[0].transaction.receiptType)}`;
+
+  const canSharePdfFile = (file: File) => {
+    if (!navigator.share) return false;
+    return navigator.canShare
+      ? navigator.canShare({ files: [file] })
+      : Capacitor.isNativePlatform();
+  };
 
   const createReceiptPdf = async () => {
     let captureRoot: HTMLDivElement | null = null;
@@ -403,15 +412,63 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
     }
   };
 
+  const triggerPdfDownload = (pdf: Awaited<ReturnType<typeof createReceiptPdf>>['pdf'], blob: Blob, filename: string) => {
+    let objectUrl: string | null = null;
+    let anchor: HTMLAnchorElement | null = null;
+    try {
+      objectUrl = URL.createObjectURL(blob);
+      anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      anchor.style.position = 'fixed';
+      anchor.style.left = '-9999px';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      anchor = null;
+      const urlToRevoke = objectUrl;
+      window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 1000);
+      setDownloadMessage(`Download started: ${filename}`);
+    } catch (error) {
+      console.error('Unable to trigger receipt PDF download.', error);
+      anchor?.remove();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      try {
+        pdf.save(filename);
+        setDownloadMessage(`Download started: ${filename}`);
+      } catch (fallbackError) {
+        console.error('Unable to save receipt PDF with the fallback method.', fallbackError);
+        setDownloadError('The receipt PDF could not be downloaded. Try Print and choose Save as PDF.');
+      }
+    }
+  };
+
   const downloadPdf = async () => {
     setIsDownloading(true);
     setDownloadError('');
+    setDownloadMessage('');
+    let generatedPdf: Awaited<ReturnType<typeof createReceiptPdf>> | null = null;
     try {
-      const { pdf, filename } = await createReceiptPdf();
-      pdf.save(filename);
+      generatedPdf = await createReceiptPdf();
+      const { pdf, filename } = generatedPdf;
+      const blob = pdf.output('blob');
+      if (Capacitor.isNativePlatform()) {
+        const file = new File([blob], filename, { type: 'application/pdf' });
+        if (canSharePdfFile(file)) {
+          await navigator.share({ files: [file], title: modalTitle });
+          setDownloadMessage(`Receipt PDF ready: ${filename}`);
+          return;
+        }
+      }
+      triggerPdfDownload(pdf, blob, filename);
     } catch (error) {
-      console.error('Unable to generate receipt PDF.', error);
-      setDownloadError('The PDF could not be generated. Try Print and choose Save as PDF.');
+      if (isAbortError(error)) return;
+      console.error('Unable to prepare or download receipt PDF.', error);
+      if (generatedPdf) {
+        triggerPdfDownload(generatedPdf.pdf, generatedPdf.pdf.output('blob'), generatedPdf.filename);
+      } else {
+        setDownloadError('The PDF could not be generated. Try Print and choose Save as PDF.');
+      }
     } finally {
       setIsDownloading(false);
     }
@@ -419,36 +476,33 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
 
   const printReceipt = async () => {
     const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-      || (navigator.maxTouchPoints > 1 && window.matchMedia('(max-width: 900px)').matches);
-    if (!isMobile || !navigator.share || !navigator.canShare) {
+      || (navigator.maxTouchPoints > 1 && window.matchMedia('(max-width: 900px)').matches)
+      || Capacitor.isNativePlatform();
+    if (!isMobile) {
       window.print();
       return;
     }
 
     setIsDownloading(true);
     setDownloadError('');
-    let downloadFallback: (() => void) | null = null;
+    setDownloadMessage('');
+    let generatedPdf: Awaited<ReturnType<typeof createReceiptPdf>> | null = null;
     try {
-      const { pdf, filename } = await createReceiptPdf();
-      downloadFallback = () => pdf.save(filename);
-      const file = new File([pdf.output('blob')], filename, { type: 'application/pdf' });
-      if (navigator.canShare({ files: [file] })) {
+      generatedPdf = await createReceiptPdf();
+      const { pdf, filename } = generatedPdf;
+      const blob = pdf.output('blob');
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      if (canSharePdfFile(file)) {
         await navigator.share({ files: [file], title: modalTitle });
+        setDownloadMessage(`Receipt PDF ready to print or save: ${filename}`);
       } else {
-        window.print();
+        triggerPdfDownload(pdf, blob, filename);
       }
     } catch (error) {
       if (isAbortError(error)) return;
-      console.error('Unable to share receipt PDF.', error);
-      if (downloadFallback) {
-        try {
-          downloadFallback();
-          setDownloadError('The share sheet was unavailable. The receipt PDF was downloaded instead.');
-        } catch (downloadError) {
-          console.error('Unable to download receipt PDF after sharing failed.', downloadError);
-          setDownloadError('The receipt could not be shared or downloaded. Try Print and choose Save as PDF.');
-          window.print();
-        }
+      console.error('Unable to share or download receipt PDF.', error);
+      if (generatedPdf) {
+        triggerPdfDownload(generatedPdf.pdf, generatedPdf.pdf.output('blob'), generatedPdf.filename);
       } else {
         setDownloadError('The PDF could not be generated. Opening the print dialog instead.');
         window.print();
@@ -469,6 +523,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
             <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
           </div>
           {downloadError && <p role="alert" className="w-full text-xs font-bold text-red-600">{downloadError}</p>}
+          {downloadMessage && <p role="status" className="w-full text-xs font-bold text-[#003399]">{downloadMessage}</p>}
         </div>
         <div className={`lic-receipt-scroll overflow-auto p-3 sm:p-6 ${layout === 'separate' ? 'lic-separate-receipts' : ''}`}>
           {combined
