@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type Policy, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab } from '@/ManageTab';
@@ -28,10 +28,12 @@ import {
   KeyRound,
   List,
   MapPin,
+  Pencil,
   Phone,
   Plus,
   Search,
   SlidersHorizontal,
+  Trash2,
   UploadCloud,
   UserRound,
   UsersRound,
@@ -64,6 +66,7 @@ type FormState = {
   dueFrom: string;
   dueTo: string;
 };
+type FamilyOtherTransactionInput = { amount: number; date: string; paymentMethod: string; paymentAccountId: string; description: string; attachment?: ReceiptAttachment; existingId?: string };
 type ReceiptField = 'transactionId' | 'date' | 'premiumAmount' | 'lateFee' | 'taxGst' | 'installments';
 type ExtractedReceipt = Record<ReceiptField, string>;
 type CloudSyncStatus = 'syncing' | 'synced' | 'offline';
@@ -240,22 +243,21 @@ function isSameSmartBalanceSelection(first: FilterState, second: FilterState) {
 }
 
 const accountKindsForPayment: Record<string, AccountKind[]> = {
-  'Google Pay / UPI': ['upi'],
+  UPI: ['upi'],
   Cash: ['cash'],
-  'Bank / NetBanking': ['bank'],
-  Card: ['credit-card', 'debit-card'],
+  Banks: ['bank'],
+  Cheque: ['bank'],
+  'Credit / Debit Card': ['credit-card', 'debit-card'],
+  'UPI / GPay': ['upi'],
+  'Google Pay / UPI': ['upi'],
+  'Cheque / Bank': ['bank'],
+  'Credit Card': ['credit-card'],
 };
+const PaymentAccountsContext = createContext<FinancialAccount[]>([]);
 
 function matchingPaymentAccounts(method: string, accounts: FinancialAccount[]) {
   const kinds = accountKindsForPayment[method] ?? [];
   return accounts.filter((account) => kinds.includes(account.kind));
-}
-
-function paymentAccountDefaults(method: string): Pick<FinancialAccount, 'kind' | 'name'> {
-  if (method === 'Google Pay / UPI') return { kind: 'upi', name: 'Google Pay / UPI' };
-  if (method === 'Bank / NetBanking') return { kind: 'bank', name: 'Bank / NetBanking' };
-  if (method === 'Card') return { kind: 'debit-card', name: 'Card' };
-  return { kind: 'cash', name: 'Cash' };
 }
 
 function dateForMonth(month: string, referenceDate: string) {
@@ -337,6 +339,8 @@ function App() {
     return { financialYear: `${start}-${String(start + 1).slice(-2)}`, period: 'all', from: '', to: '' };
   });
   const [transactionType, setTransactionType] = useState<TransactionType | null>(null);
+  const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
+  const [editingOtherTransaction, setEditingOtherTransaction] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
   const [transactionQuery, setTransactionQuery] = useState('');
   const [selectedTransactionCustomerId, setSelectedTransactionCustomerId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
@@ -668,12 +672,15 @@ function App() {
   const currentMonth = localToday.slice(0, 7);
   const allTransactions = useMemo(() => customers.flatMap((customer) => customer.transactions.map((transaction) => ({ ...transaction, customer }))), [customers]);
   const monthTransactions = useMemo(() => allTransactions.filter((transaction) => transaction.date.startsWith(currentMonth)), [allTransactions, currentMonth]);
-  const duePolicies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy, dueDate: policy.nextDue || policy.lpd || policy.doc }))), [customers]);
+  const duePolicies = useMemo(() => {
+    const records = customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy, dueDate: policy.nextDue || policy.lpd || policy.doc })));
+    return [...new Map(records.map((record) => [record.policy.number, record])).values()];
+  }, [customers]);
   const monthDuePolicies = useMemo(() => duePolicies.filter(({ dueDate }) => dueDate.startsWith(currentMonth)), [duePolicies, currentMonth]);
   const visibleTransactions = useMemo(() => allTransactions.filter(({ date }) => date >= periodDates.from && date <= periodDates.to), [allTransactions, periodDates.from, periodDates.to]);
   const totals = useMemo(() => ({
-    payin: visibleTransactions.filter(({ type }) => type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0),
-    payout: visibleTransactions.filter(({ type }) => type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0),
+    payin: visibleTransactions.filter(({ type, category }) => type === 'payin' && category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0),
+    payout: visibleTransactions.filter(({ type, category }) => type === 'payout' && category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0),
   }), [visibleTransactions]);
   const netBalance = totals.payin - totals.payout;
   const monthDuePremium = monthDuePolicies.reduce((sum, { policy }) => sum + policy.premium, 0);
@@ -733,7 +740,9 @@ function App() {
   }));
 
   const updatePaymentMethod = (method: string) => {
-    const accountId = matchingPaymentAccounts(method, manageData.accounts)[0]?.id ?? '';
+    const accountId = method === 'Cash'
+      ? 'cash'
+      : matchingPaymentAccounts(method, manageData.accounts)[0]?.id ?? '';
     setForm((current) => ({ ...current, paymentMethod: method, paymentAccountId: accountId }));
   };
 
@@ -747,15 +756,16 @@ function App() {
   }, [syncToCloud]);
 
   const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
+    setEditingTransactionId(null);
     setTransactionType(type);
     setTransactionQuery('');
     setSelectedTransactionCustomerId(customerId ?? null);
     const policy = customers.find((customer) => customer.id === customerId)?.policies.find((item) => item.number === policyNumber);
-    const paymentMethod = type === 'payout' ? 'Google Pay / UPI' : 'UPI / GPay';
+    const paymentMethod = 'UPI';
     const paymentAccountId = matchingPaymentAccounts(paymentMethod, manageData.accounts)[0]?.id ?? '';
     const dueFrom = policy?.nextDue || policy?.lpd || policy?.doc || '';
     const policyIsLapsed = Boolean(policy && (policy.status === 'Lapsed'
-      || (policy.status !== 'Inforce' && /^\d{4}-\d{2}-\d{2}$/.test(dueFrom) && toLocalDateString(new Date()) > addMonthsPreservingDay(dueFrom, 6))));
+      || (/^\d{4}-\d{2}-\d{2}$/.test(dueFrom) && toLocalDateString(new Date()) > addMonthsPreservingDay(dueFrom, 6))));
     let revivalInstallments = 1;
     let dueTo = dueFrom;
     if (type === 'payout' && policyIsLapsed && policy && /^\d{4}-\d{2}-\d{2}$/.test(dueFrom)) {
@@ -822,19 +832,23 @@ function App() {
       return;
     }
     const selectedPolicy = transactionCustomer.policies.find((policy) => policy.number === form.policyNumber);
+    const previousTransaction = transactionCustomer.transactions.find((transaction) => transaction.id === editingTransactionId);
     const previousFup = selectedPolicy?.nextDue || selectedPolicy?.lpd || selectedPolicy?.doc || '';
     if (transactionType === 'payout' && (!selectedPolicy || !form.dueFrom || !form.dueTo)) {
       setToast('Choose a policy and verify its Due From and Due To periods.');
       return;
     }
-    const accountForPayment = transactionType === 'payout'
-      ? matchingPaymentAccounts(form.paymentMethod, manageData.accounts).find((account) => account.id === form.paymentAccountId) ?? matchingPaymentAccounts(form.paymentMethod, manageData.accounts)[0]
-      : form.paymentMethod === 'Cash' ? manageData.accounts.find((account) => account.id === 'cash') : undefined;
-    const createdPaymentAccount = transactionType === 'payout' && !accountForPayment
-      ? { id: `account-${Date.now()}`, ...paymentAccountDefaults(form.paymentMethod) }
-      : undefined;
-    const paymentAccountId = accountForPayment?.id ?? createdPaymentAccount?.id;
-    const newTransactionId = `tx-${Date.now()}`;
+    const accountForPayment = form.paymentMethod === 'Cash'
+      ? manageData.accounts.find((account) => account.id === 'cash')
+      : matchingPaymentAccounts(form.paymentMethod, manageData.accounts).find((account) => account.id === form.paymentAccountId);
+    if (!accountForPayment) {
+      setToast(form.paymentMethod === 'Cash'
+        ? 'The Cash account is unavailable. Check Manage → Banking & Accounts.'
+        : 'Choose a matching payment account before saving.');
+      return;
+    }
+    const paymentAccountId = accountForPayment.id;
+    const newTransactionId = editingTransactionId ?? `tx-${Date.now()}`;
     const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0 && paymentAccountId
       ? {
           id: `discount-${newTransactionId}`,
@@ -843,7 +857,7 @@ function App() {
           amount: discountAmount,
           source: 'Discount / Waived',
           accountId: paymentAccountId,
-          accountName: accountForPayment?.name ?? createdPaymentAccount?.name ?? 'Cash',
+          accountName: accountForPayment.name,
           tagType: 'policy',
           familyId: transactionCustomer.id,
           policyNumber: form.policyNumber,
@@ -863,20 +877,29 @@ function App() {
       } while (customers.some((customer) => customer.transactions.some((transaction) => transaction.transactionId === transactionId)));
     }
     const newTransaction: Transaction = transactionType === 'payin'
-      ? { id: newTransactionId, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: new Date().toISOString() }
-      : { id: newTransactionId, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
+      ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
+      : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payout', amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || `${form.receiptType} · ${form.paymentMethod}`, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     setCustomers((current) => current.map((customer) => {
-      if (customer.id !== transactionCustomer.id) return customer;
       const policies = transactionType === 'payout'
-        ? customer.policies.map((policy) => policy.number === form.policyNumber ? { ...policy, nextDue: updatedFup, status: 'Inforce' as const } : policy)
+        ? customer.policies.map((policy) => {
+            if (policy.number === form.policyNumber) return { ...policy, nextDue: updatedFup, status: 'Inforce' as const };
+            if (previousTransaction?.type === 'payout' && policy.number === previousTransaction.policyNumber && previousTransaction.policyNumber !== form.policyNumber) {
+              const latest = current.flatMap((item) => item.transactions).filter((item) => item.id !== previousTransaction.id && item.type === 'payout' && item.policyNumber === policy.number).sort((first, second) => second.date.localeCompare(first.date))[0];
+              return { ...policy, nextDue: latest?.updatedFup || policy.lpd || policy.doc };
+            }
+            return policy;
+          })
         : customer.policies;
-      return { ...customer, policies, transactions: [newTransaction, ...customer.transactions], indirectEntries: discountEntry ? [...(customer.indirectEntries ?? []), discountEntry] : customer.indirectEntries };
+      if (customer.id !== transactionCustomer.id) return policies === customer.policies ? customer : { ...customer, policies };
+      const transactions = customer.transactions.some((transaction) => transaction.id === newTransaction.id)
+        ? customer.transactions.map((transaction) => transaction.id === newTransaction.id ? newTransaction : transaction)
+        : [newTransaction, ...customer.transactions];
+      return { ...customer, policies, transactions, indirectEntries: discountEntry ? [...(customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== newTransaction.id), discountEntry] : customer.indirectEntries };
     }));
-    if (paymentAccountId && (transactionType === 'payout' || form.paymentMethod === 'Cash')) setManageData((current) => ({
+    if (paymentAccountId) setManageData((current) => ({
       ...current,
-      accounts: createdPaymentAccount ? [...current.accounts, createdPaymentAccount] : current.accounts,
-      indirectEntries: discountEntry ? [...current.indirectEntries, discountEntry] : current.indirectEntries,
-      accountEntries: [...current.accountEntries, {
+      indirectEntries: discountEntry ? [...current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id), discountEntry] : current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id),
+      accountEntries: [...current.accountEntries.filter((entry) => entry.id !== `account-entry-${newTransaction.id}` && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`), {
         id: `account-entry-${newTransaction.id}`,
         accountId: paymentAccountId,
         date: form.date,
@@ -885,24 +908,154 @@ function App() {
         description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
       }],
     }));
+    setEditingTransactionId(null);
     setTransactionType(null);
     setReceiptAttachment(null);
     setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
   };
 
-  const markPolicyPaid = (customerId: string, policyNumber: string) => {
+  const markPolicyPaid = (customerId: string, policyNumber: string, details: { amount: number; date: string; lateFee: number; transactionId: string }) => {
+    const policy = customers.find((customer) => customer.id === customerId)?.policies.find((item) => item.number === policyNumber);
+    if (!policy) {
+      setToast('The selected policy could not be found.');
+      return;
+    }
+    const currentFup = policy.nextDue || policy.lpd || policy.doc;
+    const updatedFup = advancePolicyDueDate(currentFup, policy.mode);
+    const transaction: Transaction = {
+      id: `tx-${Date.now()}`,
+      type: 'payout',
+      amount: details.amount + details.lateFee,
+      date: details.date,
+      remarks: 'Customer Self Paid',
+      description: 'Customer Self Paid',
+      paymentMethod: 'Customer Self Paid',
+      policyNumber,
+      transactionId: details.transactionId || 'Customer Self Paid',
+      receiptType: 'Renewal Premium',
+      installments: 1,
+      premiumAmount: details.amount,
+      lateFee: details.lateFee,
+      extraCharges: 0,
+      dueFrom: currentFup,
+      dueTo: currentFup,
+      updatedFup,
+      category: 'customer-self-paid',
+      createdAt: new Date().toISOString(),
+    };
     setCustomers((current) => current.map((customer) => {
-      if (customer.id !== customerId) return customer;
+      if (!customer.policies.some((item) => item.number === policyNumber)) return customer;
       return {
         ...customer,
-        policies: customer.policies.map((policy) => {
-          if (policy.number !== policyNumber) return policy;
-          const currentFup = policy.nextDue || policy.lpd || policy.doc;
-          return { ...policy, nextDue: advancePolicyDueDate(currentFup, policy.mode), status: 'Inforce' as const };
-        }),
+        policies: customer.policies.map((item) => item.number === policyNumber ? { ...item, nextDue: updatedFup, status: 'Inforce' as const } : item),
+        transactions: customer.id === customerId ? [transaction, ...customer.transactions] : customer.transactions,
       };
     }));
-    setToast('Policy marked paid and FUP advanced.');
+    setToast('Customer payment recorded, receipt is available in Manage → Receipt Printing, and FUP advanced.');
+  };
+
+  const editTransaction = (customer: Customer, transaction: Transaction) => {
+    if (!transaction.policyNumber) {
+      setEditingOtherTransaction({ customer, transaction });
+      return;
+    }
+    setEditingTransactionId(transaction.id);
+    setTransactionType(transaction.type);
+    setSelectedTransactionCustomerId(customer.id);
+    setTransactionQuery('');
+    setForm({
+      ...emptyForm(manageData.settings.defaultCollectingBranchCode),
+      amount: formatAmountInput(String(transaction.amount)),
+      date: transaction.date,
+      remarks: transaction.description || transaction.remarks,
+      policyNumber: transaction.policyNumber,
+      transactionId: transaction.transactionId || '',
+      collectingBranchCode: transaction.collectingBranchCode || manageData.settings.defaultCollectingBranchCode,
+      receiptType: transaction.receiptType || 'Renewal Premium',
+      paymentMethod: transaction.paymentMethod || 'Cash',
+      paymentAccountId: transaction.paymentAccountId || 'cash',
+      referenceNote: transaction.referenceNote || '',
+      installments: String(transaction.installments || 1),
+      premiumAmount: formatAmountInput(String(transaction.premiumAmount ?? transaction.amount)),
+      lateFee: formatAmountInput(String(transaction.lateFee ?? 0)),
+      extraCharges: formatAmountInput(String(transaction.extraCharges ?? 0)),
+      dueFrom: transaction.dueFrom || '',
+      dueTo: transaction.dueTo || '',
+    });
+    setReceiptAttachment(transaction.receiptAttachment ?? null);
+  };
+
+  const saveFamilyOtherTransaction = (customerId: string, type: TransactionType, input: FamilyOtherTransactionInput) => {
+    const account = input.paymentMethod === 'Cash'
+      ? manageData.accounts.find((item) => item.id === 'cash')
+      : matchingPaymentAccounts(input.paymentMethod, manageData.accounts).find((item) => item.id === input.paymentAccountId);
+    if (!account) {
+      setToast(input.paymentMethod === 'Cash' ? 'The Cash account is unavailable.' : 'Select a matching account before saving.');
+      return false;
+    }
+    const currentCustomer = customers.find((item) => item.id === customerId);
+    if (!currentCustomer) {
+      setToast('The family account could not be found.');
+      return false;
+    }
+    const existing = input.existingId ? currentCustomer.transactions.find((transaction) => transaction.id === input.existingId) : undefined;
+    const id = existing?.id ?? `tx-${Date.now()}`;
+    const transaction: Transaction = {
+      ...existing,
+      id,
+      type,
+      amount: input.amount,
+      date: input.date,
+      remarks: `${input.paymentMethod} · ${input.description || (type === 'payin' ? 'Pay-In' : 'Pay-Out')}`,
+      description: input.description.trim(),
+      policyNumber: '',
+      paymentMethod: input.paymentMethod,
+      paymentAccountId: account.id,
+      paymentAccountName: account.name,
+      receiptAttachment: input.attachment,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    };
+    setCustomers((current) => current.map((customer) => customer.id !== customerId ? customer : {
+      ...customer,
+      transactions: existing
+        ? customer.transactions.map((item) => item.id === id ? transaction : item)
+        : [transaction, ...customer.transactions],
+    }));
+    setManageData((current) => ({
+      ...current,
+      accountEntries: [...current.accountEntries.filter((entry) => entry.id !== `account-entry-${id}`), {
+        id: `account-entry-${id}`,
+        accountId: account.id,
+        date: input.date,
+        direction: type === 'payin' ? 'credit' : 'debit',
+        amount: input.amount,
+        description: `${type === 'payin' ? 'Pay-In' : 'Pay-Out'} · ${currentCustomer.name}${input.description ? ` · ${input.description}` : ''}`,
+      }],
+    }));
+    setToast(existing ? 'Family ledger entry updated and balances recalculated.' : 'Family ledger entry saved and balances updated.');
+    return true;
+  };
+
+  const deleteTransaction = (customerId: string, transaction: Transaction) => {
+    if (!window.confirm('Delete this entry permanently?')) return;
+    setCustomers((current) => current.map((customer) => {
+      const policies = transaction.type === 'payout'
+        ? customer.policies.map((policy) => {
+            if (policy.number !== transaction.policyNumber) return policy;
+            const latest = current.flatMap((item) => item.transactions).filter((item) => item.id !== transaction.id && item.type === 'payout' && item.policyNumber === policy.number).sort((first, second) => second.date.localeCompare(first.date))[0];
+            return { ...policy, nextDue: latest?.updatedFup || policy.lpd || policy.doc };
+          })
+        : customer.policies;
+      if (customer.id !== customerId && policies === customer.policies) return customer;
+      const transactions = customer.id === customerId ? customer.transactions.filter((item) => item.id !== transaction.id) : customer.transactions;
+      return { ...customer, transactions, policies, indirectEntries: customer.id === customerId ? (customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== transaction.id) : customer.indirectEntries };
+    }));
+    setManageData((current) => ({
+      ...current,
+      accountEntries: current.accountEntries.filter((entry) => entry.id !== `account-entry-${transaction.id}` && entry.id !== `legacy-${customerId}-${transaction.id}`),
+      indirectEntries: current.indirectEntries.filter((entry) => entry.linkedTransactionId !== transaction.id),
+    }));
+    setToast('Transaction deleted and linked balances recalculated.');
   };
 
   const handleReceiptUpload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -965,6 +1118,7 @@ function App() {
   const openCustomerProfile = (customerId: string) => { setProfileCustomerId(customerId); setHomeView('dashboard'); setSubPage(null); setActiveTab('home'); };
 
   return (
+    <PaymentAccountsContext.Provider value={manageData.accounts}>
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
       <header className="sticky top-0 z-30 bg-[#003399] text-white shadow-md">
         <div className="relative mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
@@ -1016,7 +1170,7 @@ function App() {
                 </div>
                 {filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => setFilter((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => setFilter((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
               </div>}
-              <div className="grid gap-3 sm:grid-cols-3"><Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" /><Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" /><div className="rounded-2xl border-2 border-[#FFD700] shadow-[0_0_12px_rgba(250,204,21,0.35)] bg-white/10 p-4 ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">Net balance</span><CircleDollarSign size={18} className={netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'} /></div><p className={`text-xl font-black ${netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{netBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(netBalance))}</p><p className="mt-1 text-[11px] text-blue-100">{netBalance >= 0 ? 'Available with advisor' : 'Customer amount due'}</p></div></div>
+              <div className="grid grid-cols-2 gap-3"><Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" /><Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" /><div className="col-span-2 rounded-2xl border-2 border-[#FFD700] bg-white/10 p-4 shadow-[0_0_12px_rgba(250,204,21,0.35)] ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">Net balance</span><CircleDollarSign size={18} className={netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'} /></div><p className={`text-xl font-black ${netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{netBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(netBalance))}</p><p className="mt-1 text-[11px] text-blue-100">{netBalance >= 0 ? 'Available with advisor' : 'Customer amount due'}</p></div></div>
             </section>
 
             <section className="mb-7 grid gap-3 sm:grid-cols-2"><ActionButton label="Pay-In" helper="Record customer collection" icon={<ArrowDownToLine size={19} />} onClick={() => openTransaction('payin')} /><ActionButton label="Pay-Out" helper="Record LIC payment" icon={<ArrowUpFromLine size={19} />} onClick={() => openTransaction('payout')} /></section>
@@ -1033,7 +1187,7 @@ function App() {
                 <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(monthTransactionTotal)}</p>
               </button>
             </section>
-          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} />
+          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} onEdit={editTransaction} onDelete={deleteTransaction} />
         )}
         {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => {
           const familyPage = subPage;
@@ -1042,16 +1196,18 @@ function App() {
           setLedgerCustomerId(customerId);
           setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
         }} onPageChange={handlePageChange} /></div>}
-        {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} />}
+        {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} accounts={manageData.accounts} onEdit={editTransaction} onDelete={deleteTransaction} onSaveOther={saveFamilyOtherTransaction} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
       {transactionType === 'payout' && <PayoutTransactionModal query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
-      {transactionType === 'payin' && <TransactionModal type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={() => undefined} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
+      {transactionType === 'payin' && <TransactionModal type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={() => undefined} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} />}
+      {editingOtherTransaction && <FamilyOtherTransactionModal customer={editingOtherTransaction.customer} type={editingOtherTransaction.transaction.type} accounts={manageData.accounts} transaction={editingOtherTransaction.transaction} onClose={() => setEditingOtherTransaction(null)} onSave={(input) => { if (saveFamilyOtherTransaction(editingOtherTransaction.customer.id, editingOtherTransaction.transaction.type, { ...input, existingId: editingOtherTransaction.transaction.id })) setEditingOtherTransaction(null); }} />}
       {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
     </div>
+    </PaymentAccountsContext.Provider>
   );
 }
 
@@ -1074,15 +1230,23 @@ function getFinancialYears(date: Date) {
 
 function DateRangeFilter({ value, onChange }: { value: DateFilterState; onChange: (value: DateFilterState) => void }) {
   const financialYears = getFinancialYears(new Date());
-  return <div className="mb-5 grid gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 sm:grid-cols-3">
-    <label className="text-xs font-bold text-slate-500">Financial Year (FY)<select value={value.financialYear} onChange={(event) => { const financialYear = event.target.value; if (financialYear === 'current-month') { const month = toLocalDateString(new Date()).slice(0, 7); onChange({ financialYear, ...getMonthRange(month) }); } else if (financialYear === 'custom') onChange({ ...value, financialYear }); else { const start = Number(financialYear); onChange({ financialYear, from: `${start}-04-01`, to: `${start + 1}-03-31` }); } }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="current-month">Current Month</option><option value="custom">Custom Range</option>{financialYears.map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
-    <label className="text-xs font-bold text-slate-500">From Date<input type="date" value={value.from} onChange={(event) => onChange({ ...value, financialYear: 'custom', from: event.target.value })} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]" /></label>
-    <label className="text-xs font-bold text-slate-500">To Date<input type="date" value={value.to} onChange={(event) => onChange({ ...value, financialYear: 'custom', to: event.target.value })} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]" /></label>
+  return <div className="mb-5 space-y-3 rounded-2xl border-2 border-[#003399] bg-white p-4">
+    <label className="block text-xs font-bold text-slate-500">Financial Year (FY)<select value={value.financialYear} onChange={(event) => { const financialYear = event.target.value; if (financialYear === 'current-month') { const month = toLocalDateString(new Date()).slice(0, 7); onChange({ financialYear, ...getMonthRange(month) }); } else if (financialYear === 'custom') onChange({ ...value, financialYear }); else { const start = Number(financialYear); onChange({ financialYear, from: `${start}-04-01`, to: `${start + 1}-03-31` }); } }} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]"><option value="current-month">Current Month</option><option value="custom">Custom Range</option>{financialYears.map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
+    <div className="grid grid-cols-2 gap-3">
+      <label className="text-xs font-bold text-slate-500">From Date<input type="date" value={value.from} onChange={(event) => onChange({ ...value, financialYear: 'custom', from: event.target.value })} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]" /></label>
+      <label className="text-xs font-bold text-slate-500">To Date<input type="date" value={value.to} onChange={(event) => onChange({ ...value, financialYear: 'custom', to: event.target.value })} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold outline-none focus:border-[#003399]" /></label>
+    </div>
   </div>;
 }
 
-function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Customer[]; today: string; onBack: () => void; onMarkPaid: (customerId: string, policyNumber: string) => void }) {
+function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Customer[]; today: string; onBack: () => void; onMarkPaid: (customerId: string, policyNumber: string, details: { amount: number; date: string; lateFee: number; transactionId: string }) => void }) {
   const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
+  const [selectedPolicy, setSelectedPolicy] = useState<{ customer: Customer; policy: Policy } | null>(null);
+  const [paidAmount, setPaidAmount] = useState('');
+  const [paymentDate, setPaymentDate] = useState(toLocalDateString(new Date()));
+  const [lateFee, setLateFee] = useState('0.00');
+  const [transactionMode, setTransactionMode] = useState('Customer Self Paid');
+  const [paymentError, setPaymentError] = useState('');
   const policies = useMemo(() => customers.flatMap((customer) => customer.policies.map((policy) => ({
     customer,
     policy,
@@ -1098,17 +1262,14 @@ function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Cust
     <div className="space-y-3">
       {policies.map(({ customer, policy, dueDate }) => {
         const lapsedAfter = addMonthsPreservingDay(dueDate, 6);
-        const isLapsed = policy.status === 'Lapsed' || (policy.status !== 'Inforce' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && today > lapsedAfter);
+        const isLapsed = policy.status === 'Lapsed' || (/^\d{4}-\d{2}-\d{2}$/.test(dueDate) && today > lapsedAfter);
         return <article key={`${customer.id}-${policy.number}`} className="rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2"><h3 className="font-mono text-sm font-black text-[#003399]">{policy.number}</h3><span className={`rounded-full px-2.5 py-1 text-[10px] font-black ${isLapsed ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{isLapsed ? 'Lapsed' : 'Inforce'}</span></div>
               <p className="mt-1 text-sm font-bold text-slate-900">{policy.holderName || customer.name}</p>
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-800">
-              <input type="checkbox" aria-label={`Mark policy ${policy.number} paid`} onChange={(event) => { if (event.currentTarget.checked) onMarkPaid(customer.id, policy.number); }} className="h-4 w-4 accent-emerald-700" />
-              Mark Paid ✓
-            </label>
+            <button type="button" onClick={() => { setSelectedPolicy({ customer, policy }); setPaidAmount(formatAmountInput(String(policy.premium))); setPaymentDate(toLocalDateString(new Date())); setLateFee('0.00'); setTransactionMode('Customer Self Paid'); setPaymentError(''); }} className="inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-3 py-2 text-xs font-black text-[#003399]"><Pencil size={14} />Edit</button>
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4">
             <div><p className="text-slate-400">Payment Mode</p><p className="mt-1 font-black text-slate-800">{paymentModeCode[policy.mode] || policy.mode || '—'}</p></div>
@@ -1119,14 +1280,33 @@ function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Cust
       })}
       {!policies.length && <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">No policies are due in this date range.</div>}
     </div>
+    {selectedPolicy && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><form onSubmit={(event) => {
+      event.preventDefault();
+      const amount = Number(paidAmount.replace(/,/g, ''));
+      const fee = Number(lateFee.replace(/,/g, ''));
+      if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(fee) || fee < 0 || !paymentDate) {
+        setPaymentError('Enter a positive amount, valid date, and non-negative late fee.');
+        return;
+      }
+      onMarkPaid(selectedPolicy.customer.id, selectedPolicy.policy.number, { amount, date: paymentDate, lateFee: fee, transactionId: transactionMode.trim() || 'Customer Self Paid' });
+      setSelectedPolicy(null);
+    }} className="w-full max-w-lg space-y-4 rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
+      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">{selectedPolicy.customer.name}</p><h3 className="text-lg font-black">Record Customer Payment</h3></div><button type="button" onClick={() => setSelectedPolicy(null)} className="rounded-lg px-3 py-1 text-sm font-bold text-slate-500">Close</button></div>
+      <label className="block text-xs font-bold text-slate-600">Amount Paid<input required type="text" inputMode="decimal" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} onBlur={(event) => setPaidAmount(formatAmountInput(event.currentTarget.value))} className="field mt-2" /></label>
+      <label className="block text-xs font-bold text-slate-600">Date<input required type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="field mt-2" /></label>
+      <label className="block text-xs font-bold text-slate-600">Late Fee / Extra Charges<input required type="text" inputMode="decimal" value={lateFee} onChange={(event) => setLateFee(event.target.value)} onBlur={(event) => setLateFee(formatAmountInput(event.currentTarget.value))} className="field mt-2" /></label>
+      <label className="block text-xs font-bold text-slate-600">Transaction Mode / ID<input required value={transactionMode} onChange={(event) => setTransactionMode(event.target.value)} className="field mt-2" /></label>
+      {paymentError && <p role="alert" className="text-xs font-bold text-red-600">{paymentError}</p>}
+      <button type="submit" className="h-11 w-full rounded-xl bg-[#003399] text-sm font-black text-white">Save Payment</button>
+    </form></div>}
   </section>;
 }
 
-function TransactionHistoryView({ transactions, customers, onBack, receiptSettings }: { transactions: JoinedTransaction[]; customers: Customer[]; onBack: () => void; receiptSettings: ManageData['settings'] }) {
+function TransactionHistoryView({ transactions, customers, onBack, receiptSettings, onEdit, onDelete }: { transactions: JoinedTransaction[]; customers: Customer[]; onBack: () => void; receiptSettings: ManageData['settings']; onEdit: (customer: Customer, transaction: Transaction) => void; onDelete: (customerId: string, transaction: Transaction) => void }) {
   const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
   const [receiptSelection, setReceiptSelection] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
-  const filteredTransactions = useMemo(() => transactions.filter(({ date }) => date >= period.from && date <= period.to).sort((first, second) => second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')), [transactions, period.from, period.to]);
-  const total = filteredTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
+  const filteredTransactions = useMemo(() => transactions.filter(({ date, category }) => category !== 'customer-self-paid' && date >= period.from && date <= period.to).sort((first, second) => second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')), [transactions, period.from, period.to]);
+  const total = filteredTransactions.filter((transaction) => transaction.category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0);
   const receiptPolicy = receiptSelection
     ? customers.find((customer) => customer.id === receiptSelection.customer.id)?.policies.find((policy) => policy.number === receiptSelection.transaction.policyNumber) ?? {
       number: receiptSelection.transaction.policyNumber,
@@ -1151,12 +1331,15 @@ function TransactionHistoryView({ transactions, customers, onBack, receiptSettin
         </div>
         <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
           <p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '−'}{formatCurrency(transaction.amount)}</p>
-          {transaction.type === 'payout' && <button onClick={() => setReceiptSelection({ customer: transaction.customer, transaction })} className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white transition hover:bg-[#1E3A8A]">View Receipt</button>}
+          <div className="flex items-center gap-1">
+            {!transaction.category && <><button type="button" onClick={() => onEdit(transaction.customer, transaction)} aria-label="Edit transaction" title="Edit" className="rounded-lg p-2 text-[#003399] hover:bg-blue-50"><Pencil size={15} /></button><button type="button" onClick={() => onDelete(transaction.customer.id, transaction)} aria-label="Delete transaction" title="Delete" className="rounded-lg p-2 text-red-600 hover:bg-red-50"><Trash2 size={15} /></button></>}
+            {transaction.type === 'payout' && Boolean(transaction.policyNumber) && !transaction.category && <button onClick={() => setReceiptSelection({ customer: transaction.customer, transaction })} className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[#FFD700] bg-[#003399] px-3 py-2 text-xs font-black text-white transition hover:bg-[#1E3A8A]">View Receipt</button>}
+          </div>
         </div>
       </article>)}
       {!filteredTransactions.length && <div className="py-10 text-center text-sm font-semibold text-slate-500">No transactions in this date range.</div>}
     </div>
-    {receiptSelection && receiptPolicy && <LICReceiptModal customer={receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} settings={receiptSettings} />}
+    {receiptSelection && receiptPolicy && <LICReceiptModal customer={customers.find((customer) => customer.id === receiptSelection.customer.id) ?? receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} settings={receiptSettings} />}
   </section>;
 }
 
@@ -1164,15 +1347,18 @@ type FamilyLedgerRecord =
   | { kind: 'transaction'; id: string; date: string; createdAt?: string; amount: number; direction: 'credit' | 'debit'; transaction: Transaction }
   | { kind: 'indirect'; id: string; date: string; createdAt?: string; amount: number; direction: 'credit' | 'debit'; entry: IndirectEntry };
 
-function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSettings }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; receiptSettings: ManageData['settings'] }) {
+function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSettings, accounts, onEdit, onDelete, onSaveOther }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; receiptSettings: ManageData['settings']; accounts: FinancialAccount[]; onEdit: (customer: Customer, transaction: Transaction) => void; onDelete: (customerId: string, transaction: Transaction) => void; onSaveOther: (customerId: string, type: TransactionType, input: FamilyOtherTransactionInput) => boolean }) {
   const [period, setPeriod] = useState<'all' | 'this-month' | 'last-month' | 'financial-year' | 'custom'>('all');
   const [financialYear, setFinancialYear] = useState('2026-27');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
+  const [entryType, setEntryType] = useState<'policy' | 'other'>('policy');
+  const [otherType, setOtherType] = useState<TransactionType | null>(null);
+  const [editingOther, setEditingOther] = useState<Transaction | null>(null);
   const sorted = useMemo(() => {
     const records: FamilyLedgerRecord[] = [
-      ...customer.transactions.map((transaction) => ({
+      ...customer.transactions.filter((transaction) => transaction.category !== 'customer-self-paid').map((transaction) => ({
         kind: 'transaction' as const,
         id: transaction.id,
         date: transaction.date,
@@ -1270,9 +1456,12 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
       {period === 'custom' && <><label className="flex-1 text-xs font-bold text-slate-500">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="flex-1 text-xs font-bold text-slate-500">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
       <StatementActions title={`${customer.name} Account Statement`} rows={familyStatementRows} totals={[{ label: 'Opening Balance', value: openingBalance }, { label: 'Total Credit', value: payinTotal }, { label: 'Total Debit', value: payoutTotal }, { label: 'Period Closing Balance', value: closingBalance }]} />
     </div>
-    <div className="manage-print-hide mb-5 grid gap-3 sm:grid-cols-2">
-      <button onClick={() => onStartTransaction('payin', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowDownToLine size={18} />Record Pay-In</button>
-      <button onClick={() => onStartTransaction('payout', customer.id, customer.policies[0]?.number)} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><ArrowUpFromLine size={18} />Record Pay-Out</button>
+    <div className="manage-print-hide mb-5 space-y-3 rounded-2xl border-2 border-[#003399] bg-white p-4">
+      <label className="block text-xs font-bold text-slate-500">Transaction Type<select value={entryType} onChange={(event) => setEntryType(event.target.value as 'policy' | 'other')} className="field mt-2"><option value="policy">By Policy</option><option value="other">By Other Transaction</option></select></label>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <button onClick={() => entryType === 'policy' ? onStartTransaction('payin', customer.id, customer.policies[0]?.number) : setOtherType('payin')} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowDownToLine size={18} />Pay-In</button>
+        <button onClick={() => entryType === 'policy' ? onStartTransaction('payout', customer.id, customer.policies[0]?.number) : setOtherType('payout')} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><ArrowUpFromLine size={18} />Pay-Out</button>
+      </div>
     </div>
     <div className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
       <div className="ledger-table-header grid grid-cols-[minmax(0,1fr)_70px_70px_92px] gap-2 border-b-2 border-[#003399] bg-blue-50 px-3 py-3 text-[9px] font-black uppercase tracking-wide text-[#003399] sm:grid-cols-[minmax(0,1fr)_110px_110px_130px] sm:px-5 sm:text-[10px]">
@@ -1289,7 +1478,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
           ? `${formatDate(record.date)} · ${record.entry.accountName}${record.entry.tagType === 'policy' ? ` · Policy ${record.entry.policyNumber}` : record.entry.tagType === 'family' ? ` · Family ${customer.name}` : ''}${record.entry.note ? ` · ${record.entry.note}` : ''}`
           : `${formatStamp(record)}${transaction?.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}${transaction?.remarks ? ` · ${transaction.remarks}` : ''}${transaction?.referenceNote ? ` · ${transaction.referenceNote}` : ''}`;
         return <div key={`${record.kind}-${record.id}`} className="family-ledger-row grid grid-cols-[minmax(0,1fr)_70px_70px_92px] gap-2 border-b border-slate-100 px-3 py-4 text-xs last:border-b-0 sm:grid-cols-[minmax(0,1fr)_110px_110px_130px] sm:px-5">
-          <span className="min-w-0"><span className="block text-sm font-black text-slate-900">{title}</span><span className="mt-1 block text-[10px] leading-4 text-slate-500 sm:text-[11px]">{detail}</span>{transaction?.type === 'payout' && !transaction.category && <button onClick={() => setReceiptTransaction(transaction)} className="manage-print-hide mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}</span>
+          <span className="min-w-0"><span className="block text-sm font-black text-slate-900">{title}</span><span className="mt-1 block text-[10px] leading-4 text-slate-500 sm:text-[11px]">{detail}</span>{transaction?.type === 'payout' && Boolean(transaction.policyNumber) && !transaction.category && <button onClick={() => setReceiptTransaction(transaction)} className="manage-print-hide mt-2 inline-flex items-center gap-1 rounded-lg border border-[#003399] px-2.5 py-1.5 text-[10px] font-black text-[#003399] hover:bg-blue-50"><FileText size={13} />View Receipt</button>}{record.kind === 'transaction' && !transaction?.category && <span className="manage-print-hide mt-2 flex items-center gap-1"><button type="button" onClick={() => transaction?.policyNumber ? onEdit(customer, transaction) : setEditingOther(transaction)} aria-label="Edit ledger transaction" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button><button type="button" onClick={() => onDelete(customer.id, transaction!)} aria-label="Delete ledger transaction" className="rounded-md p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></span>}</span>
           <span className="text-right text-xs font-black text-emerald-700 sm:text-sm">{record.direction === 'credit' ? formatCurrency(record.amount) : '—'}</span>
           <span className="text-right text-xs font-black text-red-600 sm:text-sm">{record.direction === 'debit' ? formatCurrency(record.amount) : '—'}</span>
           <span className={`text-right text-xs font-black sm:text-sm ${net >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{net < 0 ? '-' : ''}{formatCurrency(Math.abs(net))}</span>
@@ -1299,7 +1488,60 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
       {!rows.length && <p className="px-5 py-10 text-center text-sm text-slate-500">No ledger entries recorded for this period.</p>}
     </div>
     {receiptTransaction && <LICReceiptModal customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
+    {(otherType || editingOther) && <FamilyOtherTransactionModal key={editingOther?.id ?? otherType} customer={customer} type={editingOther?.type ?? otherType!} accounts={accounts} transaction={editingOther ?? undefined} onClose={() => { setOtherType(null); setEditingOther(null); }} onSave={(input) => { const saved = onSaveOther(customer.id, editingOther?.type ?? otherType!, { ...input, existingId: editingOther?.id }); if (saved) { setOtherType(null); setEditingOther(null); } }} />}
   </section>;
+}
+
+function FamilyOtherTransactionModal({ customer, type, accounts, transaction, onClose, onSave }: { customer: Customer; type: TransactionType; accounts: FinancialAccount[]; transaction?: Transaction; onClose: () => void; onSave: (input: FamilyOtherTransactionInput) => void }) {
+  const methods = ['Cash', 'UPI', 'Banks', 'Cheque', 'Credit / Debit Card'];
+  const initialMethod = methods.includes(transaction?.paymentMethod || '') ? transaction?.paymentMethod || 'Cash' : 'Cash';
+  const [amount, setAmount] = useState(transaction ? formatAmountInput(String(transaction.amount)) : '');
+  const [date, setDate] = useState(transaction?.date || toLocalDateString(new Date()));
+  const [paymentMethod, setPaymentMethod] = useState(initialMethod);
+  const [paymentAccountId, setPaymentAccountId] = useState(transaction?.paymentAccountId || 'cash');
+  const [description, setDescription] = useState(transaction?.description || transaction?.remarks.replace(/^[^·]+ · /, '') || '');
+  const [attachment, setAttachment] = useState<ReceiptAttachment | undefined>(transaction?.receiptAttachment);
+  const [error, setError] = useState('');
+  const paymentAccounts = paymentMethod === 'Cash' ? [] : matchingPaymentAccounts(paymentMethod, accounts);
+  const onMethodChange = (method: string) => {
+    setPaymentMethod(method);
+    setPaymentAccountId(method === 'Cash' ? 'cash' : matchingPaymentAccounts(method, accounts)[0]?.id || '');
+  };
+  const attachFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024 || !(file.type === 'application/pdf' || file.type.startsWith('image/'))) {
+      setError('Attach a PDF or image up to 2 MB.');
+      event.currentTarget.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => setError('Unable to read the selected attachment.');
+    reader.onload = () => {
+      if (typeof reader.result === 'string') setAttachment({ customName: file.name.replace(/\.[^.]+$/, '') || 'Attachment', mimeType: file.type || 'application/octet-stream', dataUrl: reader.result });
+    };
+    reader.readAsDataURL(file);
+    event.currentTarget.value = '';
+  };
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><form onSubmit={(event) => {
+    event.preventDefault();
+    const value = Number(amount.replace(/,/g, ''));
+    if (!date || !Number.isFinite(value) || value <= 0 || (paymentMethod !== 'Cash' && !paymentAccounts.some((account) => account.id === paymentAccountId))) {
+      setError('Enter an amount and date, and select a matching payment account.');
+      return;
+    }
+    onSave({ amount: value, date, paymentMethod, paymentAccountId: paymentMethod === 'Cash' ? 'cash' : paymentAccountId, description: description.trim(), attachment });
+  }} className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
+    <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">{customer.name}</p><h3 className="text-lg font-black">{transaction ? 'Edit' : 'New'} {type === 'payin' ? 'Pay-In' : 'Pay-Out'} · By Other Transaction</h3></div><button type="button" onClick={onClose} className="rounded-lg px-3 py-1 text-sm font-bold text-slate-500">Close</button></div>
+    <label className="block text-xs font-bold text-slate-600">Amount<input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} className="field mt-2" /></label>
+    <label className="block text-xs font-bold text-slate-600">Date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label>
+    <label className="block text-xs font-bold text-slate-600">Payment Method<select required value={paymentMethod} onChange={(event) => onMethodChange(event.target.value)} className="field mt-2">{methods.map((method) => <option key={method}>{method}</option>)}</select></label>
+    {paymentMethod !== 'Cash' && <label className="block text-xs font-bold text-slate-600">Payment Account<select required value={paymentAccountId} onChange={(event) => setPaymentAccountId(event.target.value)} className="field mt-2"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></label>}
+    <label className="block text-xs font-bold text-slate-600">Notes / Description<textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={2} className="field mt-2" /></label>
+    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-[#003399] px-3 py-3 text-xs font-black text-[#003399]"><UploadCloud size={16} />{attachment?.customName || 'Attach File'}<input type="file" accept="application/pdf,image/*" onChange={attachFile} className="hidden" /></label>
+    {error && <p role="alert" className="text-xs font-bold text-red-600">{error}</p>}
+    <button type="submit" className="h-11 w-full rounded-xl bg-[#003399] text-sm font-black text-white">Save</button>
+  </form></div>;
 }
 
 function LoginScreen({ identifier, onIdentifierChange, pin, onPinChange, showPin, onTogglePin, error, onSubmit }: {
@@ -1366,18 +1608,48 @@ function ActionButton({ label, helper, icon, onClick }: { label: string; helper:
 }
 
 function ProfileView({ customer, onBack }: { customer: Customer; onBack: () => void }) {
-  const payin = customer.transactions.filter((transaction) => transaction.type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0);
-  const payout = customer.transactions.filter((transaction) => transaction.type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0);
+  const payin = customer.transactions.filter((transaction) => transaction.type === 'payin' && transaction.category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0);
+  const payout = customer.transactions.filter((transaction) => transaction.type === 'payout' && transaction.category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0);
   return <section><button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-bold text-[#003399] hover:underline"><ArrowLeft size={17} />Back to dashboard</button><div className="mb-6 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7"><div className="flex items-start justify-between gap-4"><div className="flex items-center gap-4"><div className="grid h-14 w-14 place-items-center rounded-2xl bg-[#EAB308] text-lg font-black text-[#003399]">{customer.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</div><div><h2 className="text-2xl font-black tracking-tight">{customer.name}</h2><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-blue-100"><span className="inline-flex items-center gap-1"><Phone size={12} />{customer.phone}</span><span className="inline-flex items-center gap-1"><MapPin size={12} />{customer.city}</span></div></div></div><UserRound className="hidden text-blue-200 sm:block" size={24} /></div><div className="mt-7 grid grid-cols-3 gap-2 sm:gap-4"><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Paid in</p><p className="mt-1 text-base font-black text-emerald-300 sm:text-xl">{formatCurrency(payin)}</p></div><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Paid out</p><p className="mt-1 text-base font-black text-amber-300 sm:text-xl">{formatCurrency(payout)}</p></div><div><p className="text-[10px] font-bold uppercase tracking-wider text-blue-200">Net balance</p><p className={`mt-1 text-base font-black sm:text-xl ${payin - payout >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{payin - payout < 0 ? '-' : ''}{formatCurrency(Math.abs(payin - payout))}</p></div></div></div><div className="mb-6 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Policy register</p><h3 className="mt-1 text-lg font-extrabold">Linked policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div><div className="grid gap-3 md:grid-cols-2">{customer.policies.map((policy) => <div key={policy.number} className="rounded-2xl border border-slate-100 bg-slate-50 p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-mono text-sm font-black tracking-wider text-[#003399]">{policy.number}</p><p className="mt-1 text-sm font-bold text-slate-900">{policy.plan}</p></div><span className="rounded-lg bg-white px-2 py-1 text-[10px] font-bold text-slate-500">{policy.mode}</span></div><div className="mt-4 grid grid-cols-2 gap-3 text-xs"><div><p className="text-slate-400">DOC</p><p className="mt-1 font-bold text-slate-700">{formatDate(policy.doc)}</p></div><div><p className="text-slate-400">Annual premium</p><p className="mt-1 font-bold text-slate-700">{formatCurrency(policy.premium)}</p></div></div></div>)}</div></div><div className="rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6"><div className="mb-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-[#003399]"><FileText size={19} /></div><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-400">Account history</p><h3 className="mt-1 text-lg font-extrabold">Policy ledger</h3></div></div><div className="divide-y divide-slate-100">{customer.transactions.map((transaction) => <div key={transaction.id} className="flex items-start gap-3 py-4 first:pt-0 last:pb-0"><div className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl ${transaction.type === 'payin' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={16} /> : <ArrowUpFromLine size={16} />}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-bold text-slate-900">{transaction.remarks}</p><p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '-'}{formatCurrency(transaction.amount)}</p></div><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Policy {transaction.policyNumber}{transaction.transactionId ? ` · ${transaction.transactionId}` : ''}</p></div></div>)}</div></div></section>;
 }
 
-function TransactionModal({ type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: { type: TransactionType; query: string; setQuery: (value: string) => void; results: SearchResult[]; customer: Customer | null; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSelect: (result: SearchResult) => void; onClose: () => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string }) {
+type TransactionModalProps = {
+  type: TransactionType;
+  query: string;
+  setQuery: (value: string) => void;
+  results: SearchResult[];
+  customer: Customer | null;
+  form: FormState;
+  updateForm: (key: keyof FormState, value: string) => void;
+  onSelect: (result: SearchResult) => void;
+  onClose: () => void;
+  onSave: () => void;
+  fileName: string;
+  onUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  extracted: ExtractedReceipt | null;
+  checkedFields: Record<ReceiptField, boolean>;
+  onToggleField: (field: ReceiptField) => void;
+  defaultBranchCode: string;
+  accounts: FinancialAccount[];
+  onPaymentMethodChange: (method: string) => void;
+};
+
+function TransactionModal({ type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: TransactionModalProps) {
   const isPayin = type === 'payin';
   return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">{isPayin ? 'Record customer Pay-In' : 'Record LIC Pay-Out'}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{!customer ? <div><div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search before entering payment details</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number to continue.</p></div><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search customer or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>{query.length > 0 && query.length < 3 && <p className="mt-3 text-xs font-semibold text-amber-700">Keep typing {3 - query.length} more character{3 - query.length === 1 ? '' : 's'}.</p>}<div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:border-blue-200 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.map((policy) => policy.number).join(' · ')}`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div></div> : <TransactionForm type={type} customer={customer} form={form} updateForm={updateForm} onSave={onSave} fileName={fileName} onUpload={onUpload} extracted={extracted} checkedFields={checkedFields} onToggleField={onToggleField} defaultBranchCode={defaultBranchCode} />}</div></div></div>;
 }
 
-function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string }) {
+function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode, accounts, onPaymentMethodChange }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string; accounts?: FinancialAccount[]; onPaymentMethodChange?: (method: string) => void }) {
+  const contextAccounts = useContext(PaymentAccountsContext);
+  const availableAccounts = accounts ?? contextAccounts;
   const isPayin = type === 'payin';
+  const changePaymentMethod = (method: string) => {
+    if (onPaymentMethodChange) onPaymentMethodChange(method);
+    else {
+      updateForm('paymentMethod', method);
+      updateForm('paymentAccountId', method === 'Cash' ? 'cash' : matchingPaymentAccounts(method, availableAccounts)[0]?.id ?? '');
+    }
+  };
   const commitAmount = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges', value: string) => updateForm(key, formatAmountInput(value));
   const formatOnEnter = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges') => (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return;
@@ -1392,9 +1664,9 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
       {!isPayin && <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder="164" className="field" /></Field>}
       <Field label={isPayin ? 'Date' : 'Payment date'}><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       {!isPayin && <Field label="Payment time"><input type="time" step="1" value={form.paymentTime} onChange={(event) => updateForm('paymentTime', event.target.value)} className="field" /></Field>}
-      {isPayin ? <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)} className="field"><option>Cash</option><option>UPI / GPay</option><option>Cheque / Bank</option><option>Credit Card</option></select></Field> : <Field label="Receipt type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option></select></Field>}
+      {isPayin && <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => changePaymentMethod(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>}
       {isPayin && <Field label="For Policy No. (Reference Note)" wide><select value={form.referenceNote} onChange={(event) => updateForm('referenceNote', event.target.value)} className="field"><option value="">No reference note (optional)</option>{customer.policies.map((policy) => <option key={policy.number} value={`For Policy No. ${policy.number}`}>For Policy No. {policy.number} · {policy.planNumber || policy.plan}</option>)}{customer.policies.length > 1 && <option value={`For Policy Nos. ${customer.policies.map((policy) => policy.number).join(' & ')}`}>All policies · {customer.policies.map((policy) => policy.number).join(' & ')}</option>}</select><span className="mt-2 block text-[11px] font-medium text-slate-400">Note only — shown in the ledger; does not change policy-level tracking.</span></Field>}
-      {!isPayin && <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => updateForm('paymentMethod', event.target.value)} className="field"><option>Cash</option><option>UPI / GPay</option><option>Cheque / Bank</option><option>Credit Card</option></select></Field>}
+      {isPayin && form.paymentMethod !== 'Cash' && <Field label="Payment account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{matchingPaymentAccounts(form.paymentMethod, availableAccounts).map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></Field>}
     </div>
     {!isPayin && <>
       <div className="my-6 border-t border-slate-200 pt-6">
@@ -1482,7 +1754,7 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
   const waived = form.discountWaived === 'true';
   const payableCharges = waived ? 0 : Number(form.lateFee || 0) + Number(form.extraCharges || 0);
   const nextDueDate = policy && form.dueTo ? advancePolicyDueDate(form.dueTo, policy.mode) : '';
-  const paymentAccounts = matchingPaymentAccounts(form.paymentMethod, accounts);
+  const paymentAccounts = form.paymentMethod === 'Cash' ? [] : matchingPaymentAccounts(form.paymentMethod, accounts);
   return <div>
     <div className="mb-3 rounded-xl border-2 border-[#003399] bg-white px-4 py-3"><p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p><h3 className="mt-1 truncate text-base font-black text-slate-950">{policy?.holderName || customer.name}</h3></div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1500,8 +1772,8 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
       <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
       <div className="text-xs font-bold text-slate-500"><span>Late Fee / Extra Charges (₹)</span><div className="mt-2 flex items-center gap-2"><input aria-label="Late Fee / Extra Charges (₹)" type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field min-w-0 flex-1" /><label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]"><input type="checkbox" checked={waived} onChange={(event) => updateForm('discountWaived', event.target.checked ? 'true' : 'false')} className="accent-[#003399]" />Discount / Waived</label></div></div>
       <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
-      <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Google Pay / UPI</option><option>Cash</option><option>Bank / NetBanking</option><option>Card</option></select></Field>
-      <Field label="Banking &amp; Accounts ledger">{paymentAccounts.length ? <select value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field">{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select> : <div className="field flex items-center text-xs text-slate-500">A {form.paymentMethod} passbook will be created on save.</div>}</Field>
+      <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>
+      {form.paymentMethod !== 'Cash' && <Field label="Payment Account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select>{!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a matching account in Manage → Bank Accounts first.</span>}</Field>}
     </div>
     <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#003399] px-4 py-3 text-white"><span className="text-xs font-bold text-blue-100">Total Amount · Basic Premium {waived ? '− Discount / Waived' : '+ Late Fee / Extra Charges'}</span><strong className="text-lg font-black">{formatCurrencyPrecise(basicPremium + payableCharges)}</strong></div>
     <div className="mt-3 flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">

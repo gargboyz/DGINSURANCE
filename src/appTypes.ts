@@ -43,6 +43,8 @@ export type Transaction = {
   collectingBranchCode?: string;
   paymentMethod?: string;
   paymentAccountId?: string;
+  paymentAccountName?: string;
+  description?: string;
   receiptType?: string;
   installments?: number;
   premiumAmount?: number;
@@ -57,7 +59,7 @@ export type Transaction = {
   updatedFup?: string;
   receiptAttachment?: ReceiptAttachment;
   createdAt?: string;
-  category?: 'indirect-income' | 'indirect-expense' | 'family-transfer-in' | 'family-transfer-out';
+  category?: 'indirect-income' | 'indirect-expense' | 'family-transfer-in' | 'family-transfer-out' | 'customer-self-paid';
 };
 
 export type Policy = {
