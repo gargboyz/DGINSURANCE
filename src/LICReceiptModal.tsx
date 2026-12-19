@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Printer, X } from 'lucide-react';
 import { defaultAdvisorSettings, formatCustomerAddress, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
@@ -89,6 +90,32 @@ function maskMobile(phone: string) {
   const digits = allDigits.length > 10 ? allDigits.slice(-10) : allDigits;
   if (digits.length < 5) return phone || '—';
   return `${digits.slice(0, 2)}${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
+}
+
+function ReceiptPreviewFrame({ children }: { children: ReactNode }) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const [dimensions, setDimensions] = useState({ scale: 1, height: 0 });
+
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const sheet = sheetRef.current;
+    if (!frame || !sheet) return;
+
+    const updateDimensions = () => {
+      const scale = Math.min(1, frame.clientWidth / 794);
+      setDimensions({ scale, height: sheet.offsetHeight * scale });
+    };
+    const observer = new ResizeObserver(updateDimensions);
+    observer.observe(frame);
+    observer.observe(sheet);
+    updateDimensions();
+    return () => observer.disconnect();
+  }, []);
+
+  return <div ref={frameRef} className="lic-receipt-preview-frame" style={{ height: dimensions.height || undefined }}>
+    <div ref={sheetRef} className="lic-receipt-preview-sheet" style={{ transform: `scale(${dimensions.scale})` }}>{children}</div>
+  </div>;
 }
 
 function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry[]; settings: AdvisorSettings; combined: boolean }) {
@@ -213,9 +240,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
   const combined = layout === 'combined';
   const modalTitle = combined ? 'Combined Receipt' : layout === 'separate' ? 'Separate Receipts' : `LIC ${receiptHeading(entries[0].transaction.receiptType)}`;
 
-  const downloadPdf = async () => {
-    setIsDownloading(true);
-    setDownloadError('');
+  const createReceiptPdf = async () => {
     let captureRoot: HTMLDivElement | null = null;
     try {
       await document.fonts?.ready;
@@ -231,12 +256,12 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       let hasPage = false;
       captureRoot = document.createElement('div');
       captureRoot.id = 'lic-receipt-capture-root';
-      Object.assign(captureRoot.style, { position: 'fixed', top: '0', left: '0', width: '210mm', visibility: 'hidden', zIndex: '49', pointerEvents: 'none' });
+      Object.assign(captureRoot.style, { position: 'fixed', top: '0', left: '0', width: '794px', visibility: 'hidden', zIndex: '49', pointerEvents: 'none' });
       document.body.appendChild(captureRoot);
       for (const receiptPage of receiptPages) {
         const capturePage = receiptPage.cloneNode(true) as HTMLElement;
-        capturePage.style.width = '210mm';
-        capturePage.style.maxWidth = '210mm';
+        capturePage.style.width = '794px';
+        capturePage.style.maxWidth = 'none';
         capturePage.style.margin = '0';
         captureRoot.replaceChildren(capturePage);
         const images = Array.from(capturePage.querySelectorAll('img'));
@@ -264,16 +289,56 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
           const context = slice.getContext('2d');
           if (!context) throw new Error('The receipt image could not be prepared for PDF export.');
           context.drawImage(canvas, 0, offsetY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
-          pdf.addImage(slice.toDataURL('image/jpeg', 0.96), 'JPEG', margin, margin, contentWidth, sliceHeight * widthRatio);
+          pdf.addImage(slice.toDataURL('image/png'), 'PNG', margin, margin, contentWidth, sliceHeight * widthRatio);
         }
       }
-      const filename = `${combined ? 'Combined_Receipt' : layout === 'separate' ? 'Separate_Receipts' : `LIC_Receipt_${entries[0].policy.number}`}.pdf`;
+      const identifier = combined ? 'Combined' : layout === 'separate' ? 'Separate-Receipts' : entries[0].policy.number;
+      const safeIdentifier = identifier.replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'Receipt';
+      const filename = `Receipt-${safeIdentifier}-${new Date().toISOString().slice(0, 10)}.pdf`;
+      return { pdf, filename };
+    } finally {
+      captureRoot?.remove();
+    }
+  };
+
+  const downloadPdf = async () => {
+    setIsDownloading(true);
+    setDownloadError('');
+    try {
+      const { pdf, filename } = await createReceiptPdf();
       pdf.save(filename);
     } catch (error) {
       console.error('Unable to generate receipt PDF.', error);
       setDownloadError('The PDF could not be generated. Try Print and choose Save as PDF.');
     } finally {
-      captureRoot?.remove();
+      setIsDownloading(false);
+    }
+  };
+
+  const printReceipt = async () => {
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (navigator.maxTouchPoints > 1 && window.matchMedia('(max-width: 900px)').matches);
+    if (!isMobile || !navigator.share || !navigator.canShare) {
+      window.print();
+      return;
+    }
+
+    setIsDownloading(true);
+    setDownloadError('');
+    try {
+      const { pdf, filename } = await createReceiptPdf();
+      const file = new File([pdf.output('blob')], filename, { type: 'application/pdf' });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: modalTitle });
+      } else {
+        window.print();
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      console.error('Unable to share receipt PDF.', error);
+      setDownloadError('The receipt could not be shared. Opening the print dialog instead.');
+      window.print();
+    } finally {
       setIsDownloading(false);
     }
   };
@@ -284,7 +349,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         <div className="lic-modal-actions flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
           <div><p className="text-sm font-black text-[#003399]">{modalTitle}</p><p className="text-xs text-slate-500">Print or download the receipt{layout === 'separate' ? 's' : ''}.</p></div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => window.print()} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print</button>
+            <button type="button" onClick={() => void printReceipt()} disabled={isDownloading} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Printer size={15} />Print</button>
             <button type="button" onClick={() => void downloadPdf()} disabled={isDownloading} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Download size={15} />{isDownloading ? 'Preparing PDF…' : 'Download PDF'}</button>
             <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
           </div>
@@ -292,10 +357,10 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         </div>
         <div className={`lic-receipt-scroll overflow-auto p-3 sm:p-6 ${layout === 'separate' ? 'lic-separate-receipts' : ''}`}>
           {combined
-            ? <ReceiptPage entries={entries} settings={settings} combined />
+            ? <ReceiptPreviewFrame><ReceiptPage entries={entries} settings={settings} combined /></ReceiptPreviewFrame>
             : layout === 'separate'
-              ? entries.map((entry) => <div className="lic-receipt-page" key={`${entry.customer.id}-${entry.transaction.id}`}><ReceiptPage entries={[entry]} settings={settings} combined={false} /></div>)
-              : <ReceiptPage entries={[entries[0]]} settings={settings} combined={false} />}
+              ? entries.map((entry) => <div className="lic-receipt-page" key={`${entry.customer.id}-${entry.transaction.id}`}><ReceiptPreviewFrame><ReceiptPage entries={[entry]} settings={settings} combined={false} /></ReceiptPreviewFrame></div>)
+              : <ReceiptPreviewFrame><ReceiptPage entries={[entries[0]]} settings={settings} combined={false} /></ReceiptPreviewFrame>}
         </div>
       </div>
     </div>
