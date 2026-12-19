@@ -34,6 +34,26 @@ function dateDisplay(value: string) {
   return parts ? `${parts.day}/${parts.month}/${parts.year}` : '—';
 }
 
+function acknowledgementDate(value: string) {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    const [, yearText, monthText, dayText] = match;
+    const year = Number(yearText);
+    const month = Number(monthText);
+    const day = Number(dayText);
+    const date = new Date(0);
+    date.setFullYear(year, month - 1, day);
+    date.setHours(0, 0, 0, 0);
+    if (date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day) {
+      return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(date);
+    }
+  }
+  const display = dateDisplay(value);
+  return display === '—'
+    ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(new Date())
+    : display;
+}
+
 function monthYear(value: string) {
   const parts = dateParts(value);
   return parts ? `${parts.month}/${parts.year.slice(-2)}` : '—';
@@ -92,6 +112,85 @@ function maskMobile(phone: string) {
   return `${digits.slice(0, 2)}${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
 }
 
+function safeText(value: unknown, fallback = '') {
+  return typeof value === 'string' && value.trim() ? value : fallback;
+}
+
+function safeNumber(value: unknown, fallback = 0) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function safeOptionalNumber(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function safeOptionalText(value: unknown) {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function isAbortError(error: unknown) {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
+}
+
+function normalizeReceiptEntry(entry: Partial<LICReceiptEntry> | null | undefined): LICReceiptEntry {
+  const sourceCustomer = entry?.customer;
+  const sourcePolicy = entry?.policy;
+  const sourceTransaction = entry?.transaction;
+  return {
+    customer: {
+      id: safeText(sourceCustomer?.id, '—'),
+      name: safeText(sourceCustomer?.name, '—'),
+      phone: safeText(sourceCustomer?.phone),
+      city: safeText(sourceCustomer?.city),
+      relation: safeOptionalText(sourceCustomer?.relation),
+      address: safeText(sourceCustomer?.address),
+      district: safeText(sourceCustomer?.district),
+      state: safeText(sourceCustomer?.state),
+      tehsil: safeText(sourceCustomer?.tehsil),
+      pinCode: safeText(sourceCustomer?.pinCode),
+      email: safeOptionalText(sourceCustomer?.email),
+      policies: Array.isArray(sourceCustomer?.policies) ? sourceCustomer.policies : [],
+      transactions: Array.isArray(sourceCustomer?.transactions) ? sourceCustomer.transactions : [],
+    },
+    policy: {
+      number: safeText(sourcePolicy?.number, '—'),
+      plan: safeText(sourcePolicy?.plan, '—'),
+      mode: safeText(sourcePolicy?.mode, '—'),
+      doc: safeText(sourcePolicy?.doc),
+      premium: safeNumber(sourcePolicy?.premium),
+      nextDue: safeText(sourcePolicy?.nextDue),
+      holderName: safeOptionalText(sourcePolicy?.holderName),
+      planNumber: safeOptionalText(sourcePolicy?.planNumber),
+      term: safeOptionalNumber(sourcePolicy?.term),
+      ppt: safeOptionalNumber(sourcePolicy?.ppt),
+      sumAssured: safeOptionalNumber(sourcePolicy?.sumAssured),
+    },
+    transaction: {
+      id: safeText(sourceTransaction?.id, '—'),
+      type: sourceTransaction?.type === 'payin' ? 'payin' : 'payout',
+      amount: safeNumber(sourceTransaction?.amount),
+      date: safeText(sourceTransaction?.date),
+      remarks: safeText(sourceTransaction?.remarks, '—'),
+      policyNumber: safeText(sourceTransaction?.policyNumber, '—'),
+      transactionId: safeOptionalText(sourceTransaction?.transactionId),
+      collectingBranchCode: safeOptionalText(sourceTransaction?.collectingBranchCode),
+      paymentMethod: safeOptionalText(sourceTransaction?.paymentMethod),
+      receiptType: safeOptionalText(sourceTransaction?.receiptType),
+      installments: safeOptionalNumber(sourceTransaction?.installments),
+      premiumAmount: safeOptionalNumber(sourceTransaction?.premiumAmount),
+      lateFee: safeOptionalNumber(sourceTransaction?.lateFee),
+      extraCharges: safeOptionalNumber(sourceTransaction?.extraCharges),
+      discountAmount: safeOptionalNumber(sourceTransaction?.discountAmount),
+      taxGst: safeOptionalNumber(sourceTransaction?.taxGst),
+      paymentDateTime: safeOptionalText(sourceTransaction?.paymentDateTime),
+      dueFrom: safeOptionalText(sourceTransaction?.dueFrom),
+      dueTo: safeOptionalText(sourceTransaction?.dueTo),
+      updatedFup: safeOptionalText(sourceTransaction?.updatedFup),
+      createdAt: safeOptionalText(sourceTransaction?.createdAt),
+    },
+  };
+}
+
 function ReceiptPreviewFrame({ children }: { children: ReactNode }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -103,8 +202,10 @@ function ReceiptPreviewFrame({ children }: { children: ReactNode }) {
     if (!frame || !sheet) return;
 
     const updateDimensions = () => {
-      const scale = Math.min(1, frame.clientWidth / 794);
-      setDimensions({ scale, height: sheet.offsetHeight * scale });
+      const width = frame.clientWidth;
+      const scale = width > 0 ? Math.min(1, width / 794) : 1;
+      const height = Math.max(100, sheet.offsetHeight * scale);
+      setDimensions((current) => current.scale === scale && current.height === height ? current : { scale, height });
     };
     const observer = new ResizeObserver(updateDimensions);
     observer.observe(frame);
@@ -125,7 +226,7 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
   const total = entries.reduce((sum, entry) => sum + entry.transaction.amount, 0);
   const receiptTitle = combined ? 'COMBINED RECEIPT' : receiptHeading(transaction.receiptType);
   const paymentTime = paymentStamp(transaction);
-  const acknowledgementDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(new Date(paymentTime.slice(0, 10).split('/').reverse().join('-')));
+  const acknowledgementDateText = acknowledgementDate(transaction.date);
   const acknowledgementTime = paymentTime.match(/\(([^)]+)\)/)?.[1] || '00:00:00';
   const addressLines = formatCustomerAddress(customer);
   const distinctHolders = new Set(entries.map((entry) => entry.policy.holderName || entry.customer.name));
@@ -183,11 +284,11 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
             const rowPolicy = entry.policy;
             const rowBasic = rowTransaction.premiumAmount ?? 0;
             const rowInstallments = rowTransaction.installments ?? 1;
-            const rowPlan = rowPolicy.planNumber || rowPolicy.plan.match(/\d{3,}/)?.[0] || '---';
+            const rowPlan = rowPolicy.planNumber || rowPolicy.plan.match(/\d{3,}/)?.[0] || '—';
             return <tr key={`${entry.customer.id}-${rowTransaction.id}-${index}`}>
               <td className="border border-slate-700 p-1"><b>{rowPolicy.number}</b><br />{rowHolder}</td>
-              <td className="border border-slate-700 p-1">Plan {rowPlan} / PPT {rowPolicy.ppt ?? '---'} / Term {rowPolicy.term || '---'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
-              <td className="border border-slate-700 p-1">Basic {currency(rowBasic)}<br />{modeCodes[rowPolicy.mode] || rowPolicy.mode || '---'}<br />{rowPolicy.sumAssured === undefined ? '---' : currency(rowPolicy.sumAssured)}</td>
+              <td className="border border-slate-700 p-1">Plan {rowPlan} / PPT {rowPolicy.ppt ?? '—'} / Term {rowPolicy.term || '—'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
+              <td className="border border-slate-700 p-1">Basic {currency(rowBasic)}<br />{modeCodes[rowPolicy.mode] || rowPolicy.mode || '—'}<br />{rowPolicy.sumAssured === undefined ? '—' : currency(rowPolicy.sumAssured)}</td>
               <td className="border border-slate-700 p-1">{rowInstallments}<br />{monthYear(rowTransaction.dueFrom || rowPolicy.nextDue)}<br />{monthYear(rowTransaction.dueTo || rowTransaction.updatedFup || rowPolicy.nextDue)}</td>
               <td className="border border-slate-700 p-1">{currency(rowBasic * rowInstallments)}<br />{currency(rowTransaction.lateFee ?? 0)}<br />{currency((rowTransaction.extraCharges ?? 0) + (rowTransaction.taxGst ?? 0))}<br />{currency(rowTransaction.discountAmount ?? 0)}</td>
               <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(rowTransaction.amount)}</b></td>
@@ -212,7 +313,7 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
         </div>
         <div className="space-y-1 text-right">
           <p>Payment Acknowledgement generated through</p>
-          <p>Online on {acknowledgementDate} Time: {acknowledgementTime}</p>
+          <p>Online on {acknowledgementDateText} Time: {acknowledgementTime}</p>
           <p className="mt-4 font-black">By {settings.advisorName} ({settings.agentCode})</p>
         </div>
       </section>
@@ -232,9 +333,10 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
 export function LICReceiptModal({ customer, policy, transaction, entries: providedEntries, layout = 'single', onClose, settings = defaultAdvisorSettings }: Props) {
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
-  const entries = providedEntries?.length
+  const rawEntries: Array<Partial<LICReceiptEntry> | null | undefined> = Array.isArray(providedEntries) && providedEntries.length
     ? providedEntries
-    : customer && policy && transaction ? [{ customer, policy, transaction }] : [];
+    : customer || policy || transaction ? [{ customer, policy, transaction }] : [];
+  const entries = rawEntries.map(normalizeReceiptEntry);
   if (!entries.length) return null;
 
   const combined = layout === 'combined';
@@ -256,7 +358,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       let hasPage = false;
       captureRoot = document.createElement('div');
       captureRoot.id = 'lic-receipt-capture-root';
-      Object.assign(captureRoot.style, { position: 'fixed', top: '0', left: '0', width: '794px', visibility: 'hidden', zIndex: '49', pointerEvents: 'none' });
+      Object.assign(captureRoot.style, { position: 'fixed', top: '0', left: '-9999px', width: '794px', opacity: '1', visibility: 'visible', zIndex: '49', pointerEvents: 'none' });
       document.body.appendChild(captureRoot);
       for (const receiptPage of receiptPages) {
         const capturePage = receiptPage.cloneNode(true) as HTMLElement;
@@ -325,8 +427,10 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
 
     setIsDownloading(true);
     setDownloadError('');
+    let downloadFallback: (() => void) | null = null;
     try {
       const { pdf, filename } = await createReceiptPdf();
+      downloadFallback = () => pdf.save(filename);
       const file = new File([pdf.output('blob')], filename, { type: 'application/pdf' });
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], title: modalTitle });
@@ -334,10 +438,21 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         window.print();
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (isAbortError(error)) return;
       console.error('Unable to share receipt PDF.', error);
-      setDownloadError('The receipt could not be shared. Opening the print dialog instead.');
-      window.print();
+      if (downloadFallback) {
+        try {
+          downloadFallback();
+          setDownloadError('The share sheet was unavailable. The receipt PDF was downloaded instead.');
+        } catch (downloadError) {
+          console.error('Unable to download receipt PDF after sharing failed.', downloadError);
+          setDownloadError('The receipt could not be shared or downloaded. Try Print and choose Save as PDF.');
+          window.print();
+        }
+      } else {
+        setDownloadError('The PDF could not be generated. Opening the print dialog instead.');
+        window.print();
+      }
     } finally {
       setIsDownloading(false);
     }
