@@ -37,15 +37,15 @@ type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
 type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
 type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
-type FamilyForm = { name: string; relation: string; address: string; district: string; state: string; tehsil: string; pinCode: string; country: string; phone: string; email: string; openingBalance: string; policies: PolicyDraft[] };
-type FamilyImportRow = { name: string; phone: string; address: string; city: string; state: string; pinCode: string; country: string };
+type FamilyForm = { name: string; relation: string; address: string; district: string; state: string; tehsil: string; pinCode: string; country: string; phone: string; email: string; dob: string; openingBalance: string; policies: PolicyDraft[] };
+type FamilyImportRow = { name: string; phone: string; address: string; city: string; state: string; pinCode: string; country: string; dob: string };
 type FamilyImportBatch = { rows: FamilyImportRow[]; skippedCloth: number; skippedInvalid: number };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
 type PolicyImportSummary = { added: number; updated: { number: string; holderName: string }[]; invalidRows: string[] };
 type PolicyRecord = { customer: Customer; policy: Policy };
 const policySelectionKey = ({ customer, policy }: PolicyRecord) => `${customer.id}:${policy.number}`;
-type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
+type LapsedImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dob: string; mode: string; nextDue: string; basicPremium: string; mobile: string };
 type LapsedImportBatch = { rows: LapsedImportRow[]; skippedCount: number };
 type MasterPolicyStatus = 'all' | 'inforce' | 'lapsed';
 type FamilyAccountSort = 'default' | 'ascending' | 'descending';
@@ -254,7 +254,7 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
     const addedPolicies = [...(existingId
       ? previousTarget?.policies ?? []
       : form.policies.filter((draft) => draft.number.trim()).map((draft) => policyFromDraft(draft))), ...selected.map(({ policy }) => policy)].filter((policy, index, all) => all.findIndex((item) => item.number === policy.number) === index);
-    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.tehsil.trim() || form.district.trim() || form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), district: form.district.trim(), state: form.state.trim(), tehsil: form.tehsil.trim(), pinCode: form.pinCode.trim(), country: form.country.trim(), email: form.email.trim(), accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: previousTarget?.transactions ?? [], indirectEntries: previousTarget?.indirectEntries ?? [] };
+    const target: Customer = { id: targetId, name: form.name.trim(), relation: form.relation.trim(), phone: form.phone.trim(), city: form.tehsil.trim() || form.district.trim() || form.address.split(',').pop()?.trim() || form.address.trim() || previousTarget?.city || '', address: form.address.trim(), district: form.district.trim(), state: form.state.trim(), tehsil: form.tehsil.trim(), pinCode: form.pinCode.trim(), country: form.country.trim(), email: form.email.trim(), dob: form.dob, accountHidden: previousTarget?.accountHidden, openingBalance: Number(form.openingBalance.replace(/,/g, '').trim() || 0), profilePhoto: previousTarget?.profilePhoto, documents: previousTarget?.documents, policies: addedPolicies, transactions: previousTarget?.transactions ?? [], indirectEntries: previousTarget?.indirectEntries ?? [] };
     onUpdate((current) => [...current.filter((customer) => customer.id !== targetId), target]);
     setIsCreating(false);
     onToast(existingId ? 'Family account updated.' : 'Family account created.');
@@ -415,11 +415,11 @@ function FamilyCard({ customer, onOpen, selectMode, selected, onSelect }: { cust
 
 function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImport }: { fileName: string; batch: FamilyImportBatch | null; error: string; busy: boolean; onClose: () => void; onImport: () => void }) {
   return <ModalShell title="Import Family Accounts" eyebrow="Review before importing" onClose={onClose} wide>
-    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">{fileName || 'Family account file'}</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Only Name, Phone / Phone Number / Mobile Number / Mobile, Billing Address 1/2, City, State, Pincode, and Country columns are read. City, State, Pincode, and Country support Billing-prefixed or unprefixed headers; other columns are ignored.</p></div>
+    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">{fileName || 'Family account file'}</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Only Name, Phone / Phone Number / Mobile Number / Mobile, Billing Address 1/2, City, State, Pincode, Country, and optional DOB columns are read. City, State, Pincode, and Country support Billing-prefixed or unprefixed headers; other columns are ignored.</p></div>
     {busy && <p className="mt-4 text-sm font-bold text-[#003399]">Reading file…</p>}
     {error && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{error}</p>}
     {batch && <div className="mt-4 grid gap-3 sm:grid-cols-3"><SummaryCount label="Accounts to import" value={batch.rows.length} color="text-emerald-700" /><SummaryCount label="Cloth rows excluded" value={batch.skippedCloth} color="text-amber-700" /><SummaryCount label="Rows without a name" value={batch.skippedInvalid} color="text-slate-600" /></div>}
-    {!!batch?.rows.length && <div className="mt-4 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Main Party Name', 'Phone Number', 'Full Address', 'City / Tehsil / Post Office', 'State', 'Pincode', 'Country'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 5).map((row, index) => <tr key={`${row.name}-${row.phone}-${index}`}><td className="px-3 py-2 font-bold">{row.name}</td><td className="px-3 py-2">{row.phone || '—'}</td><td className="px-3 py-2">{row.address || '—'}</td><td className="px-3 py-2">{row.city || '—'}</td><td className="px-3 py-2">{row.state || '—'}</td><td className="px-3 py-2">{row.pinCode || '—'}</td><td className="px-3 py-2">{row.country || '—'}</td></tr>)}</tbody></table>{batch.rows.length > 5 && <p className="border-t border-slate-100 px-3 py-2 text-right text-[11px] text-slate-500">Showing 5 of {batch.rows.length} accounts; all eligible rows will be imported.</p>}</div>}
+    {!!batch?.rows.length && <div className="mt-4 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[900px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Main Party Name', 'Phone Number', 'DOB', 'Full Address', 'City / Tehsil / Post Office', 'State', 'Pincode', 'Country'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 5).map((row, index) => <tr key={`${row.name}-${row.phone}-${index}`}><td className="px-3 py-2 font-bold">{row.name}</td><td className="px-3 py-2">{row.phone || '—'}</td><td className="px-3 py-2">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-2">{row.address || '—'}</td><td className="px-3 py-2">{row.city || '—'}</td><td className="px-3 py-2">{row.state || '—'}</td><td className="px-3 py-2">{row.pinCode || '—'}</td><td className="px-3 py-2">{row.country || '—'}</td></tr>)}</tbody></table>{batch.rows.length > 5 && <p className="border-t border-slate-100 px-3 py-2 text-right text-[11px] text-slate-500">Showing 5 of {batch.rows.length} accounts; all eligible rows will be imported.</p>}</div>}
     <ModalActions onClose={onClose} onPrimary={onImport} primary={`Import ${batch?.rows.length ?? 0} Accounts`} disabled={busy || !batch?.rows.length} />
   </ModalShell>;
 }
@@ -486,6 +486,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
         <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><div className="flex items-center gap-2"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><button aria-label="Attach document" title="Attach document" onClick={openDocuments} className="rounded-lg p-1.5 text-white hover:bg-white/15"><Paperclip size={16} /></button></div><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, formattedAddress].filter(Boolean).join(', ')}</span></p></div></div>
         <div className="rounded-2xl bg-white/10 px-4 py-3 sm:min-w-48 sm:text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Total family net balance</p><p className={`mt-1 text-xl font-black ${balance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{balance < 0 ? '-' : ''}{formatCurrency(Math.abs(balance))}</p></div>
       </div>
+      <p className="mt-2 text-xs text-blue-100">Date of Birth: {customer.dob ? formatShortDate(customer.dob) : 'Not added'}</p>
       <div className="mt-4 flex flex-wrap gap-2"><button onClick={() => onOpenLedger(customer.id)} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-sm font-black text-white transition hover:bg-white/20"><ReceiptText size={16} />Open Ledger</button><button onClick={() => setShowEdit((open) => !open)} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit Profile</button></div>
     </div>
     {showEdit && <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white shadow-sm sm:p-1"><FamilyAccountModal customers={customers} customer={customer} inline personalOnly onClose={() => setShowEdit(false)} onSave={(form, mergeNumbers) => { onSaveFamily(form, mergeNumbers); setShowEdit(false); }} /></div>}
@@ -569,7 +570,7 @@ function FamilyDocumentsPage({ documents, onBack, onSave, onDelete }: { document
 }
 
 function FamilyAccountModal({ customers, customer, onClose, onSave, inline, personalOnly }: { customers: Customer[]; customer: Customer | null; onClose: () => void; onSave: (form: FamilyForm, mergeNumbers: string[]) => void; inline?: boolean; personalOnly?: boolean }) {
-  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', district: customer.district || '', state: customer.state || '', tehsil: customer.tehsil || customer.city || '', pinCode: customer.pinCode || '', country: customer.country || 'India', phone: customer.phone, email: customer.email || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', district: '', state: '', tehsil: '', pinCode: '', country: 'India', phone: '', email: '', openingBalance: '0.00', policies: [] });
+  const [form, setForm] = useState<FamilyForm>(() => customer ? { name: customer.name, relation: customer.relation || '', address: customer.address || '', district: customer.district || '', state: customer.state || '', tehsil: customer.tehsil || customer.city || '', pinCode: customer.pinCode || '', country: customer.country || 'India', phone: customer.phone, email: customer.email || '', dob: customer.dob || '', openingBalance: formatAmountInput(String(customer.openingBalance ?? 0)), policies: customer.policies.map((policy) => draftFromPolicy(policy, customer.name)) } : { name: '', relation: '', address: '', district: '', state: '', tehsil: '', pinCode: '', country: 'India', phone: '', email: '', dob: '', openingBalance: '0.00', policies: [] });
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeSearch, setMergeSearch] = useState('');
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
@@ -716,6 +717,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field>
       <Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field>
+      <Field label="Date of Birth (DOB)"><input type="date" value={form.dob} onChange={(event) => update('dob', event.target.value)} className="field" /></Field>
       <label className="block text-xs font-bold text-slate-500">Mobile Number
         <span className="mt-2 flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399] focus-within:ring-4 focus-within:ring-blue-100">
           <input value={form.phone} onChange={(event) => update('phone', event.target.value)} placeholder="+91 98765 43210" className="min-w-0 flex-1 px-3 text-sm text-slate-900 outline-none" />
@@ -954,6 +956,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
           nextDue: row.nextDue || existingPolicy?.nextDue || '',
           lpd: row.nextDue || existingPolicy?.lpd || '',
           premium: row.basicPremium.trim() && Number.isFinite(premium) ? premium : existingPolicy?.premium ?? 0,
+          dob: row.dob || existingPolicy?.dob || '',
           mobile: row.mobile || existingPolicy?.mobile || '',
           status: 'Lapsed',
         };
@@ -1190,7 +1193,7 @@ function createImportedMasterPolicy(row: PolicyImportRow, branchCode: string, ex
     term,
     ppt,
     totalInstallments: schedule.totalInstallments,
-    dob: existing?.dob || row.dob || '',
+    dob: row.dob || existing?.dob || '',
     mobile: existing?.mobile || row.mobile || '',
     servicingBranchCode: row.branchCode || branchCode || existing?.servicingBranchCode,
     status: 'Inforce',
@@ -1433,7 +1436,7 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
   };
   return <>
     <ModalShell title="Import Lapsed List" eyebrow="Preview before adding" onClose={onClose} wide>
-      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">PDF, Excel (.xlsx / .xls), and CSV lapsed policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy No., Name, Mobile, Plan / Table, Term, PPT, DOC, Frequency / Mode, FUP, and Basic Premium are imported. Password-protected files will prompt for their password.</p></div>
+      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">PDF, Excel (.xlsx / .xls), and CSV lapsed policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy No., Name, Mobile, DOB, Plan / Table, Term, PPT, DOC, Frequency / Mode, FUP, and Basic Premium are imported when present. Password-protected files will prompt for their password.</p></div>
       <label className={`mt-4 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-5 text-sm font-black text-[#003399] transition hover:bg-blue-50 ${busy ? 'pointer-events-none opacity-60' : ''}`}><UploadCloud size={18} />{fileName || 'Choose lapsed-list file'}<input type="file" accept=".pdf,.xlsx,.xls,.csv" onChange={handleFile} disabled={busy} className="hidden" /></label>
       {busy && <p className="mt-3 text-xs font-bold text-[#003399]">Reading lapsed list…</p>}
       {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
@@ -1453,10 +1456,10 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
         </div>
         <div className="mt-3 max-w-full overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[940px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>
           <th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={allSelected} onChange={() => setSelectedRows(allSelected ? [] : rows.map((_, index) => index))} disabled={busy} className="h-4 w-4 accent-[#003399]" />{allSelected ? 'Deselect All' : 'Select All'}</label></th>
-          {['Policy No.', 'Name', 'Mobile', 'DOC', 'Plan / Term', 'PPT', 'Frequency / Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-3 font-black">{label}</th>)}
+          {['Policy No.', 'Name', 'Mobile', 'DOB', 'DOC', 'Plan / Term', 'PPT', 'Frequency / Mode', 'FUP', 'Basic Premium'].map((label) => <th key={label} className="px-3 py-3 font-black">{label}</th>)}
         </tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}>
           <td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td>
-          <td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.mobile || '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{row.planNumber || '—'} / {row.term || '—'}</td><td className="px-3 py-3">{row.ppt || '—'}</td><td className="px-3 py-3">{row.mode}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td>
+          <td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.mobile || '—'}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{row.planNumber || '—'} / {row.term || '—'}</td><td className="px-3 py-3">{row.ppt || '—'}</td><td className="px-3 py-3">{row.mode}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td>
         </tr>)}</tbody></table></div>
         <p className="mt-2 text-right text-xs text-slate-500">Showing {pageStart + 1}–{Math.min(pageStart + pageRows.length, rows.length)} of {rows.length} valid rows</p>
       </>}
@@ -1496,6 +1499,7 @@ function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): Lap
         term: row.term,
         ppt: row.ppt,
         doc: row.doc,
+        dob: row.dob,
         mode: row.mode,
         nextDue: row.nextDue,
         basicPremium: row.basicPremium,
@@ -1512,6 +1516,7 @@ function parseLapsedImportRows(sourceRows: unknown[][], sourceText: string): Lap
     term: row.term,
     ppt: row.ppt,
     doc: row.doc,
+    dob: row.dob,
     mode: row.mode,
     nextDue: row.nextDue,
     basicPremium: row.basicPremium,
@@ -1625,7 +1630,7 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
       {summary.invalidRows.length > 0 && <details className="mt-3 rounded-2xl border border-red-200 bg-red-50 p-4"><summary className="cursor-pointer text-sm font-black text-red-700">Invalid rows ({summary.invalidRows.length})</summary><div className="mt-3 max-h-40 space-y-2 overflow-y-auto">{summary.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-red-700">{row}</p>)}</div></details>}
       <div className="mt-6 flex justify-end"><button onClick={onClose} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-6 py-3 text-sm font-black text-white hover:bg-[#1E3A8A]">Done</button></div>
     </> : <>
-      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy Number and Policyholder Name are required. Plan, DOC, FUP, Mode, InstPrem, and Branch are optional. DOB and Mobile are not imported and stay blank.</p></div>
+      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy Number and Policyholder Name are required. Plan, DOC, FUP, Mode, InstPrem, Branch, and DOB are optional. DOB is imported when a recognized DOB column is present.</p></div>
       <label className={`mt-5 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-6 text-sm font-black text-[#003399] transition hover:bg-blue-50 ${busy ? 'pointer-events-none opacity-60' : ''}`}><UploadCloud size={20} />{fileName || 'Choose import file'}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf" onChange={handleFile} disabled={busy} className="hidden" /></label>
       {phase === 'parsing' && <ImportProgress progress={progress} label="Reading import file..." />}
       {phase === 'importing' && <ImportProgress progress={progress} label={`Importing policies... ${progressCount} / ${progressTotal}`} />}
@@ -1642,7 +1647,7 @@ function PolicyImportModal({ onClose, onImport }: { onClose: () => void; onImpor
           </div>
           {!!selectedRows.length && <button type="button" onClick={removeSelectedRows} disabled={busy} className="inline-flex h-10 items-center justify-center rounded-xl border-2 border-red-600 bg-red-600 px-4 text-xs font-black text-white transition hover:bg-red-700 disabled:opacity-50">Remove Selected ({selectedRows.length})</button>}
         </div>
-        <div className="mt-3 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[820px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={isPageSelected} onChange={togglePageSelection} disabled={busy || !pageIndices.length} className="h-4 w-4 accent-[#003399]" />Select Page</label></th><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}><td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div>
+        <div className="mt-3 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[900px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={isPageSelected} onChange={togglePageSelection} disabled={busy || !pageIndices.length} className="h-4 w-4 accent-[#003399]" />Select Page</label></th><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">DOB</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}><td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div>
         <p className="mt-2 text-right text-xs text-slate-500">Showing {pageRows.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageRows.length, batch.rows.length)} of {batch.rows.length} valid rows</p>
       </>}
       <ModalActions onClose={onClose} primary={phase === 'importing' ? 'Importing...' : `Import ${batch?.rows.length || ''} Policies`} onPrimary={() => void startImport()} disabled={busy || !batch || total === 0} />
@@ -1696,12 +1701,13 @@ function parseDelimitedText(text: string): PolicyImportBatch {
   if (headerIndex < 0) return parseLicDueListText(source, branchCode);
   const headerLine = lines[headerIndex];
   const normalizedHeader = normalizeHeader(headerLine);
-  if (/(?:sno|serialnumber)/.test(normalizedHeader) && /plntm/.test(normalizedHeader) && /instprem/.test(normalizedHeader)
-    && !/(?:estimatedcommission|estcomm|commission)/.test(normalizedHeader)) {
-    return parseLicDueListText(source, branchCode);
-  }
   const delimiter = detectDelimiter(headerLine);
   const headers = splitDelimitedLine(headerLine, delimiter).map(normalizeHeader);
+  if (/(?:sno|serialnumber)/.test(normalizedHeader) && /plntm/.test(normalizedHeader) && /instprem/.test(normalizedHeader)
+    && !/(?:estimatedcommission|estcomm|commission)/.test(normalizedHeader)
+    && !headers.some((header) => dobHeaderAliases.includes(header))) {
+    return parseLicDueListText(source, branchCode);
+  }
   const rows = lines.slice(headerIndex + 1).filter((line) => !isSummaryOrHeader(line)).map((line) => {
     const values = splitDelimitedLine(line, delimiter);
     const record: Record<string, unknown> = {};
@@ -1712,6 +1718,8 @@ function parseDelimitedText(text: string): PolicyImportBatch {
 }
 
 function normalizeHeader(value: string) { return value.toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+const dobHeaderAliases = ['dob', 'dateofbirth', 'birthdate', 'datebirth', 'bday', 'birthday'];
 
 function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
   const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
@@ -1725,6 +1733,15 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
       const index = headers.indexOf(name);
       const value = index < 0 ? '' : String(values[index] ?? '').trim();
       if (value) return value;
+    }
+    return '';
+  };
+  const dateAt = (values: unknown[], ...names: string[]) => {
+    for (const name of names) {
+      const index = headers.indexOf(name);
+      if (index < 0) continue;
+      const date = normalizeImportDate(values[index]);
+      if (date) return date;
     }
     return '';
   };
@@ -1751,6 +1768,7 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
       state: textAt(values, 'billingstate', 'state'),
       pinCode: textAt(values, 'billingpincode', 'pincode').replace(/\.0+$/, ''),
       country: textAt(values, 'billingcountry', 'country'),
+      dob: dateAt(values, ...dobHeaderAliases),
     });
   });
   return { rows, skippedCloth, skippedInvalid };
@@ -1777,6 +1795,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
         state: row.state || existing.state || '',
         pinCode: row.pinCode || existing.pinCode || '',
         country: row.country || existing.country || 'India',
+        dob: row.dob || existing.dob || '',
       };
       updated += 1;
       return;
@@ -1792,6 +1811,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
       tehsil: row.city,
       pinCode: row.pinCode,
       country: row.country || 'India',
+      dob: row.dob,
       policies: [],
       transactions: [],
     });
@@ -1860,6 +1880,10 @@ function normalizeImportDate(value: unknown) {
   return '';
 }
 
+function findLabeledDob(value: string) {
+  return /(?:date\s*of\s*birth|birth\s*date|date\s*birth|birthday|bday|dob)\s*[:=|]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{1,2}-\d{1,2})/i.exec(value);
+}
+
 function normalizeFupDate(value: unknown, doc: string) {
   const date = String(value ?? '').trim();
   const monthYear = date.match(/^(\d{1,2})[./-](\d{4})$/);
@@ -1916,7 +1940,7 @@ function toImportRow(record: Record<string, unknown>, mainPolicyImport = false):
     nextDue: normalizeFupDate(fupValue, doc),
     mode: normalizePolicyMode(text(['mode', 'frequency', 'paymentmode', 'mod'])) || 'YLY',
     basicPremium: normalizeImportAmount(String(premiumEntry?.[1] ?? '').trim()),
-    dob: '',
+    dob: normalizeImportDate(valueFor(dobHeaderAliases)),
     mobile: '',
     branchCode: '',
   };
@@ -2001,7 +2025,9 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   if (/\d/.test(raw[policyMatch.index - 1] || '') || /\d/.test(raw[policyMatch.index + policyMatch[0].length] || '')) return null;
   const number = policyMatch[0];
   const afterNumber = raw.slice(policyMatch.index + number.length);
-  const fullDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g)];
+  const dobMatch = findLabeledDob(afterNumber);
+  const fullDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g)]
+    .filter((date) => !dobMatch || date.index! < dobMatch.index! || date.index! >= dobMatch.index! + dobMatch[0].length);
   const monthYearDates = [...afterNumber.matchAll(/\b\d{1,2}[./-]\d{4}\b/g)].filter((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
   const planMatches = [...afterNumber.matchAll(/\b(\d{2,4})\s*\/\s*(\d{1,2})\b/g)];
   const planMatch = planMatches.find((candidate) => !fullDates.some((date) => candidate.index! >= date.index! && candidate.index! < date.index! + date[0].length));
@@ -2046,7 +2072,7 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
     nextDue,
     mode: normalizePolicyMode(modeValue) || 'YLY',
     basicPremium: premium,
-    dob: '',
+    dob: normalizeImportDate(dobMatch?.[1]),
     mobile: extractIndianMobile(afterNumber, [number]),
     branchCode: '',
   };
@@ -2067,7 +2093,9 @@ function parsePremduePdfText(text: string): PolicyImportBatch | null {
     const start = (match.index ?? 0) + number.length;
     const end = policyMatches[index + 1]?.index ?? content.length;
     const chunk = content.slice(start, end);
-    const docMatch = /\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/.exec(chunk);
+    const dobMatch = findLabeledDob(chunk);
+    const docMatch = [...chunk.matchAll(/\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/g)]
+      .find((date) => !dobMatch || date.index! < dobMatch.index! || date.index! >= dobMatch.index! + dobMatch[0].length);
     const modeMatch = /\b(?:Yly|Hly|Qly|Mly)\b/i.exec(chunk);
     const planStart = docMatch?.index !== undefined ? docMatch.index + docMatch[0].length : 0;
     const planEnd = modeMatch?.index ?? chunk.length;
@@ -2097,7 +2125,7 @@ function parsePremduePdfText(text: string): PolicyImportBatch | null {
       nextDue: fupMatch ? normalizeFupDate(fupMatch[0], doc) : '',
       mode: normalizePolicyMode(modeMatch?.[0] || '') || 'YLY',
       basicPremium: normalizeImportAmount(premiumMatch?.[0] || ''),
-      dob: '',
+      dob: normalizeImportDate(dobMatch?.[1]),
       mobile: '',
       branchCode: '',
     });
@@ -2142,6 +2170,13 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
     reportProgress(pageNumber, document.numPages);
   }
   const text = pages.join('\n');
+  const hasDobColumnHeader = text.split('\n').some((line) => {
+    const headers = splitDelimitedLine(line, detectDelimiter(line)).map(normalizeHeader);
+    return headers.some((header) => ['policyno', 'policynumber'].includes(header))
+      && headers.some((header) => /nameofassured|holdername|policyholder|assuredname/.test(header))
+      && headers.some((header) => dobHeaderAliases.includes(header));
+  });
+  if (hasDobColumnHeader) return parseDelimitedText(text);
   return parsePremduePdfText(text) ?? parseDelimitedText(text);
 }
 

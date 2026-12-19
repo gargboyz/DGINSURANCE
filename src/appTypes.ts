@@ -110,6 +110,7 @@ export type Customer = {
   pinCode?: string;
   country?: string;
   email?: string;
+  dob?: string;
   profilePhoto?: string;
   documents?: CustomerDocument[];
   policies: Policy[];
