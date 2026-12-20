@@ -248,11 +248,14 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
   const linkedFamily = customers?.find((candidate) => !candidate.accountHidden
     && candidate.policies.some((candidatePolicy) => candidatePolicy.number.trim() === targetPolicyNumber))
     ?? (!customer.accountHidden && customer.policies.some((candidatePolicy) => candidatePolicy.number.trim() === targetPolicyNumber) ? customer : undefined);
-  const addressLines = linkedFamily
-    ? [linkedFamily.address, linkedFamily.district, linkedFamily.state, linkedFamily.pinCode, linkedFamily.country]
-        .map((value) => value?.trim())
-        .filter((value): value is string => Boolean(value))
-    : [];
+  const streetAndDistrict = [linkedFamily?.address, linkedFamily?.district]
+    .map((value) => value?.trim())
+    .filter(Boolean)
+    .join(', ');
+  const regionLine = [linkedFamily?.state, linkedFamily?.pinCode, linkedFamily?.country]
+    .map((value) => value?.trim())
+    .filter(Boolean)
+    .join(', ');
   const policyMobile = policy.mobile?.trim() || '';
   const familyMobile = linkedFamily?.phone?.trim() || '';
   const receiptMobile = policyMobile.replace(/\D/g, '').length >= 5
@@ -334,11 +337,22 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
       <p className="mt-3 text-[9px]">No GST has been applied on payments under this receipt.</p>
       <p className="mt-2 text-center text-[10px] font-black uppercase">{amountInWords(total)}</p>
 
-      <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
+     <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
         <div className="space-y-1 break-words">
           <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : holder}</p>
           {!combined && <p className="lic-customer-details">{relationLabel(customer.relation)}</p>}
-          {!combined && <p className="lic-customer-details">{addressLines.length ? addressLines.map((line, index) => <span key={`${line}-${index}`}>{line}{index < addressLines.length - 1 && <br />}</span>) : '—'}</p>}
+          {!combined && (
+            <div className="lic-customer-details">
+              {streetAndDistrict || regionLine ? (
+                <>
+                  {streetAndDistrict && <p className="line-clamp-2 break-words">{streetAndDistrict}</p>}
+                  {regionLine && <p>{regionLine}</p>}
+                </>
+              ) : (
+                <p>—</p>
+              )}
+            </div>
+          )}
           {!combined && <p className="lic-customer-details">Mobile : {maskMobile(receiptMobile)}</p>}
           {!combined && <p className="lic-customer-details">Email : {receiptEmail}</p>}
           {combined && <p className="lic-customer-details">Policyholder details are listed in the receipt rows above.</p>}
