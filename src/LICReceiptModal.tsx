@@ -322,7 +322,7 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
             const rowPlan = rowPolicy.planNumber || rowPolicy.plan.match(/\d{3,}/)?.[0] || '—';
             return <tr key={`${entry.customer.id}-${rowTransaction.id}-${index}`}>
               <td className="border border-slate-700 p-1"><b>{rowPolicy.number}</b><br />{rowHolder}</td>
-              <td className="border border-slate-700 p-1">{rowPlan} / {rowPolicy.ppt ?? '---'} / {rowPolicy.term || '---'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
+              <td className="border border-slate-700 p-1">{rowPlan} / {rowPolicy.ppt ?? '---'}/{rowPolicy.term || '---'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
               <td className="border border-slate-700 p-1">{currency(rowBasic)}<br />{modeCodes[rowPolicy.mode] || rowPolicy.mode || '—'}<br />{rowPolicy.sumAssured === undefined ? '—' : currency(rowPolicy.sumAssured)}</td>
               <td className="border border-slate-700 p-1">{rowInstallments}<br />{monthYear(rowTransaction.dueFrom || rowPolicy.nextDue)}<br />{monthYear(rowTransaction.dueTo || rowTransaction.updatedFup || rowPolicy.nextDue)}</td>
               <td className="border border-slate-700 p-1">{currency(rowBasic * rowInstallments)}<br />{currency(rowTransaction.lateFee ?? 0)}<br />{currency((rowTransaction.extraCharges ?? 0) + (rowTransaction.taxGst ?? 0))}</td>
