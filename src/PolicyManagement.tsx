@@ -716,7 +716,11 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     const byNumber = new Map<string, PolicyRecord>();
     records.forEach((record) => {
       const current = byNumber.get(record.policy.number);
-      if (!current || current.customer.id.startsWith('family-') && !record.customer.id.startsWith('family-')) byNumber.set(record.policy.number, record);
+      const isVisibleFamily = !record.customer.accountHidden;
+      const currentIsVisibleFamily = current ? !current.customer.accountHidden : false;
+      if (!current || (!currentIsVisibleFamily && isVisibleFamily)) {
+        byNumber.set(record.policy.number, record);
+      }
     });
     return [...byNumber.values()];
   }, [customers]);

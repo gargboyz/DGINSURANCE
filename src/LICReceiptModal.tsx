@@ -160,6 +160,8 @@ function normalizeReceiptEntry(entry: Partial<LICReceiptEntry> | null | undefine
       state: safeText(sourceCustomer?.state),
       tehsil: safeText(sourceCustomer?.tehsil),
       pinCode: safeText(sourceCustomer?.pinCode),
+      country: safeOptionalText(sourceCustomer?.country),
+      accountHidden: Boolean(sourceCustomer?.accountHidden),
       email: safeOptionalText(sourceCustomer?.email),
       policies: Array.isArray(sourceCustomer?.policies) ? sourceCustomer.policies : [],
       transactions: Array.isArray(sourceCustomer?.transactions) ? sourceCustomer.transactions : [],
@@ -176,6 +178,8 @@ function normalizeReceiptEntry(entry: Partial<LICReceiptEntry> | null | undefine
       term: safeOptionalNumber(sourcePolicy?.term),
       ppt: safeOptionalNumber(sourcePolicy?.ppt),
       sumAssured: safeOptionalNumber(sourcePolicy?.sumAssured),
+      mobile: safeOptionalText(sourcePolicy?.mobile),
+      email: safeOptionalText(sourcePolicy?.email),
     },
     transaction: {
       id: safeText(sourceTransaction?.id, '—'),
@@ -240,9 +244,10 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
   const paymentTime = paymentStamp(transaction);
   const acknowledgementDateText = acknowledgementDate(transaction.date);
   const acknowledgementTime = paymentTime.match(/\(([^)]+)\)/)?.[1] || '00:00:00';
+  const targetPolicyNumber = policy.number.trim();
   const linkedFamily = customers?.find((candidate) => !candidate.accountHidden
-    && candidate.policies.some((candidatePolicy) => candidatePolicy.number === policy.number))
-    ?? (!customer.accountHidden && customer.policies.some((candidatePolicy) => candidatePolicy.number === policy.number) ? customer : undefined);
+    && candidate.policies.some((candidatePolicy) => candidatePolicy.number.trim() === targetPolicyNumber))
+    ?? (!customer.accountHidden && customer.policies.some((candidatePolicy) => candidatePolicy.number.trim() === targetPolicyNumber) ? customer : undefined);
   const addressLines = linkedFamily
     ? [linkedFamily.address, linkedFamily.district, linkedFamily.state, linkedFamily.pinCode, linkedFamily.country]
         .map((value) => value?.trim())
