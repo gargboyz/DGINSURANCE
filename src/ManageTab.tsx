@@ -374,7 +374,7 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
     <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
       {records.map(({ customer, transaction }) => <article key={`${customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div><p className="text-sm font-black text-slate-900">Policy {transaction.policyNumber} · {customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName || customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Transaction ID: {transaction.transactionId || '—'}</p></div>
-        <div className="flex items-center justify-between gap-4"><strong className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong><button onClick={() => setReceiptPreview({ entries: [receiptEntry({ customer, transaction })], layout: 'single' })} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white">View / Print Receipt</button></div>
+        <div className="flex items-center justify-between gap-4"><strong className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong><button onClick={() => setReceiptPreview({ entries: [receiptEntry({ customer, transaction })], layout: 'single' })} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white">View Receipt</button></div>
       </article>)}
       {!records.length && <p className="py-10 text-center text-sm text-slate-500">No LIC Pay-Out receipts match this search.</p>}
     </div>

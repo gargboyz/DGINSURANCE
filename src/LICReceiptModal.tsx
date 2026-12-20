@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { Download, Printer, X } from 'lucide-react';
 import { defaultAdvisorSettings, formatCustomerAddress, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
@@ -25,6 +27,13 @@ type Props = {
 const modeCodes: Record<string, string> = { Yearly: 'YLY', 'Half-yearly': 'HLY', Quarterly: 'QLY', Monthly: 'MLY' };
 const currency = formatAmount;
 
+const blobToBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+  reader.onerror = () => reject(reader.error ?? new Error('The PDF could not be read.'));
+  reader.readAsDataURL(blob);
+});
+
 function dateParts(value: string) {
   const [year, month, day] = value.slice(0, 10).split('-');
   return year && month && day ? { year, month, day } : null;
@@ -36,6 +45,7 @@ function dateDisplay(value: string) {
 }
 
 function acknowledgementDate(value: string) {
+  if (!value || !/^(\d{4})-(\d{2})-(\d{2})/.test(value)) return '—';
   const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (match) {
     const [, yearText, monthText, dayText] = match;
@@ -49,10 +59,7 @@ function acknowledgementDate(value: string) {
       return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(date);
     }
   }
-  const display = dateDisplay(value);
-  return display === '—'
-    ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }).format(new Date())
-    : display;
+  return dateDisplay(value);
 }
 
 function monthYear(value: string) {
@@ -332,7 +339,8 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
 }
 
 export function LICReceiptModal({ customer, policy, transaction, entries: providedEntries, layout = 'single', onClose, settings = defaultAdvisorSettings }: Props) {
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const [downloadMessage, setDownloadMessage] = useState('');
   const rawEntries: Array<Partial<LICReceiptEntry> | null | undefined> = Array.isArray(providedEntries) && providedEntries.length
@@ -354,7 +362,10 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
   const createReceiptPdf = async () => {
     let captureRoot: HTMLDivElement | null = null;
     try {
-      await document.fonts?.ready;
+      await Promise.race([
+        document.fonts?.ready ?? Promise.resolve(),
+        new Promise((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
       const { default: html2canvas } = await import('html2canvas');
       const { jsPDF } = await import('jspdf');
       const receiptPages = Array.from(document.querySelectorAll<HTMLElement>('#lic-print-portal .lic-receipt-print'));
@@ -376,7 +387,10 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         capturePage.style.margin = '0';
         captureRoot.replaceChildren(capturePage);
         const images = Array.from(capturePage.querySelectorAll('img'));
-        await Promise.all(images.map((image) => image.decode().catch(() => undefined)));
+        await Promise.race([
+          Promise.all(images.map((image) => image.decode().catch(() => undefined))),
+          new Promise((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
         const canvas = await html2canvas(capturePage, {
           scale: 2,
           useCORS: true,
@@ -444,7 +458,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
   };
 
   const downloadPdf = async () => {
-    setIsDownloading(true);
+    setIsDownloadingPdf(true);
     setDownloadError('');
     setDownloadMessage('');
     let generatedPdf: Awaited<ReturnType<typeof createReceiptPdf>> | null = null;
@@ -453,24 +467,19 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       const { pdf, filename } = generatedPdf;
       const blob = pdf.output('blob');
       if (Capacitor.isNativePlatform()) {
-        const file = new File([blob], filename, { type: 'application/pdf' });
-        if (canSharePdfFile(file)) {
-          await navigator.share({ files: [file], title: modalTitle });
-          setDownloadMessage(`Receipt PDF ready: ${filename}`);
-          return;
-        }
+        const base64 = await blobToBase64(blob);
+        const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
+        await Share.share({ title: 'View Receipt PDF', text: filename, files: [saved.uri], dialogTitle: 'View or share receipt PDF' });
+        setDownloadMessage(`Receipt PDF saved and opened: ${filename}`);
+        return;
       }
       triggerPdfDownload(pdf, blob, filename);
     } catch (error) {
       if (isAbortError(error)) return;
       console.error('Unable to prepare or download receipt PDF.', error);
-      if (generatedPdf) {
-        triggerPdfDownload(generatedPdf.pdf, generatedPdf.pdf.output('blob'), generatedPdf.filename);
-      } else {
-        setDownloadError('The PDF could not be generated. Try Print and choose Save as PDF.');
-      }
+      setDownloadError('Saving the receipt PDF failed. Please check device storage and try again.');
     } finally {
-      setIsDownloading(false);
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -483,7 +492,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       return;
     }
 
-    setIsDownloading(true);
+    setIsPrinting(true);
     setDownloadError('');
     setDownloadMessage('');
     let generatedPdf: Awaited<ReturnType<typeof createReceiptPdf>> | null = null;
@@ -491,24 +500,21 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       generatedPdf = await createReceiptPdf();
       const { pdf, filename } = generatedPdf;
       const blob = pdf.output('blob');
-      const file = new File([blob], filename, { type: 'application/pdf' });
-      if (canSharePdfFile(file)) {
-        await navigator.share({ files: [file], title: modalTitle });
+      if (Capacitor.isNativePlatform()) {
+        const base64 = await blobToBase64(blob);
+        const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
+        await Share.share({ title: 'Print Receipt PDF', text: filename, files: [saved.uri], dialogTitle: 'Choose printer or print app' });
         setDownloadMessage(`Receipt PDF ready to print or save: ${filename}`);
-      } else {
-        triggerPdfDownload(pdf, blob, filename);
+        return;
       }
+      triggerPdfDownload(pdf, blob, filename);
     } catch (error) {
       if (isAbortError(error)) return;
       console.error('Unable to share or download receipt PDF.', error);
-      if (generatedPdf) {
-        triggerPdfDownload(generatedPdf.pdf, generatedPdf.pdf.output('blob'), generatedPdf.filename);
-      } else {
-        setDownloadError('The PDF could not be generated. Opening the print dialog instead.');
-        window.print();
-      }
+      setDownloadError('The receipt could not be opened for printing or sharing.');
+      window.print();
     } finally {
-      setIsDownloading(false);
+      setIsPrinting(false);
     }
   };
 
@@ -518,8 +524,8 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         <div className="lic-modal-actions flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
           <div><p className="text-sm font-black text-[#003399]">{modalTitle}</p><p className="text-xs text-slate-500">Print or download the receipt{layout === 'separate' ? 's' : ''}.</p></div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => void printReceipt()} disabled={isDownloading} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Printer size={15} />Print</button>
-            <button type="button" onClick={() => void downloadPdf()} disabled={isDownloading} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Download size={15} />{isDownloading ? 'Preparing PDF…' : 'Download PDF'}</button>
+            <button type="button" onClick={() => void printReceipt()} disabled={isPrinting} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Printer size={15} />{isPrinting ? 'Preparing Print…' : 'Print'}</button>
+            <button type="button" onClick={() => void downloadPdf()} disabled={isDownloadingPdf} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Download size={15} />{isDownloadingPdf ? 'Preparing PDF…' : 'Download PDF'}</button>
             <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
           </div>
           {downloadError && <p role="alert" className="w-full text-xs font-bold text-red-600">{downloadError}</p>}

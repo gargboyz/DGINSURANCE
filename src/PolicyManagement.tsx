@@ -576,71 +576,19 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
   const [amountError, setAmountError] = useState('');
   const [contactError, setContactError] = useState('');
-  const [postOfficeMatches, setPostOfficeMatches] = useState<PostOffice[]>([]);
-  const [postOfficeError, setPostOfficeError] = useState('');
   const [pinCodeError, setPinCodeError] = useState('');
-  const [pinLookupQuery, setPinLookupQuery] = useState('');
-  const [addressLookupQuery, setAddressLookupQuery] = useState('');
   const available = customers.flatMap((item) => item.policies.map((policy) => ({ customer: item, policy }))).filter(({ customer: item, policy }) => item.id !== customer?.id && (!mergeSearch.trim() || `${item.name} ${policyText(policy)}`.toLowerCase().includes(mergeSearch.trim().toLowerCase())));
   const update = (key: keyof Omit<FamilyForm, 'policies'>, value: string) => {
     setForm((current) => {
       const next = { ...current, [key]: value };
-      if (key === 'state') Object.assign(next, { district: '', tehsil: '', pinCode: '' });
-      if (key === 'district') Object.assign(next, { tehsil: '', pinCode: '' });
-      if (key === 'tehsil') Object.assign(next, { pinCode: '' });
+      if (key === 'state') Object.assign(next, { district: '' });
       return next;
     });
-    if (key === 'state' || key === 'district' || key === 'tehsil') setAddressLookupQuery(value);
   };
   const updatePolicy = (index: number, key: keyof PolicyDraft, value: string) => {
     setAmountError('');
     setForm((current) => ({ ...current, policies: current.policies.map((policy, itemIndex) => itemIndex === index ? updateDraft(policy, key, value) : policy) }));
   };
-  useEffect(() => {
-    const query = addressLookupQuery.trim();
-    if (query.length < 3) {
-      setPostOfficeMatches([]);
-      setPostOfficeError('');
-      return;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      try {
-        const response = await fetch(`https://api.postalpincode.in/postoffice/${encodeURIComponent(query)}`, { signal: controller.signal });
-        if (!response.ok) throw new Error(`India Post lookup failed (${response.status}).`);
-        const offices = parsePostOfficeResponse(await response.json());
-        setPostOfficeMatches(offices);
-        setPostOfficeError(offices.length ? '' : 'No India Post matches. You can enter the address manually.');
-      } catch (reason) {
-        if (reason instanceof Error && reason.name === 'AbortError') return;
-        setPostOfficeError('India Post lookup is unavailable. You can enter the address manually.');
-      }
-    }, 350);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [addressLookupQuery]);
-  useEffect(() => {
-    if (!/^\d{6}$/.test(pinLookupQuery)) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      try {
-        const response = await fetch(`https://api.postalpincode.in/pincode/${pinLookupQuery}`, { signal: controller.signal });
-        if (!response.ok) throw new Error(`India Post PIN lookup failed (${response.status}).`);
-        const offices = parsePostOfficeResponse(await response.json());
-        const office = offices[0];
-        if (!office) {
-          setPinCodeError(`No post office matches PIN code ${pinLookupQuery}.`);
-          return;
-        }
-        setForm((current) => ({ ...current, state: office.state, district: office.district, tehsil: office.block || office.name, country: 'India' }));
-        setPinCodeError('');
-        setPostOfficeError('');
-      } catch (reason) {
-        if (reason instanceof Error && reason.name === 'AbortError') return;
-        setPinCodeError('India Post PIN lookup is unavailable. You can keep or edit this PIN manually.');
-      }
-    }, 300);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [pinLookupQuery]);
   const pickPhoneContact = async () => {
     setContactError('');
     try {
@@ -671,24 +619,10 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
       setContactError(reason instanceof Error ? `Unable to open contacts: ${reason.message}` : 'Unable to open contacts. Enter the mobile number manually.');
     }
   };
-  const addressSuggestions = [...(form.state.toLowerCase() === 'punjab' ? punjabPostOffices : []), ...postOfficeMatches]
-    .filter((office) => (!form.state || office.state.toLowerCase() === form.state.trim().toLowerCase())
-      && (!form.district || office.district.toLowerCase() === form.district.trim().toLowerCase()));
-  const chooseTehsil = (value: string) => {
-    const office = addressSuggestions.find((item) => item.name.toLowerCase() === value.trim().toLowerCase()
-      || postOfficeOptionValue(item).toLowerCase() === value.trim().toLowerCase());
-    setForm((current) => office
-      ? { ...current, state: office.state, district: office.district, tehsil: office.block || office.name, pinCode: office.pinCode, country: 'India' }
-      : { ...current, tehsil: value, pinCode: '' });
-    setAddressLookupQuery(office?.name || value);
-    setPinLookupQuery('');
-    setPinCodeError('');
-  };
   const changePinCode = (value: string) => {
     const pinCode = value.replace(/\D/g, '').slice(0, 6);
     setForm((current) => ({ ...current, pinCode }));
     setPinCodeError('');
-    setPinLookupQuery(/^\d{6}$/.test(pinCode) ? pinCode : '');
   };
   const save = () => {
     if (!form.name.trim() || (!personalOnly && !form.phone.trim())) return;
@@ -706,14 +640,14 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     onSave(form, mergeNumbers);
   };
   const mergePicker = <>
-    <button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Merge Existing Policies {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>
+    <button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Link Policy {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>
     {mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4">
       <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search by policy number or customer name" aria-label="Search available policies to merge" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div>
       <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under: {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div>
     </div>}
   </>;
   const personalFields = <section>
-    <SectionHeading number="01" title="Family profile details" text="Enter the full postal address. State, district, city / post office, and PIN use live India Post suggestions; all fields remain editable for manual entry." />
+    <SectionHeading number="01" title="Family profile details" text="Enter the family address and postal details manually." />
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field>
       <Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field>
@@ -732,13 +666,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
           <datalist id="india-state-options">{indiaStates.map((state) => <option key={state} value={state} />)}</datalist>
         </label>
         <label className="block text-xs font-bold text-slate-500">District
-          <input list="india-district-options" value={form.district} onChange={(event) => update('district', event.target.value)} placeholder={form.state ? 'Search or enter district' : 'Choose State first'} className="field mt-2" />
-          <datalist id="india-district-options">{[...new Set([...((form.state.toLowerCase() === 'punjab') ? punjabDistricts : []), ...addressSuggestions.map((office) => office.district)])].map((district) => <option key={district} value={district} />)}</datalist>
-        </label>
-        <label className="block text-xs font-bold text-slate-500">Tehsil / City / Post Office
-          <input list="india-post-office-options" value={form.tehsil} onChange={(event) => chooseTehsil(event.target.value)} placeholder={form.district ? 'Search or enter city / post office' : 'Choose District first'} className="field mt-2" />
-          <datalist id="india-post-office-options">{[...new Map(addressSuggestions.map((office) => [`${office.name.toLowerCase()}-${office.pinCode}`, office])).values()].map((office) => <option key={`${office.name}-${office.pinCode}`} value={postOfficeOptionValue(office)}>{office.district}, {office.state}</option>)}</datalist>
-          {postOfficeError && <span role="status" className="mt-1 block text-[11px] font-semibold text-slate-500">{postOfficeError}</span>}
+          <input value={form.district} onChange={(event) => update('district', event.target.value)} placeholder="District" className="field mt-2" />
         </label>
         <label className="block text-xs font-bold text-slate-500">Pincode
           <input value={form.pinCode} onChange={(event) => changePinCode(event.target.value)} inputMode="numeric" maxLength={6} placeholder="6-digit PIN" className="field mt-2" />
@@ -972,6 +900,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
           address: '',
           pinCode: '',
           email: '',
+          accountHidden: true,
           openingBalance: 0,
           policies: [policy],
           transactions: [],
@@ -1077,6 +1006,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
               address: '',
               pinCode: '',
               email: '',
+              accountHidden: true,
               policies: [importedPolicy],
               transactions: [],
             });

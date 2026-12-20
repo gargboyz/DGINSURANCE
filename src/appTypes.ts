@@ -35,6 +35,7 @@ export const defaultAdvisorSettings: AdvisorSettings = {
 export type Transaction = {
   id: string;
   type: TransactionType;
+  ledgerScope?: 'family' | 'policy';
   amount: number;
   date: string;
   remarks: string;
