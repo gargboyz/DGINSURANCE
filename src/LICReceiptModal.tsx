@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
-import { Download, Printer, X } from 'lucide-react';
+import { Download, Share2, X } from 'lucide-react';
 import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
 
@@ -471,7 +471,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       anchor.click();
       anchor.remove();
       anchor = null;
-      const urlToRevoke = objectUrl;
+     const urlToRevoke = objectUrl;
       window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 1000);
       setDownloadMessage(`Download started: ${filename}`);
     } catch (error) {
@@ -483,7 +483,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         setDownloadMessage(`Download started: ${filename}`);
       } catch (fallbackError) {
         console.error('Unable to save receipt PDF with the fallback method.', fallbackError);
-        setDownloadError('The receipt PDF could not be downloaded. Try Print and choose Save as PDF.');
+        setDownloadError('The receipt PDF could not be downloaded. Try Share and save from your PDF viewer.');
       }
     }
   };
@@ -492,58 +492,72 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
     setIsDownloadingPdf(true);
     setDownloadError('');
     setDownloadMessage('');
-    let generatedPdf: Awaited<ReturnType<typeof createReceiptPdf>> | null = null;
     try {
-      generatedPdf = await createReceiptPdf();
-      const { pdf, filename } = generatedPdf;
+      const { pdf, filename } = await createReceiptPdf();
       const blob = pdf.output('blob');
       if (Capacitor.isNativePlatform()) {
         const base64 = await blobToBase64(blob);
-        const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
-        await Share.share({ title: 'View Receipt PDF', text: filename, url: saved.uri, dialogTitle: 'View or share receipt PDF' });
-        setDownloadMessage(`Receipt PDF saved and opened: ${filename}`);
+        const saved = await Filesystem.writeFile({
+          path: filename,
+          data: base64,
+          directory: Directory.Cache,
+        });
+        await Share.share({
+          title: 'View Receipt PDF',
+          text: filename,
+          url: saved.uri,
+          dialogTitle: 'Open in PDF Viewer or save file',
+        });
+        setDownloadMessage(`Receipt PDF ready: ${filename}`);
         return;
       }
       triggerPdfDownload(pdf, blob, filename);
     } catch (error) {
       if (isAbortError(error)) return;
       console.error('Unable to prepare or download receipt PDF.', error);
-      setDownloadError('Saving the receipt PDF failed. Please check device storage and try again.');
+      const reason = error instanceof Error ? error.message : String(error);
+      setDownloadError(`PDF Error: ${reason}`);
     } finally {
       setIsDownloadingPdf(false);
     }
   };
 
-  const printReceipt = async () => {
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-      || (navigator.maxTouchPoints > 1 && window.matchMedia('(max-width: 900px)').matches)
-      || Capacitor.isNativePlatform();
-    if (!isMobile) {
-      window.print();
-      return;
-    }
-
+  const shareReceipt = async () => {
     setIsPrinting(true);
     setDownloadError('');
     setDownloadMessage('');
-    let generatedPdf: Awaited<ReturnType<typeof createReceiptPdf>> | null = null;
     try {
-      generatedPdf = await createReceiptPdf();
-      const { pdf, filename } = generatedPdf;
+      const { pdf, filename } = await createReceiptPdf();
       const blob = pdf.output('blob');
       if (Capacitor.isNativePlatform()) {
         const base64 = await blobToBase64(blob);
-        const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
-        await Share.share({ title: 'Print Receipt PDF', text: filename, url: saved.uri, dialogTitle: 'Choose printer or print app' });
-        setDownloadMessage(`Receipt PDF ready to print or save: ${filename}`);
+        const saved = await Filesystem.writeFile({
+          path: filename,
+          data: base64,
+          directory: Directory.Cache,
+        });
+        await Share.share({
+          title: 'Share Receipt PDF',
+          text: filename,
+          url: saved.uri,
+          dialogTitle: 'Share receipt via WhatsApp, NokoPrint or PDF Viewer',
+        });
+        setDownloadMessage(`Ready to share: ${filename}`);
         return;
+      }
+      if (navigator.share) {
+        const file = new File([blob], filename, { type: 'application/pdf' });
+        if (navigator.canShare?.({ files: [file] })) {
+          await navigator.share({ title: filename, files: [file] });
+          return;
+        }
       }
       triggerPdfDownload(pdf, blob, filename);
     } catch (error) {
       if (isAbortError(error)) return;
-      console.error('Unable to share or download receipt PDF.', error);
-      setDownloadError('The receipt could not be opened for printing or sharing.');
-      window.print();
+      console.error('Unable to share receipt PDF.', error);
+      const reason = error instanceof Error ? error.message : String(error);
+      setDownloadError(`Share failed: ${reason}`);
     } finally {
       setIsPrinting(false);
     }
@@ -555,7 +569,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         <div className="lic-modal-actions flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
           <div><p className="text-sm font-black text-[#003399]">{modalTitle}</p><p className="text-xs text-slate-500">Print or download the receipt{layout === 'separate' ? 's' : ''}.</p></div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => void printReceipt()} disabled={isPrinting} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Printer size={15} />{isPrinting ? 'Preparing Print…' : 'Print'}</button>
+            <button type="button" onClick={() => void shareReceipt()} disabled={isPrinting} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Share2 size={15} />{isPrinting ? 'Preparing…' : 'Share'}</button>
             <button type="button" onClick={() => void downloadPdf()} disabled={isDownloadingPdf} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Download size={15} />{isDownloadingPdf ? 'Preparing PDF…' : 'Download PDF'}</button>
             <button onClick={onClose} aria-label="Close receipt" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={18} /></button>
           </div>
