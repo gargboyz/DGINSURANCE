@@ -359,7 +359,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
       dueTo: installment.dueDate,
       updatedFup: installment.dueDate,
     })} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />
-    {receiptTransaction && <LICReceiptModal customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={manageData.settings} />}
+    {receiptTransaction && <LICReceiptModal customers={[customer]} customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={manageData.settings} />}
   </>;
   if (profilePage === 'indirect') return <PolicyIndirectPage customer={customer} policy={policy} entries={statementEntries} income={indirectIncome} expenses={indirectExpenses} net={indirectNet} manageData={manageData} onBack={backToProfile} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />;
 

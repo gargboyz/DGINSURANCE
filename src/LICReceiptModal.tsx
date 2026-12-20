@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Download, Printer, X } from 'lucide-react';
-import { defaultAdvisorSettings, formatCustomerAddress, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
+import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
 
 export type LICReceiptEntry = {
@@ -19,6 +19,7 @@ type Props = {
   policy?: Policy;
   transaction?: Transaction;
   entries?: LICReceiptEntry[];
+  customers?: Customer[];
   layout?: 'single' | 'combined' | 'separate';
   onClose: () => void;
   settings?: AdvisorSettings;
@@ -29,7 +30,10 @@ const currency = formatAmount;
 
 const blobToBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
-  reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+  reader.onload = () => {
+    const result = String(reader.result);
+    resolve(result.replace(/^data:.*?;base64,/i, ''));
+  };
   reader.onerror = () => reject(reader.error ?? new Error('The PDF could not be read.'));
   reader.readAsDataURL(blob);
 });
@@ -116,7 +120,7 @@ function relationLabel(relation?: string) {
 function maskMobile(phone: string) {
   const allDigits = phone.replace(/\D/g, '');
   const digits = allDigits.length > 10 ? allDigits.slice(-10) : allDigits;
-  if (digits.length < 5) return phone || '—';
+  if (digits.length < 5) return '00******00';
   return `${digits.slice(0, 2)}${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-2)}`;
 }
 
@@ -227,7 +231,7 @@ function ReceiptPreviewFrame({ children }: { children: ReactNode }) {
   </div>;
 }
 
-function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry[]; settings: AdvisorSettings; combined: boolean }) {
+function ReceiptPage({ entries, settings, combined, customers }: { entries: LICReceiptEntry[]; settings: AdvisorSettings; combined: boolean; customers?: Customer[] }) {
   const first = entries[0];
   const { customer, policy, transaction } = first;
   const holder = policy.holderName || customer.name;
@@ -236,7 +240,22 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
   const paymentTime = paymentStamp(transaction);
   const acknowledgementDateText = acknowledgementDate(transaction.date);
   const acknowledgementTime = paymentTime.match(/\(([^)]+)\)/)?.[1] || '00:00:00';
-  const addressLines = formatCustomerAddress(customer);
+  const linkedFamily = customers?.find((candidate) => !candidate.accountHidden
+    && candidate.policies.some((candidatePolicy) => candidatePolicy.number === policy.number))
+    ?? (!customer.accountHidden && customer.policies.some((candidatePolicy) => candidatePolicy.number === policy.number) ? customer : undefined);
+  const addressLines = linkedFamily
+    ? [linkedFamily.address, linkedFamily.district, linkedFamily.state, linkedFamily.pinCode, linkedFamily.country]
+        .map((value) => value?.trim())
+        .filter((value): value is string => Boolean(value))
+    : [];
+  const policyMobile = policy.mobile?.trim() || '';
+  const familyMobile = linkedFamily?.phone?.trim() || '';
+  const receiptMobile = policyMobile.replace(/\D/g, '').length >= 5
+    ? policyMobile
+    : familyMobile.replace(/\D/g, '').length >= 5
+      ? familyMobile
+      : '';
+  const receiptEmail = policy.email?.trim() || linkedFamily?.email?.trim() || 'dginsurance0@gmail.com';
   const distinctHolders = new Set(entries.map((entry) => entry.policy.holderName || entry.customer.name));
   const paymentMethod = combined
     ? new Set(entries.map((entry) => entry.transaction.paymentMethod || 'Payment Gateway')).size === 1
@@ -278,10 +297,10 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
       <table className="lic-receipt-table w-full table-fixed border-collapse">
         <thead><tr className="bg-blue-50 text-[#003399]">
           <th className="w-[16%] border border-slate-700 p-1">Policy No / Name</th>
-          <th className="w-[17%] border border-slate-700 p-1">Plan / PPT / Term / D.O.C. / Agency Code</th>
+          <th className="w-[17%] border border-slate-700 p-1">Table / Term / D.O.C. / Agency Code</th>
           <th className="w-[15%] border border-slate-700 p-1">Inst. Premium / Mode / Sum Assured (₹)</th>
           <th className="w-[12%] border border-slate-700 p-1">No of Inst / Due From / Due To</th>
-          <th className="w-[15%] border border-slate-700 p-1">Premium / Late Fee / Extra / Waived (₹)</th>
+          <th className="w-[15%] border border-slate-700 p-1">Premium / Late Fee / Extra (₹)</th>
           <th className="w-[13%] border border-slate-700 p-1">CGST / SGST / Total Amt (₹)</th>
           <th className="w-[12%] border border-slate-700 p-1">Collecting Branch / Next Due Date</th>
         </tr></thead>
@@ -295,10 +314,10 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
             const rowPlan = rowPolicy.planNumber || rowPolicy.plan.match(/\d{3,}/)?.[0] || '—';
             return <tr key={`${entry.customer.id}-${rowTransaction.id}-${index}`}>
               <td className="border border-slate-700 p-1"><b>{rowPolicy.number}</b><br />{rowHolder}</td>
-              <td className="border border-slate-700 p-1">Plan {rowPlan} / PPT {rowPolicy.ppt ?? '—'} / Term {rowPolicy.term || '—'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
-              <td className="border border-slate-700 p-1">Basic {currency(rowBasic)}<br />{modeCodes[rowPolicy.mode] || rowPolicy.mode || '—'}<br />{rowPolicy.sumAssured === undefined ? '—' : currency(rowPolicy.sumAssured)}</td>
+              <td className="border border-slate-700 p-1">{rowPlan} / {rowPolicy.ppt ?? '---'} / {rowPolicy.term || '---'}<br />{dateDisplay(rowPolicy.doc)}<br />{settings.agentCode}</td>
+              <td className="border border-slate-700 p-1">{currency(rowBasic)}<br />{modeCodes[rowPolicy.mode] || rowPolicy.mode || '—'}<br />{rowPolicy.sumAssured === undefined ? '—' : currency(rowPolicy.sumAssured)}</td>
               <td className="border border-slate-700 p-1">{rowInstallments}<br />{monthYear(rowTransaction.dueFrom || rowPolicy.nextDue)}<br />{monthYear(rowTransaction.dueTo || rowTransaction.updatedFup || rowPolicy.nextDue)}</td>
-              <td className="border border-slate-700 p-1">{currency(rowBasic * rowInstallments)}<br />{currency(rowTransaction.lateFee ?? 0)}<br />{currency((rowTransaction.extraCharges ?? 0) + (rowTransaction.taxGst ?? 0))}<br />{currency(rowTransaction.discountAmount ?? 0)}</td>
+              <td className="border border-slate-700 p-1">{currency(rowBasic * rowInstallments)}<br />{currency(rowTransaction.lateFee ?? 0)}<br />{currency((rowTransaction.extraCharges ?? 0) + (rowTransaction.taxGst ?? 0))}</td>
               <td className="border border-slate-700 p-1">0.00<br />0.00<br /><b>{currency(rowTransaction.amount)}</b></td>
               <td className="border border-slate-700 p-1">{combined && entries.length > 1 ? rowTransaction.collectingBranchCode || settings.defaultCollectingBranchCode : rowTransaction.collectingBranchCode || settings.defaultCollectingBranchCode}<br />{dateDisplay(rowTransaction.updatedFup || rowPolicy.nextDue)}</td>
             </tr>;
@@ -312,11 +331,11 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
 
       <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
         <div className="space-y-1 break-words">
-          <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : customer.name}</p>
+          <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : holder}</p>
           {!combined && <p className="lic-customer-details">{relationLabel(customer.relation)}</p>}
           {!combined && <p className="lic-customer-details">{addressLines.length ? addressLines.map((line, index) => <span key={`${line}-${index}`}>{line}{index < addressLines.length - 1 && <br />}</span>) : '—'}</p>}
-          {!combined && <p className="lic-customer-details">Mobile : {maskMobile(customer.phone)}</p>}
-          {!combined && <p className="lic-customer-details">Email : {customer.email || 'dginsurance0@gmail.com'}</p>}
+          {!combined && <p className="lic-customer-details">Mobile : {maskMobile(receiptMobile)}</p>}
+          {!combined && <p className="lic-customer-details">Email : {receiptEmail}</p>}
           {combined && <p className="lic-customer-details">Policyholder details are listed in the receipt rows above.</p>}
         </div>
         <div className="space-y-1 text-right">
@@ -338,7 +357,7 @@ function ReceiptPage({ entries, settings, combined }: { entries: LICReceiptEntry
   </article>;
 }
 
-export function LICReceiptModal({ customer, policy, transaction, entries: providedEntries, layout = 'single', onClose, settings = defaultAdvisorSettings }: Props) {
+export function LICReceiptModal({ customer, policy, transaction, entries: providedEntries, customers: linkedCustomers, layout = 'single', onClose, settings = defaultAdvisorSettings }: Props) {
   const [isPrinting, setIsPrinting] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [downloadError, setDownloadError] = useState('');
@@ -351,13 +370,6 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
 
   const combined = layout === 'combined';
   const modalTitle = combined ? 'Combined Receipt' : layout === 'separate' ? 'Separate Receipts' : `LIC ${receiptHeading(entries[0].transaction.receiptType)}`;
-
-  const canSharePdfFile = (file: File) => {
-    if (!navigator.share) return false;
-    return navigator.canShare
-      ? navigator.canShare({ files: [file] })
-      : Capacitor.isNativePlatform();
-  };
 
   const createReceiptPdf = async () => {
     let captureRoot: HTMLDivElement | null = null;
@@ -469,7 +481,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       if (Capacitor.isNativePlatform()) {
         const base64 = await blobToBase64(blob);
         const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
-        await Share.share({ title: 'View Receipt PDF', text: filename, files: [saved.uri], dialogTitle: 'View or share receipt PDF' });
+        await Share.share({ title: 'View Receipt PDF', text: filename, url: saved.uri, dialogTitle: 'View or share receipt PDF' });
         setDownloadMessage(`Receipt PDF saved and opened: ${filename}`);
         return;
       }
@@ -503,7 +515,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       if (Capacitor.isNativePlatform()) {
         const base64 = await blobToBase64(blob);
         const saved = await Filesystem.writeFile({ path: filename, data: base64, directory: Directory.Cache });
-        await Share.share({ title: 'Print Receipt PDF', text: filename, files: [saved.uri], dialogTitle: 'Choose printer or print app' });
+        await Share.share({ title: 'Print Receipt PDF', text: filename, url: saved.uri, dialogTitle: 'Choose printer or print app' });
         setDownloadMessage(`Receipt PDF ready to print or save: ${filename}`);
         return;
       }
@@ -533,10 +545,10 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
         </div>
         <div className={`lic-receipt-scroll overflow-auto p-3 sm:p-6 ${layout === 'separate' ? 'lic-separate-receipts' : ''}`}>
           {combined
-            ? <ReceiptPreviewFrame><ReceiptPage entries={entries} settings={settings} combined /></ReceiptPreviewFrame>
+            ? <ReceiptPreviewFrame><ReceiptPage entries={entries} settings={settings} combined customers={linkedCustomers} /></ReceiptPreviewFrame>
             : layout === 'separate'
-              ? entries.map((entry) => <div className="lic-receipt-page" key={`${entry.customer.id}-${entry.transaction.id}`}><ReceiptPreviewFrame><ReceiptPage entries={[entry]} settings={settings} combined={false} /></ReceiptPreviewFrame></div>)
-              : <ReceiptPreviewFrame><ReceiptPage entries={[entries[0]]} settings={settings} combined={false} /></ReceiptPreviewFrame>}
+              ? entries.map((entry) => <div className="lic-receipt-page" key={`${entry.customer.id}-${entry.transaction.id}`}><ReceiptPreviewFrame><ReceiptPage entries={[entry]} settings={settings} combined={false} customers={linkedCustomers} /></ReceiptPreviewFrame></div>)
+              : <ReceiptPreviewFrame><ReceiptPage entries={[entries[0]]} settings={settings} combined={false} customers={linkedCustomers} /></ReceiptPreviewFrame>}
         </div>
       </div>
     </div>

@@ -1358,7 +1358,7 @@ function TransactionHistoryView({ transactions, customers, onBack, receiptSettin
       </article>)}
       {!filteredTransactions.length && <div className="py-10 text-center text-sm font-semibold text-slate-500">No transactions in this date range.</div>}
     </div>
-    {receiptSelection && receiptPolicy && <LICReceiptModal customer={customers.find((customer) => customer.id === receiptSelection.customer.id) ?? receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} settings={receiptSettings} />}
+    {receiptSelection && receiptPolicy && <LICReceiptModal customers={customers} customer={customers.find((customer) => customer.id === receiptSelection.customer.id) ?? receiptSelection.customer} policy={receiptPolicy} transaction={receiptSelection.transaction} onClose={() => setReceiptSelection(null)} settings={receiptSettings} />}
   </section>;
 }
 
@@ -1506,7 +1506,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
       {rows.length > 0 && isFiltered && <div className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-3 text-xs font-black text-slate-500 sm:px-5"><span>Opening balance carried forward</span><span className={openingBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}>{openingBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(openingBalance))}</span></div>}
       {!rows.length && <p className="px-5 py-10 text-center text-sm text-slate-500">No ledger entries recorded for this period.</p>}
     </div>
-    {receiptTransaction && <LICReceiptModal customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
+    {receiptTransaction && <LICReceiptModal customers={[customer]} customer={customer} policy={customer.policies.find((policy) => policy.number === receiptTransaction.policyNumber) ?? { number: receiptTransaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: 0, nextDue: '' }} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={receiptSettings} />}
     {(otherType || editingOther) && <FamilyOtherTransactionModal key={editingOther?.id ?? otherType} customer={customer} type={editingOther?.type ?? otherType!} accounts={accounts} transaction={editingOther ?? undefined} onClose={() => { setOtherType(null); setEditingOther(null); }} onSave={(input) => { const saved = onSaveOther(customer.id, editingOther?.type ?? otherType!, { ...input, existingId: editingOther?.id }); if (saved) { setOtherType(null); setEditingOther(null); } }} />}
   </section>;
 }

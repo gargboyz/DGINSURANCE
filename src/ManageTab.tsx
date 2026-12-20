@@ -403,7 +403,7 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
         </div>}
       </section>
     </div>}
-    {receiptPreview && <LICReceiptModal entries={receiptPreview.entries} layout={receiptPreview.layout} onClose={() => setReceiptPreview(null)} settings={settings} />}
+    {receiptPreview && <LICReceiptModal customers={customers} entries={receiptPreview.entries} layout={receiptPreview.layout} onClose={() => setReceiptPreview(null)} settings={settings} />}
   </section>;
 }
 
