@@ -274,7 +274,7 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
   return <article className="lic-receipt-print bg-white text-[10px] leading-[1.35] text-slate-900 shadow-lg">
     <div className="lic-receipt-main">
       <header className="relative border-b-2 border-[#003399] pb-2 pr-28 text-center text-[#003399]">
-        <img src="/lic-logo.png" alt="LIC Logo" className="absolute right-0 top-0 h-14 w-auto object-contain" />
+        <img src="/lic-logo.png" alt="LIC Logo" loading="eager" decoding="sync" className="absolute right-0 top-0 h-14 w-auto object-contain" />
         <h1 className="pt-1 text-base font-black tracking-wide sm:text-lg">LIFE INSURANCE CORPORATION OF INDIA</h1>
         <p className="mt-1 text-[11px] font-semibold">भारतीय जीवन बीमा निगम | ਭਾਰਤੀ ਜੀਵਨ ਬੀਮਾ ਨਿਗਮ</p>
         <p className="mt-2 text-xs font-black">Agency Code : {settings.agentCode}</p>
@@ -402,7 +402,7 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       const receiptPages = Array.from(document.querySelectorAll<HTMLElement>('#lic-print-portal .lic-receipt-print'));
       if (!receiptPages.length) throw new Error('No receipt pages are available to export.');
 
-      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
       const margin = 6;
       const contentWidth = 210 - margin * 2;
       const contentHeight = 297 - margin * 2;
@@ -445,12 +445,12 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
           const context = slice.getContext('2d');
           if (!context) throw new Error('The receipt image could not be prepared for PDF export.');
           context.drawImage(canvas, 0, offsetY, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
-          pdf.addImage(slice.toDataURL('image/png'), 'PNG', margin, margin, contentWidth, sliceHeight * widthRatio);
+          pdf.addImage(slice.toDataURL('image/jpeg', 0.72), 'JPEG', margin, margin, contentWidth, sliceHeight * widthRatio, undefined, 'FAST');
         }
       }
       const identifier = combined ? 'Combined' : layout === 'separate' ? 'Separate-Receipts' : entries[0].policy.number;
       const safeIdentifier = identifier.replace(/[^a-zA-Z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'Receipt';
-      const filename = `Receipt-${safeIdentifier}-${new Date().toISOString().slice(0, 10)}.pdf`;
+      const filename = `LIC_Receipt_${safeIdentifier}_${new Date().toISOString().slice(0, 10)}.pdf`;
       return { pdf, filename };
     } finally {
       captureRoot?.remove();
@@ -497,18 +497,12 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
       const blob = pdf.output('blob');
       if (Capacitor.isNativePlatform()) {
         const base64 = await blobToBase64(blob);
-        const saved = await Filesystem.writeFile({
+        await Filesystem.writeFile({
           path: filename,
           data: base64,
-          directory: Directory.Cache,
+          directory: Directory.Documents,
         });
-        await Share.share({
-          title: 'View Receipt PDF',
-          text: filename,
-          url: saved.uri,
-          dialogTitle: 'Open in PDF Viewer or save file',
-        });
-        setDownloadMessage(`Receipt PDF ready: ${filename}`);
+        setDownloadMessage(`Receipt PDF saved to Documents: ${filename}`);
         return;
       }
       triggerPdfDownload(pdf, blob, filename);
