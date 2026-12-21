@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Printer, Save, Trash2 } from 'lucide-react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, normalizeRelation, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 import { LICReceiptModal } from '@/LICReceiptModal';
@@ -58,7 +58,7 @@ function isLapsed(policy: Policy) {
   return today > addMonthsPreservingDay(due, 6);
 }
 
-function initialValues(policy?: Policy) {
+function initialValues(policy?: Policy, familyRelation?: string) {
   const doc = policy?.doc || '';
   const term = policy?.term ?? 25;
   const ppt = policy?.ppt ?? 25;
@@ -66,6 +66,7 @@ function initialValues(policy?: Policy) {
   return {
     number: policy?.number || '',
     holderName: policy?.holderName || '',
+    relation: normalizeRelation(policy?.relation ?? familyRelation),
     planNumber: policy?.planNumber || policy?.plan.match(/\d{3,}/)?.[0] || '',
     term: String(term),
     ppt: String(ppt),
@@ -86,7 +87,7 @@ function initialValues(policy?: Policy) {
 
 export function PolicyFormPage({ customers, policy, family, directEntry = false, onCancel, onSave }: PolicyFormProps) {
   const [values, setValues] = useState(() => {
-    const initial = initialValues(policy);
+    const initial = initialValues(policy, family?.relation);
     return directEntry && !initial.servicingBranchCode ? { ...initial, servicingBranchCode: '172' } : initial;
   });
   const [familyId, setFamilyId] = useState(family?.id || '');
@@ -136,6 +137,7 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
       ...(policy ?? { number: '', plan: 'LIC Policy', mode: 'Yearly', doc: '', premium: 0, nextDue: '' }),
       number: values.number.trim(),
       holderName: values.holderName.trim(),
+      relation: policy ? values.relation : undefined,
       planNumber: values.planNumber.trim(),
       plan: values.planNumber.trim() ? `Plan ${values.planNumber.trim()}` : (policy?.plan || 'LIC Policy'),
       mode: values.mode,
@@ -189,6 +191,7 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-xs font-bold text-slate-600">Policy number<input required readOnly={Boolean(policy)} value={values.number} onChange={(event) => update('number', event.target.value)} className={`field mt-2 ${policy ? 'bg-slate-100' : ''}`} /></label>
           <label className="block text-xs font-bold text-slate-600">Policyholder name<input required value={values.holderName} onChange={(event) => update('holderName', event.target.value)} className="field mt-2" /></label>
+          {policy && <label className="block text-xs font-bold text-slate-600">Relation<select value={values.relation} onChange={(event) => update('relation', event.target.value)} className="field mt-2"><option value="">Select Relation</option><option value="W/O">W/O</option><option value="S/O">S/O</option><option value="D/O">D/O</option><option value="C/O">C/O</option></select></label>}
           <label className="block text-xs font-bold text-slate-600">Date of Birth (DOB)<span className="mt-2 flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399]"><input inputMode="numeric" placeholder="DD/MM/YYYY" value={values.dob} onChange={(event) => update('dob', dobInput(event.target.value))} className="min-w-0 flex-1 px-3 text-sm outline-none" /><span className="relative grid w-12 place-items-center border-l border-slate-200 text-[#003399]"><CalendarDays size={18} /><input type="date" aria-label="Choose date of birth" min="1960-01-01" max={`${currentYear}-12-31`} value={parseDob(values.dob)} onChange={(event) => update('dob', isoToDob(event.target.value))} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" /></span></span></label>
           <label className="block text-xs font-bold text-slate-600">Mobile Number<input value={values.mobile} onChange={(event) => update('mobile', event.target.value)} className="field mt-2" /></label>
           {!directEntry && <label className="block text-xs font-bold text-slate-600">Email<input type="email" value={values.email} onChange={(event) => update('email', event.target.value)} className="field mt-2" /></label>}

@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { Download, Share2, X } from 'lucide-react';
-import { defaultAdvisorSettings, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
+import { defaultAdvisorSettings, normalizeRelation, type AdvisorSettings, type Customer, type Policy, type Transaction } from '@/appTypes';
 import { formatAmount } from '@/lib/money';
 
 export type LICReceiptEntry = {
@@ -109,14 +109,6 @@ function amountInWords(value: number) {
   return `${parts.join(' ') || 'ZERO'} RUPEES AND ${numberWordsUnderThousand(paise)} PAISE`;
 }
 
-function relationLabel(relation?: string) {
-  const value = relation?.trim().toUpperCase();
-  if (value === 'W/O' || value === 'WO' || value === 'WIFE OF') return 'W/O';
-  if (value === 'D/O' || value === 'DO' || value === 'DAUGHTER OF') return 'D/O';
-  if (value === 'S/O' || value === 'SO' || value === 'SON OF') return 'S/O';
-  return relation?.trim() || '—';
-}
-
 function maskMobile(phone: string) {
   const allDigits = phone.replace(/\D/g, '');
   const digits = allDigits.length > 10 ? allDigits.slice(-10) : allDigits;
@@ -174,6 +166,7 @@ function normalizeReceiptEntry(entry: Partial<LICReceiptEntry> | null | undefine
       premium: safeNumber(sourcePolicy?.premium),
       nextDue: safeText(sourcePolicy?.nextDue),
       holderName: safeOptionalText(sourcePolicy?.holderName),
+      relation: typeof sourcePolicy?.relation === 'string' ? sourcePolicy.relation : undefined,
       planNumber: safeOptionalText(sourcePolicy?.planNumber),
       term: safeOptionalNumber(sourcePolicy?.term),
       ppt: safeOptionalNumber(sourcePolicy?.ppt),
@@ -248,7 +241,15 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
   const linkedFamily = customers?.find((candidate) => !candidate.accountHidden
     && candidate.policies.some((candidatePolicy) => candidatePolicy.number.trim() === targetPolicyNumber))
     ?? (!customer.accountHidden && customer.policies.some((candidatePolicy) => candidatePolicy.number.trim() === targetPolicyNumber) ? customer : undefined);
-  const streetAndDistrict = [linkedFamily?.address, linkedFamily?.district]
+  const relationShort = normalizeRelation(typeof policy.relation === 'string' ? policy.relation : linkedFamily?.relation);
+  const fullAddress = linkedFamily?.address?.trim() || '';
+  const addressWords = fullAddress.split(/\s+/).filter(Boolean);
+  const firstTwoAddressWords = addressWords.slice(0, 2).join(' ').replace(/,+$/, '');
+  const remainingAddress = addressWords.slice(2).join(' ').replace(/^[,\s]+/, '').trim();
+  const relationAddressLine = relationShort
+    ? [relationShort, firstTwoAddressWords].filter(Boolean).join(' ')
+    : fullAddress;
+  const streetAndDistrict = [relationShort ? remainingAddress : '', linkedFamily?.district]
     .map((value) => value?.trim())
     .filter(Boolean)
     .join(', ');
@@ -340,12 +341,12 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
      <section className="lic-acknowledgement grid grid-cols-2 gap-5 text-[9px]">
         <div className="space-y-1 break-words">
           <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : holder}</p>
-          {!combined && <p className="lic-customer-details">{relationLabel(customer.relation)}</p>}
+          {!combined && <p className="lic-customer-details">{relationAddressLine || '—'}</p>}
           {!combined && (
             <div className="lic-customer-details lic-receipt-address space-y-1 pb-2">
               {streetAndDistrict || regionLine ? (
                 <>
-                  {streetAndDistrict && <p className="lic-receipt-address-line break-words leading-normal">{streetAndDistrict}</p>}
+                  {streetAndDistrict && <p className="lic-receipt-address-line line-clamp-2 break-words leading-normal">{streetAndDistrict}</p>}
                   {regionLine && <p className="lic-receipt-address-line break-words leading-normal">{regionLine}</p>}
                 </>
               ) : (
@@ -442,14 +443,19 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
               address.style.setProperty('padding-bottom', '8px');
             }
             clonedRoot.querySelectorAll<HTMLElement>('.lic-receipt-address-line').forEach((line) => {
-              line.style.setProperty('display', 'block', 'important');
-              line.style.setProperty('overflow', 'visible', 'important');
+              const isClamped = line.classList.contains('line-clamp-2');
+              line.style.setProperty('display', isClamped ? '-webkit-box' : 'block', 'important');
+              line.style.setProperty('overflow', isClamped ? 'hidden' : 'visible', 'important');
               line.style.setProperty('height', 'auto', 'important');
               line.style.setProperty('max-height', 'none', 'important');
               line.style.setProperty('line-height', '1.6');
               line.style.setProperty('padding-top', '2px');
               line.style.setProperty('padding-bottom', '6px');
               line.style.setProperty('margin-bottom', '2px');
+              if (isClamped) {
+                line.style.setProperty('-webkit-box-orient', 'vertical');
+                line.style.setProperty('-webkit-line-clamp', '2');
+              }
             });
           },
         });

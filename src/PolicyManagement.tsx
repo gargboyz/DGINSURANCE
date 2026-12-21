@@ -650,7 +650,6 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     <SectionHeading number="01" title="Family profile details" text="Enter the family address and postal details manually." />
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field>
-      <Field label="Relation"><select value={form.relation} onChange={(event) => update('relation', event.target.value)} className="field"><option value="">Select relation (optional)</option><option value="S/O">S/o</option><option value="W/O">W/o</option><option value="D/O">D/o</option></select></Field>
       <Field label="Date of Birth (DOB)"><input type="date" value={form.dob} onChange={(event) => update('dob', event.target.value)} className="field" /></Field>
       <label className="block text-xs font-bold text-slate-500">Mobile Number
         <span className="mt-2 flex h-12 overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-[#003399] focus-within:ring-4 focus-within:ring-blue-100">

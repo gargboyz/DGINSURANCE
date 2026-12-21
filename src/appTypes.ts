@@ -70,6 +70,7 @@ export type Policy = {
   doc: string;
   premium: number;
   nextDue: string;
+  relation?: string;
   status?: 'Lapsed' | 'Inforce';
   holderName?: string;
   planNumber?: string;
@@ -86,6 +87,15 @@ export type Policy = {
   email?: string;
   customDate?: string;
 };
+
+export function normalizeRelation(value?: string) {
+  const relation = value?.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (relation === 'W/O' || relation === 'WO' || relation === 'WIFE OF') return 'W/O';
+  if (relation === 'S/O' || relation === 'SO' || relation === 'SON OF') return 'S/O';
+  if (relation === 'D/O' || relation === 'DO' || relation === 'DAUGHTER OF') return 'D/O';
+  if (relation === 'C/O' || relation === 'CO' || relation === 'CARE OF') return 'C/O';
+  return '';
+}
 
 export type CustomerDocument = {
   id: string;
