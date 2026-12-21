@@ -1722,13 +1722,14 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
     const existingIndex = next.findIndex((customer) => {
       const customerDigits = customer.phone.replace(/\D/g, '');
       return customer.name.toLowerCase().replace(/\s+/g, ' ').trim() === normalizedName
-        && (!digits || !customerDigits || customerDigits === digits);
+        && digits === customerDigits;
     });
     if (existingIndex >= 0) {
       const existing = next[existingIndex];
       const district = 'district' in row && typeof row.district === 'string' ? row.district : '';
       next[existingIndex] = {
         ...existing,
+        accountHidden: false,
         phone: existing.phone || row.phone,
         address: existing.address || row.address,
         city: existing.city || row.city,
