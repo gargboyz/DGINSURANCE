@@ -1652,15 +1652,15 @@ function parseDelimitedText(text: string): PolicyImportBatch {
 
 function normalizeHeader(value: string) { return value.toLowerCase().replace(/[^a-z0-9]/g, ''); }
 
-const dobHeaderAliases = ['dob', 'dateofbirth', 'birthdate', 'datebirth', 'bday', 'birthday'];
+const dobHeaderAliases = ['dob', 'dateofbirth', 'dateofbirthdob', 'birthdate', 'datebirth', 'bday', 'birthday'];
 
 function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
-  const normalize = (value: unknown) => normalizeHeader(String(value ?? ''));
-  const phoneHeaders = ['phone', 'phonenumber', 'mobilenumber', 'mobile'];
-  const headerIndex = sourceRows.findIndex((row) => row.some((value) => normalize(value) === 'name')
-    && row.some((value) => phoneHeaders.includes(normalize(value))));
+  const phoneHeaders = ['phone', 'phoneno', 'phonenumber', 'mobile', 'mobileno', 'mobilenumber', 'contact', 'contactno', 'contactnumber'];
+  const nameHeaders = ['name', 'mainpartyname', 'partyname', 'customername', 'customer'];
+  const headerIndex = sourceRows.findIndex((row) => row.some((value) => nameHeaders.includes(normalizeHeader(String(value ?? ''))))
+    && row.some((value) => phoneHeaders.includes(normalizeHeader(String(value ?? '')))));
   if (headerIndex < 0) throw new Error('Required Name and Phone / Phone Number / Mobile Number / Mobile headers were not found.');
-  const headers = sourceRows[headerIndex].map((value) => normalize(value));
+  const headers = sourceRows[headerIndex].map((value) => normalizeHeader(String(value ?? '')));
   const textAt = (values: unknown[], ...names: string[]) => {
     for (const name of names) {
       const index = headers.indexOf(name);
@@ -1678,13 +1678,14 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
     }
     return '';
   };
-  const rows: FamilyImportRow[] = [];
+  const rows: (FamilyImportRow & { district: string })[] = [];
   let skippedCloth = 0;
   let skippedInvalid = 0;
   sourceRows.slice(headerIndex + 1).forEach((values) => {
     if (!values.some((value) => String(value ?? '').trim())) return;
-    if (values.some((value) => normalize(value) === 'name') && values.some((value) => phoneHeaders.includes(normalize(value)))) return;
-    const name = textAt(values, 'name');
+    if (values.some((value) => nameHeaders.includes(normalizeHeader(String(value ?? ''))))
+      && values.some((value) => phoneHeaders.includes(normalizeHeader(String(value ?? ''))))) return;
+    const name = textAt(values, ...nameHeaders);
     if (/\bcloth\b/i.test(name)) {
       skippedCloth += 1;
       return;
@@ -1693,14 +1694,18 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
       skippedInvalid += 1;
       return;
     }
+    const addressLines = [textAt(values, 'billingaddress1'), textAt(values, 'billingaddress2')].filter(Boolean);
     rows.push({
       name,
-      phone: textAt(values, 'phone', 'phonenumber', 'mobilenumber', 'mobile'),
-      address: [textAt(values, 'billingaddress1'), textAt(values, 'billingaddress2')].filter(Boolean).join(', '),
-      city: textAt(values, 'billingcity', 'city'),
+      phone: textAt(values, ...phoneHeaders),
+      address: addressLines.length
+        ? addressLines.join(', ')
+        : textAt(values, 'billingaddress', 'fulladdress', 'address'),
+      city: textAt(values, 'billingcity', 'city', 'tehsil', 'village', 'town'),
+      district: textAt(values, 'billingdistrict', 'district', 'billingcity', 'city'),
       state: textAt(values, 'billingstate', 'state'),
-      pinCode: textAt(values, 'billingpincode', 'pincode').replace(/\.0+$/, ''),
-      country: textAt(values, 'billingcountry', 'country'),
+      pinCode: textAt(values, 'billingpincode', 'pincode', 'pin', 'postalcode').replace(/\.0+$/, ''),
+      country: textAt(values, 'billingcountry', 'country') || 'India',
       dob: dateAt(values, ...dobHeaderAliases),
     });
   });
@@ -1714,21 +1719,25 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
   rows.forEach((row, index) => {
     const digits = row.phone.replace(/\D/g, '');
     const normalizedName = row.name.toLowerCase().replace(/\s+/g, ' ').trim();
-    const existingIndex = digits ? next.findIndex((customer) => customer.name.toLowerCase().replace(/\s+/g, ' ').trim() === normalizedName
-      && customer.phone.replace(/\D/g, '') === digits) : -1;
+    const existingIndex = next.findIndex((customer) => {
+      const customerDigits = customer.phone.replace(/\D/g, '');
+      return customer.name.toLowerCase().replace(/\s+/g, ' ').trim() === normalizedName
+        && (!digits || !customerDigits || customerDigits === digits);
+    });
     if (existingIndex >= 0) {
       const existing = next[existingIndex];
+      const district = 'district' in row && typeof row.district === 'string' ? row.district : '';
       next[existingIndex] = {
         ...existing,
-        name: row.name,
-        phone: row.phone || existing.phone,
-        address: row.address || existing.address || '',
-        city: row.city || existing.city,
-        tehsil: row.city || existing.tehsil || '',
-        state: row.state || existing.state || '',
-        pinCode: row.pinCode || existing.pinCode || '',
-        country: row.country || existing.country || 'India',
-        dob: row.dob || existing.dob || '',
+        phone: existing.phone || row.phone,
+        address: existing.address || row.address,
+        city: existing.city || row.city,
+        tehsil: existing.tehsil || row.city,
+        district: existing.district || district,
+        state: existing.state || row.state,
+        pinCode: existing.pinCode || row.pinCode,
+        country: existing.country || row.country,
+        dob: existing.dob || row.dob,
       };
       updated += 1;
       return;
@@ -1739,7 +1748,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
       phone: row.phone,
       city: row.city,
       address: row.address,
-      district: '',
+      district: 'district' in row && typeof row.district === 'string' ? row.district : '',
       state: row.state,
       tehsil: row.city,
       pinCode: row.pinCode,
