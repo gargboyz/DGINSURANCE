@@ -342,14 +342,14 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
           <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : holder}</p>
           {!combined && <p className="lic-customer-details">{relationLabel(customer.relation)}</p>}
           {!combined && (
-            <div className="lic-customer-details">
+            <div className="lic-customer-details space-y-1 pb-2">
               {streetAndDistrict || regionLine ? (
                 <>
-                  {streetAndDistrict && <p className="line-clamp-2 break-words">{streetAndDistrict}</p>}
-                  {regionLine && <p>{regionLine}</p>}
+                  {streetAndDistrict && <p className="break-words leading-normal">{streetAndDistrict}</p>}
+                  {regionLine && <p className="break-words leading-normal">{regionLine}</p>}
                 </>
               ) : (
-                <p>—</p>
+                <p className="leading-normal">—</p>
               )}
             </div>
           )}
