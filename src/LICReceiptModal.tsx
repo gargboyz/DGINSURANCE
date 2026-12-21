@@ -342,14 +342,14 @@ function ReceiptPage({ entries, settings, combined, customers }: { entries: LICR
           <p className="lic-customer-name">{combined && distinctHolders.size > 1 ? `${distinctHolders.size} Selected Policyholders` : holder}</p>
           {!combined && <p className="lic-customer-details">{relationLabel(customer.relation)}</p>}
           {!combined && (
-            <div className="lic-customer-details space-y-1 pb-2">
+            <div className="lic-customer-details lic-receipt-address space-y-1 pb-2">
               {streetAndDistrict || regionLine ? (
                 <>
-                  {streetAndDistrict && <p className="break-words leading-normal">{streetAndDistrict}</p>}
-                  {regionLine && <p className="break-words leading-normal">{regionLine}</p>}
+                  {streetAndDistrict && <p className="lic-receipt-address-line break-words leading-normal">{streetAndDistrict}</p>}
+                  {regionLine && <p className="lic-receipt-address-line break-words leading-normal">{regionLine}</p>}
                 </>
               ) : (
-                <p className="leading-normal">—</p>
+                <p className="lic-receipt-address-line leading-normal">—</p>
               )}
             </div>
           )}
@@ -430,7 +430,27 @@ export function LICReceiptModal({ customer, policy, transaction, entries: provid
           windowWidth: 1024,
           onclone: (clonedDocument) => {
             const clonedRoot = clonedDocument.getElementById('lic-receipt-capture-root');
-            if (clonedRoot) clonedRoot.style.visibility = 'visible';
+            if (!clonedRoot) return;
+            clonedRoot.style.visibility = 'visible';
+            const address = clonedRoot.querySelector<HTMLElement>('.lic-receipt-address');
+            if (address) {
+              address.style.setProperty('display', 'block', 'important');
+              address.style.setProperty('overflow', 'visible', 'important');
+              address.style.setProperty('height', 'auto', 'important');
+              address.style.setProperty('max-height', 'none', 'important');
+              address.style.setProperty('line-height', '1.6');
+              address.style.setProperty('padding-bottom', '8px');
+            }
+            clonedRoot.querySelectorAll<HTMLElement>('.lic-receipt-address-line').forEach((line) => {
+              line.style.setProperty('display', 'block', 'important');
+              line.style.setProperty('overflow', 'visible', 'important');
+              line.style.setProperty('height', 'auto', 'important');
+              line.style.setProperty('max-height', 'none', 'important');
+              line.style.setProperty('line-height', '1.6');
+              line.style.setProperty('padding-top', '2px');
+              line.style.setProperty('padding-bottom', '6px');
+              line.style.setProperty('margin-bottom', '2px');
+            });
           },
         });
         const widthRatio = contentWidth / canvas.width;
