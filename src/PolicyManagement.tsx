@@ -1722,7 +1722,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
     const existingIndex = next.findIndex((customer) => {
       const customerDigits = customer.phone.replace(/\D/g, '');
       return customer.name.toLowerCase().replace(/\s+/g, ' ').trim() === normalizedName
-        && digits === customerDigits;
+        && ((digits && customerDigits && digits === customerDigits) || (!digits && !customerDigits));
     });
     if (existingIndex >= 0) {
       const existing = next[existingIndex];

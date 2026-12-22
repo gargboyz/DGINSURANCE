@@ -714,6 +714,7 @@ function App() {
       const phoneTerm = term.replace(/\D/g, '');
       return customers
         .filter((customer) => !customer.accountHidden
+          && customer.policies.length === 0
           && (customer.name.toLowerCase().includes(term)
             || customer.phone.toLowerCase().includes(term)
             || (phoneTerm.length > 0 && customer.phone.replace(/\D/g, '').includes(phoneTerm))))
@@ -750,7 +751,7 @@ function App() {
   const updatePaymentMethod = (method: string) => {
     const accountId = method === 'Cash'
       ? 'cash'
-      : matchingPaymentAccounts(method, manageData.accounts)[0]?.id ?? '';
+      : manageData.accounts.find((account) => account.id !== 'cash')?.id ?? '';
     setForm((current) => ({ ...current, paymentMethod: method, paymentAccountId: accountId }));
   };
 
@@ -849,7 +850,7 @@ function App() {
     }
     const accountForPayment = form.paymentMethod === 'Cash'
       ? manageData.accounts.find((account) => account.id === 'cash')
-      : matchingPaymentAccounts(form.paymentMethod, manageData.accounts).find((account) => account.id === form.paymentAccountId);
+      : manageData.accounts.find((account) => account.id === form.paymentAccountId && account.id !== 'cash');
     if (!accountForPayment) {
       setToast(form.paymentMethod === 'Cash'
         ? 'The Cash account is unavailable. Check Manage → Banking & Accounts.'
@@ -886,7 +887,7 @@ function App() {
       } while (customers.some((customer) => customer.transactions.some((transaction) => transaction.transactionId === transactionId)));
     }
     const newTransaction: Transaction = transactionType === 'payin'
-      ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
+      ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
       : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || `${form.receiptType} · ${form.paymentMethod}`, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     setCustomers((current) => current.map((customer) => {
       const policies = transactionType === 'payout' && homeLedgerMode === 'policy'
@@ -1071,27 +1072,56 @@ function App() {
     const input = event.currentTarget;
     const file = input.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setToast('Receipt attachments must be 2 MB or smaller to fit local storage.');
-      input.value = '';
-      return;
-    }
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     if (!isPdf && !file.type.startsWith('image/')) {
       setToast('Attach a PDF or image receipt.');
       input.value = '';
       return;
     }
+    if (isPdf && file.size > 2 * 1024 * 1024) {
+      setToast('Receipt attachments must be 2 MB or smaller to fit local storage.');
+      input.value = '';
+      return;
+    }
     try {
+      let attachmentFile: Blob = file;
+      let mimeType = isPdf ? 'application/pdf' : file.type;
+      if (!isPdf && file.size > 1 * 1024 * 1024) {
+        const image = await createImageBitmap(file);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.min(image.width, 1600);
+          canvas.height = Math.max(1, Math.round(image.height * canvas.width / image.width));
+          const context = canvas.getContext('2d');
+          if (!context) throw new Error('The selected image could not be prepared.');
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+          let compressed: Blob | null = null;
+          for (let quality = 0.8; quality >= 0.45; quality = Math.max(0.45, Number((quality - 0.1).toFixed(2)))) {
+            compressed = await new Promise<Blob>((resolve, reject) => {
+              canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('The selected image could not be compressed.')), 'image/jpeg', quality);
+            });
+            if (compressed.size < 1 * 1024 * 1024 || quality === 0.45) break;
+          }
+          if (!compressed || compressed.size >= 1 * 1024 * 1024) {
+            setToast('The image could not be compressed below 1 MB. Choose a smaller image.');
+            return;
+          }
+          attachmentFile = compressed;
+          mimeType = 'image/jpeg';
+        } finally {
+          image.close();
+        }
+      }
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error('The selected attachment could not be read.'));
         reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('The selected attachment has no readable content.'));
-        reader.readAsDataURL(file);
+        reader.readAsDataURL(attachmentFile);
       });
-      setReceiptAttachment({ customName: file.name.replace(/\.[^.]+$/, '') || 'Receipt', mimeType: isPdf ? 'application/pdf' : file.type, dataUrl });
+      setReceiptAttachment({ customName: file.name.replace(/\.[^.]+$/, '') || 'Receipt', mimeType, dataUrl });
     } catch (error) {
-      console.error('Unable to read payout receipt attachment.', error);
+      console.error('Unable to read receipt attachment.', error);
       setToast('Unable to read the selected receipt attachment.');
     } finally {
       input.value = '';
@@ -1222,7 +1252,7 @@ function App() {
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
       {transactionType === 'payout' && <PayoutTransactionModal homeLedgerMode={homeLedgerMode} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
-      {transactionType === 'payin' && <TransactionModal homeLedgerMode={homeLedgerMode} type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={() => undefined} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} />}
+      {transactionType === 'payin' && <TransactionModal homeLedgerMode={homeLedgerMode} type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={handleReceiptUpload} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} attachment={receiptAttachment} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} />}
       {editingOtherTransaction && <FamilyOtherTransactionModal customer={editingOtherTransaction.customer} type={editingOtherTransaction.transaction.type} accounts={manageData.accounts} transaction={editingOtherTransaction.transaction} onClose={() => setEditingOtherTransaction(null)} onSave={(input) => { if (saveFamilyOtherTransaction(editingOtherTransaction.customer.id, editingOtherTransaction.transaction.type, { ...input, existingId: editingOtherTransaction.transaction.id })) setEditingOtherTransaction(null); }} />}
       {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
     </div>
@@ -1653,14 +1683,18 @@ type TransactionModalProps = {
   defaultBranchCode: string;
   accounts: FinancialAccount[];
   onPaymentMethodChange: (method: string) => void;
+  attachment: ReceiptAttachment | null;
+  onAttachmentNameChange: (value: string) => void;
+  onRemoveAttachment: () => void;
 };
 
-function TransactionModal({ homeLedgerMode, type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode }: TransactionModalProps) {
+function TransactionModal({ homeLedgerMode, type, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode, attachment, onAttachmentNameChange, onRemoveAttachment }: TransactionModalProps) {
   const isPayin = type === 'payin';
-  return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">{isPayin ? 'Record customer Pay-In' : 'Record LIC Pay-Out'}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{!customer ? <div><div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search before entering payment details</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number to continue.</p></div><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(homeLedgerMode === 'policy' ? event.target.value.replace(/\D/g, '').slice(0, 9) : event.target.value)} inputMode={homeLedgerMode === 'policy' ? 'numeric' : undefined} maxLength={homeLedgerMode === 'policy' ? 9 : undefined} placeholder={homeLedgerMode === 'policy' ? 'Enter 9-digit policy number' : 'Search family account name or mobile'} className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>{query.length > 0 && query.length < 3 && <p className="mt-3 text-xs font-semibold text-amber-700">Keep typing {3 - query.length} more character{3 - query.length === 1 ? '' : 's'}.</p>}<div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:border-blue-200 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.map((policy) => policy.number).join(' · ')}`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div></div> : <TransactionForm type={type} customer={customer} form={form} updateForm={updateForm} onSave={onSave} fileName={fileName} onUpload={onUpload} extracted={extracted} checkedFields={checkedFields} onToggleField={onToggleField} defaultBranchCode={defaultBranchCode} />}</div></div></div>;
+  return <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"><div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl border-2 border-[#003399] bg-slate-50 shadow-2xl sm:rounded-3xl"><div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4 sm:px-7"><div><p className="text-[10px] font-black uppercase tracking-[0.2em] text-[#003399]">New transaction</p><h2 className="mt-1 text-lg font-black text-slate-950">{isPayin ? 'Record customer Pay-In' : 'Record LIC Pay-Out'}</h2></div><button onClick={onClose} className="rounded-full p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-900" aria-label="Close"><X size={20} /></button></div><div className="p-5 sm:p-7">{!customer ? <div><div className="mb-5 rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-bold">Search before entering payment details</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Type at least 3 letters of a name or 3 digits from a policy number to continue.</p></div><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(homeLedgerMode === 'policy' ? event.target.value.replace(/\D/g, '').slice(0, 9) : event.target.value)} inputMode={homeLedgerMode === 'policy' ? 'numeric' : undefined} maxLength={homeLedgerMode === 'policy' ? 9 : undefined} placeholder={homeLedgerMode === 'policy' ? 'Enter 9-digit policy number' : 'Search family account name or mobile'} className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>{query.length > 0 && query.length < 3 && <p className="mt-3 text-xs font-semibold text-amber-700">Keep typing {3 - query.length} more character{3 - query.length === 1 ? '' : 's'}.</p>}<div className="mt-3 space-y-2">{results.map((result) => <button key={`${result.customer.id}-${result.policy?.number ?? 'customer'}`} onClick={() => onSelect(result)} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:border-blue-200 hover:bg-blue-50"><span className="flex min-w-0 items-center gap-3"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#003399]"><UserRound size={17} /></span><span className="min-w-0"><span className="block truncate text-sm font-black">{result.customer.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{result.policy ? `${result.policy.number} · ${result.policy.plan}` : `${result.customer.policies.map((policy) => policy.number).join(' · ')}`}</span></span></span><ChevronRight size={17} className="shrink-0 text-slate-300" /></button>)}{query.length >= 3 && !results.length && <div className="py-8 text-center text-sm text-slate-500">No matching customer or policy found.</div>}</div>  </div> : <TransactionForm type={type} customer={customer} form={form} updateForm={updateForm} onSave={onSave} fileName={fileName} onUpload={onUpload} extracted={extracted} checkedFields={checkedFields} onToggleField={onToggleField} defaultBranchCode={defaultBranchCode} attachment={attachment} onAttachmentNameChange={onAttachmentNameChange} onRemoveAttachment={onRemoveAttachment} />}</div></div></div>;
 }
 
-function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode, accounts, onPaymentMethodChange }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string; accounts?: FinancialAccount[]; onPaymentMethodChange?: (method: string) => void }) {
+function TransactionForm({ type, customer, form, updateForm, onSave, fileName, onUpload, extracted, checkedFields, onToggleField, defaultBranchCode, accounts, onPaymentMethodChange, attachment, onAttachmentNameChange, onRemoveAttachment }: { type: TransactionType; customer: Customer; form: FormState; updateForm: (key: keyof FormState, value: string) => void; onSave: () => void; fileName: string; onUpload: (event: ChangeEvent<HTMLInputElement>) => void; extracted: ExtractedReceipt | null; checkedFields: Record<ReceiptField, boolean>; onToggleField: (field: ReceiptField) => void; defaultBranchCode: string; accounts?: FinancialAccount[]; onPaymentMethodChange?: (method: string) => void; attachment: ReceiptAttachment | null; onAttachmentNameChange: (value: string) => void; onRemoveAttachment: () => void }) {
+  const [previewOpen, setPreviewOpen] = useState(false);
   const contextAccounts = useContext(PaymentAccountsContext);
   const availableAccounts = accounts ?? contextAccounts;
   const isPayin = type === 'payin';
@@ -1668,7 +1702,7 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
     if (onPaymentMethodChange) onPaymentMethodChange(method);
     else {
       updateForm('paymentMethod', method);
-      updateForm('paymentAccountId', method === 'Cash' ? 'cash' : matchingPaymentAccounts(method, availableAccounts)[0]?.id ?? '');
+      updateForm('paymentAccountId', method === 'Cash' ? 'cash' : availableAccounts.find((account) => account.id !== 'cash')?.id ?? '');
     }
   };
   const commitAmount = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges', value: string) => updateForm(key, formatAmountInput(value));
@@ -1686,8 +1720,8 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
       <Field label={isPayin ? 'Date' : 'Payment date'}><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       {!isPayin && <Field label="Payment time"><input type="time" step="1" value={form.paymentTime} onChange={(event) => updateForm('paymentTime', event.target.value)} className="field" /></Field>}
       {isPayin && <Field label="Payment method"><select value={form.paymentMethod} onChange={(event) => changePaymentMethod(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>}
-      {isPayin && <Field label="For Policy No. (Reference Note)" wide><select value={form.referenceNote} onChange={(event) => updateForm('referenceNote', event.target.value)} className="field"><option value="">No reference note (optional)</option>{customer.policies.map((policy) => <option key={policy.number} value={`For Policy No. ${policy.number}`}>For Policy No. {policy.number} · {policy.planNumber || policy.plan}</option>)}{customer.policies.length > 1 && <option value={`For Policy Nos. ${customer.policies.map((policy) => policy.number).join(' & ')}`}>All policies · {customer.policies.map((policy) => policy.number).join(' & ')}</option>}</select><span className="mt-2 block text-[11px] font-medium text-slate-400">Note only — shown in the ledger; does not change policy-level tracking.</span></Field>}
-      {isPayin && form.paymentMethod !== 'Cash' && <Field label="Payment account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{matchingPaymentAccounts(form.paymentMethod, availableAccounts).map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></Field>}
+      {isPayin && form.paymentMethod !== 'Cash' && <Field label="Payment account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{availableAccounts.filter((account) => account.id !== 'cash').map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></Field>}
+      {isPayin && <Field label="Reference Note" wide><input type="text" value={form.referenceNote} onChange={(event) => updateForm('referenceNote', event.target.value)} placeholder="Optional reference note" className="field" /></Field>}
     </div>
     {!isPayin && <>
       <div className="my-6 border-t border-slate-200 pt-6">
@@ -1703,8 +1737,17 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
       </div>
     </>}
     {isPayin && <p className="mt-4 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-500">This collection will be added to {customer.name}'s Pay-In immediately.</p>}
+    {isPayin && <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+      <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><Plus size={15} />Attach File<input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" /></label>
+      {attachment && <>
+        <input aria-label="Custom Document Name" value={attachment.customName} onChange={(event) => onAttachmentNameChange(event.target.value)} className="h-10 w-40 rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" placeholder="Custom document name" />
+        <button type="button" onClick={() => setPreviewOpen(true)} className="max-w-40 truncate rounded-full bg-blue-50 px-3 py-2 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2">{attachment.customName || 'Receipt attachment'}</button>
+        <button type="button" onClick={onRemoveAttachment} aria-label="Delete attachment" className="rounded-lg p-2 text-red-600 hover:bg-red-50"><Trash2 size={16} /></button>
+      </>}
+    </div>}
     {!isPayin && <p className="mt-4 rounded-xl bg-slate-100 px-3 py-2 text-xs text-slate-500">Total Paid Amount: <span className="font-black text-slate-900">{formatCurrencyPrecise(Number(form.premiumAmount || 0) * Math.max(1, Number(form.installments) || 1) + Number(form.lateFee || 0) + Number(form.extraCharges || 0))}</span></p>}
     <button onClick={onSave} className="mt-6 flex h-13 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3.5 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]">{isPayin ? <ArrowDownToLine size={18} /> : <CheckCircle2 size={18} />}{isPayin ? 'Save Pay-In' : 'Save LIC Pay-Out'}</button>
+    {previewOpen && attachment && <ReceiptAttachmentPreview attachment={attachment} onClose={() => setPreviewOpen(false)} onDelete={onRemoveAttachment} />}
   </div>;
 }
 
@@ -1776,30 +1819,34 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
   const waived = form.discountWaived === 'true';
   const payableCharges = waived ? 0 : Number(form.lateFee || 0) + Number(form.extraCharges || 0);
   const nextDueDate = policy && form.dueTo ? advancePolicyDueDate(form.dueTo, policy.mode) : '';
-  const paymentAccounts = form.paymentMethod === 'Cash' ? [] : matchingPaymentAccounts(form.paymentMethod, accounts);
+  const paymentAccounts = form.paymentMethod === 'Cash' ? [] : accounts.filter((account) => account.id !== 'cash');
   return <div>
     <div className="mb-3 rounded-xl border-2 border-[#003399] bg-white px-4 py-3"><p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p><h3 className="mt-1 truncate text-base font-black text-slate-950">{policy?.holderName || customer.name}</h3></div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Policy Number">{policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}</Field>
-      <Field label="Plan &amp; PPT / Table-Term"><input value={policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} • PPT ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : ''} readOnly placeholder="Select a policy" className="field bg-slate-100" /></Field>
-      <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder={defaultBranchCode} className="field" /></Field>
-      <Field label="No. of Installments"><input type="number" min="1" step="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
+      <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
+      <div className="text-xs font-bold text-slate-500"><span>Late Fee / Extra Charges (₹)</span><div className="mt-2 flex items-center gap-2"><input aria-label="Late Fee / Extra Charges (₹)" type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field min-w-0 flex-1" /><label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]"><input type="checkbox" checked={waived} onChange={(event) => updateForm('discountWaived', event.target.checked ? 'true' : 'false')} className="accent-[#003399]" />Discount</label></div></div>
+      <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
+      <div className="grid grid-cols-2 gap-3 sm:col-span-2 lg:col-span-3">
+        <Field label="No. of Installments"><input type="number" min="1" step="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
+        <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder={defaultBranchCode} className="field" /></Field>
+      </div>
+      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Basic Premium · {installments} × {formatCurrencyPrecise(Number(form.premiumAmount || 0))}</p><p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium)}</p></div>
+      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Total Amount</p><p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium + payableCharges)}</p></div>
+      <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
       <Field label="Due From (FUP)"><input aria-label="Due From (FUP)" type="month" value={form.dueFrom.slice(0, 7)} onChange={(event) => onDueFromMonthChange(event.target.value)} className="field" /></Field>
       <Field label="Due To"><input aria-label="Due To" type="month" value={form.dueTo.slice(0, 7)} onChange={(event) => onDueToMonthChange(event.target.value)} className="field" /></Field>
       <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Next Due Date</p><p className="mt-1 text-sm font-black text-[#003399]">{nextDueDate ? formatDate(nextDueDate) : '—'}</p></div>
-      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2 sm:col-span-2"><p className="text-[11px] font-bold text-slate-500">Basic Premium · {installments} × {formatCurrencyPrecise(Number(form.premiumAmount || 0))}</p><p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium)}</p></div>
     </div>
-    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
-      <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
-      <div className="text-xs font-bold text-slate-500"><span>Late Fee / Extra Charges (₹)</span><div className="mt-2 flex items-center gap-2"><input aria-label="Late Fee / Extra Charges (₹)" type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field min-w-0 flex-1" /><label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]"><input type="checkbox" checked={waived} onChange={(event) => updateForm('discountWaived', event.target.checked ? 'true' : 'false')} className="accent-[#003399]" />Discount / Waived</label></div></div>
-      <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <Field label="Policy Number">{policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}</Field>
+      <Field label="Plan &amp; PPT / Table-Term"><input value={policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} • PPT ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : ''} readOnly placeholder="Select a policy" className="field bg-slate-100" /></Field>
+    </div>
+    <div className="mt-3 grid gap-3 sm:grid-cols-2">
       <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>
-      {form.paymentMethod !== 'Cash' && <Field label="Payment Account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select>{!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a matching account in Manage → Bank Accounts first.</span>}</Field>}
+      {form.paymentMethod !== 'Cash' && <Field label="Payment Account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select>{!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a non-cash account in Manage → Bank Accounts first.</span>}</Field>}
     </div>
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#003399] px-4 py-3 text-white"><span className="text-xs font-bold text-blue-100">Total Amount · Basic Premium {waived ? '− Discount / Waived' : '+ Late Fee / Extra Charges'}</span><strong className="text-lg font-black">{formatCurrencyPrecise(basicPremium + payableCharges)}</strong></div>
-    <div className="mt-3 flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+    <div className="mt-3 flex flex-wrap items-end justify-end gap-3 rounded-xl border border-slate-200 bg-white p-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
         <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><Plus size={15} />Attach Receipt / PDF<input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" /></label>
         {attachment && <><input aria-label="Custom Document Name" value={attachment.customName} onChange={(event) => onAttachmentNameChange(event.target.value)} className="h-10 w-40 rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" placeholder="Custom document name" /><button onClick={() => setPreviewOpen(true)} className="max-w-48 truncate rounded-full bg-blue-50 px-3 py-2 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2">{attachment.customName || 'Receipt attachment'}</button></>}
       </div>
