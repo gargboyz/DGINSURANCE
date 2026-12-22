@@ -17,6 +17,8 @@ type Props = {
   rows: StatementRow[];
   totals?: { label: string; value: number }[];
   className?: string;
+  actionStyle?: 'buttons' | 'menu';
+  onAction?: () => void;
 };
 
 type ExportMode = 'simple' | 'detailed';
@@ -26,7 +28,7 @@ function rowAmount(row: StatementRow, mode: 'debit' | 'credit' | 'amount') {
   return value === undefined ? '—' : `INR ${formatAmount(value)}`;
 }
 
-export function StatementActions({ title, rows, totals = [], className = '' }: Props) {
+export function StatementActions({ title, rows, totals = [], className = '', actionStyle = 'buttons', onAction }: Props) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [intent, setIntent] = useState<'print' | 'download'>('print');
   const [mode, setMode] = useState<ExportMode | null>(null);
@@ -146,11 +148,18 @@ export function StatementActions({ title, rows, totals = [], className = '' }: P
     setDialogOpen(false);
     setMode(selectedMode);
   };
+  const menuStyle = actionStyle === 'menu';
+  const printButtonClass = menuStyle
+    ? 'block w-full rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50'
+    : 'inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]';
+  const downloadButtonClass = menuStyle
+    ? 'block w-full rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-50'
+    : 'inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white';
 
   return <>
-    <div className={`flex flex-wrap gap-2 ${className}`}>
-      <button onClick={() => { setIntent('print'); setError(''); setDialogOpen(true); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><Printer size={15} />Print</button>
-      <button onClick={() => { setIntent('download'); setError(''); setDialogOpen(true); }} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white"><Download size={15} />Download PDF</button>
+    <div className={`flex ${menuStyle ? 'flex-col gap-0' : 'flex-wrap gap-2'} ${className}`}>
+      <button onClick={() => { onAction?.(); setIntent('print'); setError(''); setDialogOpen(true); }} className={printButtonClass} title="Print">{!menuStyle && <Printer size={15} />}{menuStyle ? 'Print' : 'Print'}</button>
+      <button onClick={() => { onAction?.(); setIntent('download'); setError(''); setDialogOpen(true); }} className={downloadButtonClass} title="Download PDF" aria-label="Download PDF">{!menuStyle && <Download size={15} />}{menuStyle ? 'Download' : 'Download PDF'}</button>
     </div>
     {dialogOpen && createPortal(<div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/60 p-4">
       <section role="dialog" aria-modal="true" aria-labelledby="statement-export-title" className="w-full max-w-lg rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">

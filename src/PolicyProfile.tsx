@@ -240,7 +240,7 @@ const todayIso = () => {
 };
 
 type ScheduledInstallment = { number: number; dueDate: string; paid: boolean; transaction?: Transaction };
-type PolicyStatementEntry = { id: string; date: string; type: 'income' | 'expense'; category: string; amount: number; account: string; note: string };
+type PolicyStatementEntry = { id: string; date: string; type: 'income' | 'expense'; category: string; amount: number; account: string; note: string; indirectEntry?: IndirectEntry; legacyTransaction?: Transaction };
 
 export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction }: PolicyProfileProps) {
   const [isEditing, setIsEditing] = useState(false);
@@ -277,7 +277,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   const linkedTransactionIds = new Set(indirectEntries.map((entry) => entry.linkedTransactionId).filter((id): id is string => Boolean(id)));
   const legacyIndirectEntries = policyTransactions.filter((transaction) => !linkedTransactionIds.has(transaction.id) && (transaction.category?.startsWith('indirect-') || /indirect\s+(income|expense)/i.test(`${transaction.remarks} ${transaction.referenceNote || ''} ${transaction.receiptType || ''}`)));
   const statementEntries: PolicyStatementEntry[] = [
-    ...indirectEntries.map((entry) => ({ id: entry.id, date: entry.date, type: entry.type, category: entry.source, amount: entry.amount, account: entry.accountName, note: entry.note || '' })),
+    ...indirectEntries.map((entry) => ({ id: entry.id, date: entry.date, type: entry.type, category: entry.source, amount: entry.amount, account: entry.accountName, note: entry.note || '', indirectEntry: entry })),
     ...legacyIndirectEntries.map((transaction) => ({
       id: transaction.id,
       date: transaction.date,
@@ -286,6 +286,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
       amount: transaction.amount,
       account: transaction.paymentMethod || '—',
       note: transaction.referenceNote || '',
+      legacyTransaction: transaction,
     })),
   ].sort((first, second) => first.date.localeCompare(second.date) || first.id.localeCompare(second.id));
   const indirectIncome = statementEntries.filter((entry) => entry.type === 'income').reduce((total, entry) => total + entry.amount, 0);
@@ -444,23 +445,6 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
     setEditing(null);
     onToast('Installment transaction updated and account balances recalculated.');
   };
-  const deleteInstallment = (transaction: Transaction) => {
-    if (!window.confirm('Delete this entry permanently?')) return;
-    onUpdate((current) => current.map((item) => item.id === customer.id ? {
-      ...item,
-      transactions: item.transactions.filter((entry) => entry.id !== transaction.id),
-      policies: item.policies.map((itemPolicy) => itemPolicy.number === policy.number
-        ? { ...itemPolicy, nextDue: item.transactions.filter((entry) => entry.id !== transaction.id && entry.type === 'payout' && entry.policyNumber === policy.number).sort((first, second) => second.date.localeCompare(first.date))[0]?.updatedFup || itemPolicy.lpd || itemPolicy.doc }
-        : itemPolicy),
-      indirectEntries: (item.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== transaction.id),
-    } : item));
-    onManageDataUpdate((current) => ({
-      ...current,
-      accountEntries: current.accountEntries.filter((entry) => entry.id !== `account-entry-${transaction.id}` && entry.id !== `legacy-${customer.id}-${transaction.id}`),
-      indirectEntries: current.indirectEntries.filter((entry) => entry.linkedTransactionId !== transaction.id),
-    }));
-    onToast('Installment transaction deleted and account balances recalculated.');
-  };
   return <section className="space-y-5">
     <PolicySubPageHeading title="Installment Summary" customer={customer} policy={policy} onBack={onBack} />
     <div className="grid gap-3 sm:grid-cols-3">
@@ -481,7 +465,7 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
           <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</strong>
           <span className={`hidden w-fit rounded-full px-3 py-1 text-[10px] font-black sm:inline-flex ${statusClass}`}>{status}</span>
           {installment.paid
-            ? <span className="flex flex-col items-end gap-1"><button type="button" onClick={() => onPrintInstallment(installment)} className="inline-flex h-9 items-center gap-2 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={14} />View Receipt</button>{installment.transaction && <span className="flex items-center gap-1"><button type="button" onClick={() => startEdit(installment.transaction!)} aria-label={`Edit installment ${installment.number}`} title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button><button type="button" onClick={() => deleteInstallment(installment.transaction!)} aria-label={`Delete installment ${installment.number}`} title="Delete" className="rounded-md p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></span>}</span>
+            ? <span className="flex flex-col items-end gap-1"><button type="button" onClick={() => onPrintInstallment(installment)} className="inline-flex h-9 items-center gap-2 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={14} />View Receipt</button>{installment.transaction && <button type="button" onClick={() => startEdit(installment.transaction!)} aria-label={`Edit installment ${installment.number}`} title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button>}</span>
             : <span className="flex flex-col items-end gap-2 sm:flex-row sm:items-center"><span className={`w-fit rounded-full px-3 py-1 text-[10px] font-black sm:hidden ${statusClass}`}>{status}</span><button onClick={onRecordPayment} className="rounded-lg border-2 border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Record Payment</button></span>}
         </div>;
       })}</div>
@@ -506,6 +490,7 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
   const [accountId, setAccountId] = useState(manageData.accounts[0]?.id ?? 'cash');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [editing, setEditing] = useState<{ entry: IndirectEntry; legacyTransaction?: Transaction } | null>(null);
   const policyStatementRows: StatementRow[] = entries.map((entry) => ({
     date: displayDate(entry.date),
     party: `${customer.name} · Policy ${policy.number}`,
@@ -515,6 +500,61 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
     credit: entry.type === 'income' ? entry.amount : undefined,
   }));
 
+  const resetForm = () => {
+    setEditing(null);
+    setType('income');
+    setDate(todayIso());
+    setCategory('Service Charge');
+    setAmount('');
+    setAccountId(manageData.accounts[0]?.id ?? 'cash');
+    setNote('');
+    setError('');
+  };
+  const startEdit = (statementEntry: PolicyStatementEntry) => {
+    const transaction = statementEntry.legacyTransaction;
+    const entry = statementEntry.indirectEntry ?? (transaction ? {
+      id: transaction.id,
+      type: statementEntry.type,
+      date: statementEntry.date,
+      amount: statementEntry.amount,
+      source: statementEntry.category,
+      accountId: transaction.paymentAccountId || manageData.accounts.find((item) => item.name === transaction.paymentMethod)?.id || manageData.accounts[0]?.id || 'cash',
+      accountName: manageData.accounts.find((item) => item.id === transaction.paymentAccountId)?.name || transaction.paymentMethod || 'Cash',
+      tagType: 'policy' as const,
+      familyId: customer.id,
+      policyNumber: policy.number,
+      linkedTransactionId: transaction.id,
+      note: statementEntry.note || undefined,
+    } : undefined);
+    if (!entry) return;
+    setEditing({ entry, legacyTransaction: transaction });
+    setType(entry.type);
+    setDate(entry.date);
+    setCategory(entry.source);
+    setAmount(formatAmountInput(String(entry.amount)));
+    setAccountId(entry.accountId);
+    setNote(entry.note || '');
+    setError('');
+  };
+  const deleteEntry = (statementEntry: PolicyStatementEntry) => {
+    if (!window.confirm(`Delete this policy ${statementEntry.type} entry?`)) return;
+    const accountIdToRecalculate = statementEntry.indirectEntry?.accountId || statementEntry.legacyTransaction?.paymentAccountId;
+    onManageDataUpdate((current) => ({
+      ...current,
+      indirectEntries: current.indirectEntries.filter((entry) => entry.id !== statementEntry.id),
+      accountEntries: current.accountEntries
+        .filter((entry) => entry.id !== `account-entry-${statementEntry.id}`)
+        .map((entry) => entry.accountId === accountIdToRecalculate ? { ...entry, statementBalance: undefined } : entry),
+    }));
+    onUpdate((current) => current.map((item) => item.id === customer.id ? {
+      ...item,
+      indirectEntries: (item.indirectEntries ?? []).filter((entry) => entry.id !== statementEntry.id),
+      transactions: statementEntry.legacyTransaction
+        ? item.transactions.filter((transaction) => transaction.id !== statementEntry.legacyTransaction?.id)
+        : item.transactions,
+    } : item));
+    onToast('Policy indirect entry deleted and account balances recalculated.');
+  };
   const saveEntry = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = Number(amount.replace(/,/g, ''));
@@ -523,8 +563,9 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
       setError('Enter a date, category, positive amount, and payment account.');
       return;
     }
-    const id = `policy-indirect-${Date.now()}`;
+    const id = editing?.entry.id ?? `policy-indirect-${Date.now()}`;
     const entry: IndirectEntry = {
+      ...editing?.entry,
       id,
       type,
       date,
@@ -537,6 +578,7 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
       policyNumber: policy.number,
       note: note.trim() || undefined,
     };
+    const accountIdsToRecalculate = new Set(editing ? [editing.entry.accountId, account.id] : [account.id]);
     const ledgerEntry = {
       id: `account-entry-${id}`,
       accountId: account.id,
@@ -548,15 +590,29 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
     onManageDataUpdate((current) => ({
       ...current,
       indirectEntries: [...current.indirectEntries.filter((item) => item.id !== entry.id), entry],
-      accountEntries: [...current.accountEntries.filter((item) => item.id !== ledgerEntry.id), ledgerEntry],
+      accountEntries: [
+        ...current.accountEntries.filter((item) => item.id !== ledgerEntry.id)
+          .map((item) => accountIdsToRecalculate.has(item.accountId) ? { ...item, statementBalance: undefined } : item),
+        ledgerEntry,
+      ],
     }));
     onUpdate((current) => current.map((item) => item.id === customer.id
-      ? { ...item, indirectEntries: [...(item.indirectEntries ?? []).filter((existing) => existing.id !== entry.id), entry] }
+      ? {
+          ...item,
+          indirectEntries: [...(item.indirectEntries ?? []).filter((existing) => existing.id !== entry.id), entry],
+          transactions: editing?.legacyTransaction
+            ? item.transactions.map((transaction) => transaction.id === editing.legacyTransaction?.id
+              ? { ...transaction, date, amount: value, type: type === 'income' ? 'payin' as const : 'payout' as const, paymentAccountId: account.id, paymentAccountName: account.name, category: type === 'income' ? 'indirect-income' as const : 'indirect-expense' as const, remarks: `Indirect ${type} · ${entry.source} · Policy ${policy.number}`, description: `Indirect ${type} · ${entry.source} · Policy ${policy.number}`, referenceNote: entry.note }
+              : transaction)
+            : item.transactions,
+        }
       : item));
+    const wasEditing = Boolean(editing);
+    setEditing(null);
     setAmount('');
     setNote('');
     setError('');
-    onToast(`Policy indirect ${type} saved to Manage and the account ledger.`);
+    onToast(wasEditing ? 'Policy indirect entry updated and account balances recalculated.' : `Policy indirect ${type} saved to Manage and the account ledger.`);
   };
 
   return <section className="space-y-5">
@@ -567,7 +623,7 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
       <SummaryBadge label="Net Profit / Loss" value={currency(net)} color={net >= 0 ? 'text-emerald-700' : 'text-red-600'} />
     </div>
     <section className="manage-print-hide rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
-      <h3 className="mb-4 text-lg font-black text-slate-950">Add Policy Entry</h3>
+      <h3 className="mb-4 text-lg font-black text-slate-950">{editing ? 'Edit Policy Entry' : 'Add Policy Entry'}</h3>
       <form onSubmit={saveEntry} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <label className="block text-xs font-bold text-slate-600">Entry Type<select value={type} onChange={(event) => { const next = event.target.value as 'income' | 'expense'; setType(next); setCategory(next === 'income' ? 'Service Charge' : 'Documentation cost'); }} className="field mt-2"><option value="income">Indirect Income</option><option value="expense">Indirect Expense</option></select></label>
         <label className="block text-xs font-bold text-slate-600">Date<input type="date" required value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label>
@@ -576,7 +632,7 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
         <label className="block text-xs font-bold text-slate-600">Payment Account<select value={accountId} onChange={(event) => setAccountId(event.target.value)} className="field mt-2">{manageData.accounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></label>
         <label className="block text-xs font-bold text-slate-600">Note (optional)<input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Additional details" className="field mt-2" /></label>
         {error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2 lg:col-span-3">{error}</p>}
-        <div className="sm:col-span-2 lg:col-span-3"><button type="submit" className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.25)] hover:bg-[#1E3A8A]"><Save size={16} />Save Entry</button></div>
+        <div className="flex gap-2 sm:col-span-2 lg:col-span-3"><button type="submit" className="inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.25)] hover:bg-[#1E3A8A]"><Save size={16} />{editing ? 'Save Changes' : 'Save Entry'}</button>{editing && <button type="button" onClick={resetForm} className="h-11 rounded-xl border border-slate-300 px-4 text-sm font-bold text-slate-600">Cancel Edit</button>}</div>
       </form>
     </section>
     <section className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
@@ -585,9 +641,9 @@ function PolicyIndirectPage({ customer, policy, entries, income, expenses, net, 
         <div className="manage-print-hide"><StatementActions title={`Policy Ledger · ${policy.number}`} rows={policyStatementRows} totals={[{ label: 'Total Income', value: income }, { label: 'Total Expenses / Discounts', value: expenses }, { label: 'Closing Net Profit / Loss', value: net }]} /></div>
       </div>
       <div className="manage-print-table overflow-x-auto"><table className="w-full min-w-[700px] text-left text-xs">
-        <thead className="bg-blue-50 text-[#003399]"><tr><th className="px-4 py-3 font-black">Date</th><th className="px-4 py-3 font-black">Type</th><th className="px-4 py-3 font-black">Category / Note</th><th className="px-4 py-3 font-black">Payment Account</th><th className="px-4 py-3 text-right font-black">Amount (₹)</th></tr></thead>
-        <tbody className="divide-y divide-slate-100">{entries.map((entry) => <tr key={entry.id}><td className="px-4 py-3">{displayDate(entry.date)}</td><td className={`px-4 py-3 font-black ${entry.type === 'income' ? 'text-emerald-700' : 'text-red-600'}`}>Indirect {entry.type === 'income' ? 'Income' : 'Expense'}</td><td className="px-4 py-3"><span className="font-bold text-slate-900">{entry.category}</span>{entry.note && <span className="mt-1 block text-slate-500">{entry.note}</span>}</td><td className="px-4 py-3">{entry.account}</td><td className="px-4 py-3 text-right font-black">{currency(entry.amount)}</td></tr>)}
-          {!entries.length && <tr><td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">No indirect income or expense entries are tagged to this policy.</td></tr>}
+        <thead className="bg-blue-50 text-[#003399]"><tr><th className="px-4 py-3 font-black">Date</th><th className="px-4 py-3 font-black">Type</th><th className="px-4 py-3 font-black">Category / Note</th><th className="px-4 py-3 font-black">Payment Account</th><th className="px-4 py-3 text-right font-black">Amount (₹)</th><th className="px-4 py-3 text-right font-black">Actions</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">{entries.map((entry) => <tr key={entry.id}><td className="px-4 py-3">{displayDate(entry.date)}</td><td className={`px-4 py-3 font-black ${entry.type === 'income' ? 'text-emerald-700' : 'text-red-600'}`}>Indirect {entry.type === 'income' ? 'Income' : 'Expense'}</td><td className="px-4 py-3"><span className="font-bold text-slate-900">{entry.category}</span>{entry.note && <span className="mt-1 block text-slate-500">{entry.note}</span>}</td><td className="px-4 py-3">{entry.account}</td><td className="px-4 py-3 text-right font-black">{currency(entry.amount)}</td><td className="px-4 py-3"><span className="flex justify-end gap-1"><button type="button" onClick={() => startEdit(entry)} aria-label={`Edit indirect ${entry.type}`} title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button><button type="button" onClick={() => deleteEntry(entry)} aria-label={`Delete indirect ${entry.type}`} title="Delete" className="rounded-md p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></span></td></tr>)}
+          {!entries.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">No indirect income or expense entries are tagged to this policy.</td></tr>}
         </tbody>
       </table></div>
     </section>
