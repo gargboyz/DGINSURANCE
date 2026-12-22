@@ -158,7 +158,7 @@ export function StatementActions({ title, rows, totals = [], className = '', act
 
   return <>
     <div className={`flex ${menuStyle ? 'flex-col gap-0' : 'flex-wrap gap-2'} ${className}`}>
-      <button onClick={() => { onAction?.(); setIntent('print'); setError(''); setDialogOpen(true); }} className={printButtonClass} title="Print">{!menuStyle && <Printer size={15} />}{menuStyle ? 'Print' : 'Print'}</button>
+      <button onClick={() => { onAction?.(); setIntent('print'); setError(''); setDialogOpen(true); }} className={printButtonClass} title="Print">{!menuStyle && <Printer size={15} />}Print</button>
       <button onClick={() => { onAction?.(); setIntent('download'); setError(''); setDialogOpen(true); }} className={downloadButtonClass} title="Download PDF" aria-label="Download PDF">{!menuStyle && <Download size={15} />}{menuStyle ? 'Download' : 'Download PDF'}</button>
     </div>
     {dialogOpen && createPortal(<div className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/60 p-4">
