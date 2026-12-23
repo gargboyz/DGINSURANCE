@@ -628,7 +628,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     if (!form.name.trim() || (!personalOnly && !form.phone.trim())) return;
     const invalidAmount = !personalOnly && form.policies.some((policy) => [policy.basicPremium, policy.sumAssured].some((value) => value.trim() && (!Number.isFinite(Number(value)) || Number(value) < 0)));
     const openingBalance = Number(form.openingBalance.replace(/,/g, '').trim() || 0);
-    if (!personalOnly && !Number.isFinite(openingBalance)) {
+    if (!Number.isFinite(openingBalance)) {
       setAmountError('Enter a valid signed opening balance.');
       return;
     }
@@ -673,8 +673,8 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
         </label>
         <Field label="Country"><input value={form.country} onChange={(event) => update('country', event.target.value)} placeholder="India" className="field" /></Field>
       </div>
-      {!personalOnly && <><Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field>
-      <Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field></>}
+      {!personalOnly && <Field label="Email ID (Optional)"><input type="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="family@example.com" className="field" /></Field>}
+      <Field label="Opening Balance (+ / -)"><input type="text" inputMode="decimal" value={form.openingBalance} onChange={(event) => update('openingBalance', event.target.value)} onBlur={(event) => update('openingBalance', formatAmountInput(event.currentTarget.value))} placeholder="+0.00 / -0.00" className="field" /></Field>
     </div>
   </section>;
   const policyFields = <section>

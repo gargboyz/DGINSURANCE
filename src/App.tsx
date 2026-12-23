@@ -714,10 +714,11 @@ function App() {
       const phoneTerm = term.replace(/\D/g, '');
       return customers
         .filter((customer) => !customer.accountHidden
-          && customer.policies.length === 0
           && (customer.name.toLowerCase().includes(term)
             || customer.phone.toLowerCase().includes(term)
-            || (phoneTerm.length > 0 && customer.phone.replace(/\D/g, '').includes(phoneTerm))))
+            || (phoneTerm.length > 0 && customer.phone.replace(/\D/g, '').includes(phoneTerm))
+            || customer.policies.some((policy) => (policy.holderName ?? '').toLowerCase().includes(term)
+              || policy.number.toLowerCase().includes(term))))
         .slice(0, 6)
         .map((customer) => ({ customer }));
     }
