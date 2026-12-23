@@ -38,7 +38,7 @@ type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
 type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
 type FamilyForm = { name: string; relation: string; address: string; district: string; state: string; tehsil: string; pinCode: string; country: string; phone: string; email: string; dob: string; openingBalance: string; policies: PolicyDraft[] };
-type FamilyImportRow = { name: string; phone: string; address: string; city: string; state: string; pinCode: string; country: string; dob: string };
+type FamilyImportRow = { name: string; phone: string; address: string; district: string; state: string; pinCode: string; country: string; dob: string };
 type FamilyImportBatch = { rows: FamilyImportRow[]; skippedCloth: number; skippedInvalid: number };
 type PolicyImportRow = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; nextDue: string; mode: string; basicPremium: string; dob: string; mobile: string; branchCode: string };
 type PolicyImportBatch = { rows: PolicyImportRow[]; invalidRows: string[]; branchCode: string };
@@ -436,7 +436,10 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
   const [mergeNumbers, setMergeNumbers] = useState<string[]>([]);
   const [openPolicy, setOpenPolicy] = useState<Policy | null>(null);
   const balance = netBalance(customer);
-  const formattedAddress = formatCustomerAddress(customer).join(', ') || 'Full address not added';
+  const profileAddress = [customer.address, customer.district, customer.state, customer.pinCode, customer.country]
+    .map((value) => value?.trim())
+    .filter(Boolean)
+    .join(', ') || 'Full address not added';
   const selectedRecord = openPolicy ? { customer, policy: customer.policies.find((policy) => policy.number === openPolicy.number) ?? openPolicy } : null;
   const returnToFamily = () => onPageChange?.('Family Account', onBack);
   const openDocuments = () => {
@@ -483,7 +486,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Family Accounts</button>
     <div className="mb-5 rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-4 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-5">
       <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-        <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><div className="flex items-center gap-2"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><button aria-label="Attach document" title="Attach document" onClick={openDocuments} className="rounded-lg p-1.5 text-white hover:bg-white/15"><Paperclip size={16} /></button></div><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} />{customer.phone || 'No mobile added'}</p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{[customer.relation, formattedAddress].filter(Boolean).join(', ')}</span></p></div></div>
+        <div className="flex min-w-0 items-center gap-4"><Avatar customer={customer} size="lg" onPhoto={(photo) => { onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, profilePhoto: photo } : item)); onToast('Profile photo updated.'); }} /><div className="min-w-0"><div className="flex items-center gap-2"><h2 className="text-xl font-black tracking-tight">{customer.name}</h2><button aria-label="Attach document" title="Attach document" onClick={openDocuments} className="rounded-lg p-1.5 text-white hover:bg-white/15"><Paperclip size={16} /></button></div><p className="mt-1 flex items-center gap-1.5 text-xs text-blue-100"><Phone size={12} /><span>{customer.phone || 'No mobile added'}</span></p><p className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-blue-100"><MapPin size={12} className="mt-0.5 shrink-0" /><span>{profileAddress}</span></p></div></div>
         <div className="rounded-2xl bg-white/10 px-4 py-3 sm:min-w-48 sm:text-right"><p className="text-[10px] font-bold uppercase tracking-wider text-blue-100">Total family net balance</p><p className={`mt-1 text-xl font-black ${balance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{balance < 0 ? '-' : ''}{formatCurrency(Math.abs(balance))}</p></div>
       </div>
       <p className="mt-2 text-xs text-blue-100">Date of Birth: {customer.dob ? formatShortDate(customer.dob) : 'Not added'}</p>
@@ -1678,7 +1681,7 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
     }
     return '';
   };
-  const rows: (FamilyImportRow & { district: string })[] = [];
+  const rows: FamilyImportRow[] = [];
   let skippedCloth = 0;
   let skippedInvalid = 0;
   sourceRows.slice(headerIndex + 1).forEach((values) => {
@@ -1701,8 +1704,7 @@ function parseFamilyImportRows(sourceRows: unknown[][]): FamilyImportBatch {
       address: addressLines.length
         ? addressLines.join(', ')
         : textAt(values, 'billingaddress', 'fulladdress', 'address'),
-      city: textAt(values, 'billingcity', 'city', 'tehsil', 'village', 'town'),
-      district: textAt(values, 'billingdistrict', 'district', 'billingcity', 'city'),
+      district: textAt(values, 'district', 'billingdistrict', 'billingcity', 'city'),
       state: textAt(values, 'billingstate', 'state'),
       pinCode: textAt(values, 'billingpincode', 'pincode', 'pin', 'postalcode').replace(/\.0+$/, ''),
       country: textAt(values, 'billingcountry', 'country') || 'India',
@@ -1732,9 +1734,7 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
         accountHidden: false,
         phone: existing.phone || row.phone,
         address: existing.address || row.address,
-        city: existing.city || row.city,
-        tehsil: existing.tehsil || row.city,
-        district: existing.district || district,
+        district: district || existing.district || '',
         state: existing.state || row.state,
         pinCode: existing.pinCode || row.pinCode,
         country: existing.country || row.country,
@@ -1747,11 +1747,10 @@ function mergeFamilyImportRows(customers: Customer[], rows: FamilyImportRow[]) {
       id: `family-import-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
       name: row.name,
       phone: row.phone,
-      city: row.city,
+      city: '',
       address: row.address,
       district: 'district' in row && typeof row.district === 'string' ? row.district : '',
       state: row.state,
-      tehsil: row.city,
       pinCode: row.pinCode,
       country: row.country || 'India',
       dob: row.dob,
