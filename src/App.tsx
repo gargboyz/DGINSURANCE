@@ -881,6 +881,8 @@ function App() {
       ? form.dueTo
       : selectedPolicy ? advancePolicyDueDate(previousFup, selectedPolicy.mode, installments - 1) : '';
     const updatedFup = selectedPolicy ? advancePolicyDueDate(dueTo || previousFup, selectedPolicy.mode) : '';
+    const shouldMarkInforce = /^\d{4}-\d{2}-\d{2}$/.test(updatedFup)
+      && toLocalDateString(new Date()) <= addMonthsPreservingDay(updatedFup, 6);
     let transactionId = form.transactionId.trim();
     if (transactionType === 'payout' && !transactionId) {
       do {
@@ -891,9 +893,9 @@ function App() {
       ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
       : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || `${form.receiptType} · ${form.paymentMethod}`, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     setCustomers((current) => current.map((customer) => {
-      const policies = transactionType === 'payout' && homeLedgerMode === 'policy'
+      const policies = transactionType === 'payout' && selectedPolicy
         ? customer.policies.map((policy) => {
-            if (policy.number === form.policyNumber) return { ...policy, nextDue: updatedFup, status: 'Inforce' as const };
+            if (policy.number === form.policyNumber) return { ...policy, nextDue: updatedFup, ...(shouldMarkInforce ? { status: 'Inforce' as const } : {}) };
             if (previousTransaction?.type === 'payout' && policy.number === previousTransaction.policyNumber && previousTransaction.policyNumber !== form.policyNumber) {
               const latest = current.flatMap((item) => item.transactions).filter((item) => item.id !== previousTransaction.id && item.type === 'payout' && item.policyNumber === policy.number).sort((first, second) => second.date.localeCompare(first.date))[0];
               return { ...policy, nextDue: latest?.updatedFup || policy.lpd || policy.doc };
@@ -1408,7 +1410,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
   const [editingOther, setEditingOther] = useState<Transaction | null>(null);
   const sorted = useMemo(() => {
     const records: FamilyLedgerRecord[] = [
-      ...customer.transactions.filter((transaction) => transaction.category !== 'customer-self-paid' && transaction.ledgerScope !== 'policy').map((transaction) => ({
+      ...customer.transactions.filter((transaction) => transaction.category !== 'customer-self-paid').map((transaction) => ({
         kind: 'transaction' as const,
         id: transaction.id,
         date: transaction.date,
