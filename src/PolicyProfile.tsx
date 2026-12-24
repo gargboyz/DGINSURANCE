@@ -351,22 +351,28 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
 
   if (isEditing) return <PolicyFormPage customers={customers} policy={policy} family={customer} onCancel={backFromEdit} onSave={(updatedPolicy) => savePolicy(updatedPolicy)} />;
   if (profilePage === 'installments') return <>
-    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} onPrintInstallment={(installment) => setReceiptTransaction(installment.transaction ?? {
-      id: `scheduled-installment-${policy.number}-${installment.number}`,
-      type: 'payout',
-      amount: policy.premium,
-      date: installment.dueDate,
-      remarks: 'FUP-derived installment summary',
-      description: 'Payment details not recorded; installment shown as paid based on current FUP.',
-      policyNumber: policy.number,
-      receiptType: 'Renewal Premium',
-      installments: 1,
-      premiumAmount: policy.premium,
-      paymentMethod: 'Payment details not recorded',
-      dueFrom: installment.dueDate,
-      dueTo: installment.dueDate,
-      updatedFup: installment.dueDate,
-    })} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />
+    <InstallmentSummaryPage customer={customer} policy={policy} schedule={schedule} totalInstallments={totalInstallments} paidCount={paidCount} pendingCount={pendingCount} mode={formatMode} onBack={backToProfile} onRecordPayment={() => onStartTransaction?.('payout', customer.id, policy.number)} onPrintInstallment={(installment) => {
+      const transaction = installment.transaction ?? {
+        id: `scheduled-installment-${policy.number}-${installment.number}`,
+        type: 'payout' as const,
+        amount: policy.premium,
+        date: installment.dueDate,
+        remarks: 'FUP-derived installment summary',
+        description: 'Payment details not recorded; installment shown as paid based on current FUP.',
+        policyNumber: policy.number,
+        receiptType: 'Renewal Premium',
+        installments: 1,
+        premiumAmount: policy.premium,
+        paymentMethod: 'Payment details not recorded',
+        dueFrom: installment.dueDate,
+        dueTo: installment.dueDate,
+        updatedFup: installment.dueDate,
+      };
+      setReceiptTransaction({
+        ...transaction,
+        transactionId: policy.installmentTransactionNumbers?.[installment.dueDate] ?? transaction.transactionId,
+      });
+    }} onUpdate={onUpdate} onToast={onToast} />
     {receiptTransaction && <LICReceiptModal customers={[customer]} customer={customer} policy={policy} transaction={receiptTransaction} onClose={() => setReceiptTransaction(null)} settings={manageData.settings} />}
   </>;
   if (profilePage === 'indirect') return <PolicyIndirectPage customer={customer} policy={policy} entries={statementEntries} income={indirectIncome} expenses={indirectExpenses} net={indirectNet} manageData={manageData} onBack={backToProfile} onUpdate={onUpdate} onManageDataUpdate={onManageDataUpdate} onToast={onToast} />;
@@ -420,34 +426,30 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   </section>;
 }
 
-function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, onPrintInstallment, onUpdate, onManageDataUpdate, onToast }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; onPrintInstallment: (installment: ScheduledInstallment) => void; onUpdate: PolicyProfileProps['onUpdate']; onManageDataUpdate: PolicyProfileProps['onManageDataUpdate']; onToast: (message: string) => void }) {
+function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments, paidCount, pendingCount, mode, onBack, onRecordPayment, onPrintInstallment, onUpdate, onToast }: { customer: Customer; policy: Policy; schedule: ScheduledInstallment[]; totalInstallments: number; paidCount: number; pendingCount: number; mode: string; onBack: () => void; onRecordPayment: () => void; onPrintInstallment: (installment: ScheduledInstallment) => void; onUpdate: PolicyProfileProps['onUpdate']; onToast: (message: string) => void }) {
   const today = todayIso();
   const hasDoc = isIsoDate(policy.doc);
-  const [editing, setEditing] = useState<Transaction | null>(null);
-  const [draft, setDraft] = useState({ amount: '', date: '', lateFee: '', transactionId: '' });
-  const startEdit = (transaction: Transaction) => {
-    setEditing(transaction);
-    setDraft({ amount: formatAmountInput(String(transaction.amount)), date: transaction.date, lateFee: formatAmountInput(String(transaction.lateFee ?? 0)), transactionId: transaction.transactionId || '' });
+  const [editing, setEditing] = useState<ScheduledInstallment | null>(null);
+  const [transactionNumber, setTransactionNumber] = useState('');
+  const startEdit = (installment: ScheduledInstallment) => {
+    setEditing(installment);
+    setTransactionNumber(policy.installmentTransactionNumbers?.[installment.dueDate] ?? installment.transaction?.transactionId ?? '');
   };
   const saveEdit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editing) return;
-    const amount = Number(draft.amount.replace(/,/g, ''));
-    const lateFee = Number(draft.lateFee.replace(/,/g, ''));
-    if (!draft.date || !Number.isFinite(amount) || amount <= 0 || !Number.isFinite(lateFee) || lateFee < 0) {
-      onToast('Enter a valid payment amount, date, and non-negative late fee.');
-      return;
-    }
-    const updated = { ...editing, amount, date: draft.date, lateFee, transactionId: draft.transactionId.trim() || undefined };
-    onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, transactions: item.transactions.map((transaction) => transaction.id === editing.id ? updated : transaction) } : item));
-    onManageDataUpdate((current) => ({
-      ...current,
-      accountEntries: current.accountEntries.map((entry) => entry.id === `account-entry-${editing.id}` || entry.id === `legacy-${customer.id}-${editing.id}`
-        ? { ...entry, date: updated.date, amount: updated.amount }
-        : entry),
-    }));
+    const dueDate = editing.dueDate;
+    const value = transactionNumber.trim();
+    onUpdate((current) => current.map((item) => item.id === customer.id
+      ? {
+          ...item,
+          policies: item.policies.map((existing) => existing.number === policy.number
+            ? { ...existing, installmentTransactionNumbers: { ...existing.installmentTransactionNumbers, [dueDate]: value } }
+            : existing),
+        }
+      : item));
     setEditing(null);
-    onToast('Installment transaction updated and account balances recalculated.');
+    onToast('Transaction number saved.');
   };
   return <section className="space-y-5">
     <PolicySubPageHeading title="Installment Summary" customer={customer} policy={policy} onBack={onBack} />
@@ -469,19 +471,16 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
           <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</strong>
           <span className={`hidden w-fit rounded-full px-3 py-1 text-[10px] font-black sm:inline-flex ${statusClass}`}>{status}</span>
           {installment.paid
-            ? <span className="flex flex-col items-end gap-1"><button type="button" onClick={() => onPrintInstallment(installment)} className="inline-flex h-9 items-center gap-2 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={14} />View Receipt</button>{installment.transaction && <button type="button" onClick={() => startEdit(installment.transaction!)} aria-label={`Edit installment ${installment.number}`} title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button>}</span>
+            ? <span className="flex items-center justify-end gap-1"><button type="button" onClick={() => onPrintInstallment(installment)} className="inline-flex h-9 items-center gap-2 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={14} />View Receipt</button><button type="button" onClick={() => startEdit(installment)} aria-label={`Edit transaction number for installment ${installment.number}`} title="Edit Transaction Number" className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button></span>
             : <span className="flex flex-col items-end gap-2 sm:flex-row sm:items-center"><span className={`w-fit rounded-full px-3 py-1 text-[10px] font-black sm:hidden ${statusClass}`}>{status}</span><button onClick={onRecordPayment} className="rounded-lg border-2 border-[#003399] px-3 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">Record Payment</button></span>}
         </div>;
       })}</div>
     </div>}
     {!paidCount && !pendingCount && <p className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">No installments are available for this policy.</p>}
-    {editing && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><form onSubmit={saveEdit} className="w-full max-w-md space-y-4 rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
-      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">Policy {policy.number}</p><h3 className="text-lg font-black">Edit Installment</h3></div><button type="button" onClick={() => setEditing(null)} className="rounded-lg px-3 py-1 text-sm font-bold text-slate-500">Close</button></div>
-      <label className="block text-xs font-bold text-slate-600">Amount Paid<input required type="text" inputMode="decimal" value={draft.amount} onChange={(event) => setDraft((current) => ({ ...current, amount: event.target.value }))} onBlur={(event) => setDraft((current) => ({ ...current, amount: formatAmountInput(event.currentTarget.value) }))} className="field mt-2" /></label>
-      <label className="block text-xs font-bold text-slate-600">Date<input required type="date" value={draft.date} onChange={(event) => setDraft((current) => ({ ...current, date: event.target.value }))} className="field mt-2" /></label>
-      <label className="block text-xs font-bold text-slate-600">Late Fee / Extra Charges<input required type="text" inputMode="decimal" value={draft.lateFee} onChange={(event) => setDraft((current) => ({ ...current, lateFee: event.target.value }))} onBlur={(event) => setDraft((current) => ({ ...current, lateFee: formatAmountInput(event.currentTarget.value) }))} className="field mt-2" /></label>
-      <label className="block text-xs font-bold text-slate-600">Transaction Mode / ID<input value={draft.transactionId} onChange={(event) => setDraft((current) => ({ ...current, transactionId: event.target.value }))} className="field mt-2" /></label>
-      <button type="submit" className="h-11 w-full rounded-xl bg-[#003399] text-sm font-black text-white">Save Changes</button>
+    {editing && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4"><form onSubmit={saveEdit} className="w-full max-w-sm space-y-4 rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
+      <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">Policy {policy.number} · Installment {editing.number}</p><h3 className="text-lg font-black">Edit Transaction Number</h3></div><button type="button" onClick={() => setEditing(null)} className="rounded-lg px-3 py-1 text-sm font-bold text-slate-500">Close</button></div>
+      <label className="block text-xs font-bold text-slate-600">Transaction Number (UTR / Ref No. / Cheque No.)<input autoFocus value={transactionNumber} onChange={(event) => setTransactionNumber(event.target.value)} className="field mt-2" /></label>
+      <div className="flex justify-end gap-2"><button type="button" onClick={() => setEditing(null)} className="h-10 rounded-xl border border-slate-300 px-4 text-sm font-bold text-slate-600">Cancel</button><button type="submit" className="h-10 rounded-xl bg-[#003399] px-5 text-sm font-black text-white">Save</button></div>
     </form></div>}
   </section>;
 }

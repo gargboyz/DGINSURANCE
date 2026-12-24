@@ -81,6 +81,7 @@ export type Policy = {
   lpd?: string;
   totalInstallments?: number;
   sumAssured?: number;
+  installmentTransactionNumbers?: Record<string, string>;
   dob?: string;
   mobile?: string;
   address?: string;
