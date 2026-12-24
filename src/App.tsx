@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type Policy, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab } from '@/ManageTab';
 import { formatAccountDropdownLabel, isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
-import { formatAmountInput, formatCurrency } from '@/lib/money';
+import { formatAmount, formatAmountInput, formatCurrency } from '@/lib/money';
 import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 import { supabase } from '@/lib/supabaseClient';
 import {
@@ -20,6 +22,7 @@ import {
   ChevronRight,
   CircleDollarSign,
   Clock3,
+  Download,
   Eye,
   EyeOff,
   FileCheck2,
@@ -32,6 +35,7 @@ import {
   Phone,
   Plus,
   Search,
+  Share2,
   SlidersHorizontal,
   Trash2,
   UploadCloud,
@@ -43,6 +47,7 @@ import {
 
 type AppTab = 'home' | 'policies' | 'list' | 'manage';
 type HomeView = 'dashboard' | 'due-list' | 'transactions';
+type BalanceDrilldown = 'payin' | 'payout' | 'opening-balances' | 'statement';
 type DatePeriod = 'all' | 'today' | 'yesterday' | 'weekly' | 'monthly' | 'custom';
 type FilterState = { financialYear: string; period: DatePeriod; from: string; to: string };
 type FormState = {
@@ -328,6 +333,7 @@ function App() {
   const [subPage, setSubPage] = useState<{ title: string; onBack: () => void } | null>(null);
   const ledgerReturnPageRef = useRef<{ title: string; onBack: () => void } | null>(null);
   const [homeView, setHomeView] = useState<HomeView>('dashboard');
+  const [balanceDrilldown, setBalanceDrilldown] = useState<BalanceDrilldown | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
   const [ledgerCustomerId, setLedgerCustomerId] = useState<string | null>(null);
@@ -683,6 +689,7 @@ function App() {
     payin: visibleTransactions.filter(({ type, category }) => type === 'payin' && category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0),
     payout: visibleTransactions.filter(({ type, category }) => type === 'payout' && category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0),
   }), [visibleTransactions]);
+  const totalOpeningBalance = useMemo(() => customers.reduce((sum, customer) => sum + (customer.openingBalance ?? 0), 0), [customers]);
   const netBalance = totals.payin - totals.payout;
   const monthDuePremium = monthDuePolicies.reduce((sum, { policy }) => sum + policy.premium, 0);
   const monthTransactionTotal = monthTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
@@ -696,12 +703,6 @@ function App() {
       setToast('The Smart Balance default could not be saved. Check local storage permissions.');
     }
   };
-  const makePeriodSelection = (period: DatePeriod, financialYear = filter.financialYear): FilterState => ({
-    financialYear,
-    period,
-    from: period === 'custom' ? filter.from : '',
-    to: period === 'custom' ? filter.to : '',
-  });
   const profileCustomer = customers.find((customer) => customer.id === profileCustomerId) ?? null;
   const ledgerCustomer = customers.find((customer) => customer.id === ledgerCustomerId) ?? null;
   const transactionCustomer = customers.find((customer) => customer.id === selectedTransactionCustomerId) ?? null;
@@ -1185,34 +1186,17 @@ function App() {
 
             <section className="mb-6 overflow-hidden rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7">
               <div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="text-sm text-blue-100">{filter.period === 'all' ? `FY ${filter.financialYear}` : filter.period === 'custom' ? `Custom Date · ${filter.from || 'start'} to ${filter.to || 'end'}` : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`} · {visibleTransactions.length} transactions</p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Select Period</button></div>
-              {isFilterOpen && <div className="mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-slate-900 sm:grid-cols-2">
-                <div>
-                  <p className="text-xs font-bold text-slate-500">Financial Years</p>
-                  <div className="mt-2 grid gap-2">
-                    {FINANCIAL_YEARS.map((year) => {
-                      const selection = makePeriodSelection('all', year);
-                      return <SmartBalancePeriodOption key={year} label={`FY ${year}`} selected={filter.period === 'all' && filter.financialYear === year} isDefault={Boolean(savedSmartBalanceDefault && isSameSmartBalanceSelection(savedSmartBalanceDefault, selection))} onSelect={() => setFilter((current) => ({ ...current, financialYear: year, period: 'all' }))} onSetDefault={() => saveSmartBalanceDefault(selection)} />;
-                    })}
-                  </div>
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-slate-500">Periods</p>
-                  <div className="mt-2 grid gap-2">
-                    {([
-                      ['today', 'Today'],
-                      ['yesterday', 'Yesterday'],
-                      ['weekly', 'Weekly'],
-                      ['monthly', 'Monthly'],
-                      ['custom', 'Custom Date'],
-                    ] as const).map(([period, label]) => {
-                      const selection = makePeriodSelection(period);
-                      return <SmartBalancePeriodOption key={period} label={label} selected={filter.period === period} isDefault={Boolean(savedSmartBalanceDefault && isSameSmartBalanceSelection(savedSmartBalanceDefault, selection))} onSelect={() => setFilter((current) => ({ ...current, period }))} onSetDefault={() => saveSmartBalanceDefault(selection)} />;
-                    })}
-                  </div>
-                </div>
-                {filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => setFilter((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => setFilter((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
-              </div>}
-              <div className="grid grid-cols-2 gap-3"><Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" /><Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" /><div className="col-span-2 rounded-2xl border-2 border-[#FFD700] bg-white/10 p-4 shadow-[0_0_12px_rgba(250,204,21,0.35)] ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">Net balance</span><CircleDollarSign size={18} className={netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'} /></div><p className={`text-xl font-black ${netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{netBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(netBalance))}</p><p className="mt-1 text-[11px] text-blue-100">{netBalance >= 0 ? 'Available with advisor' : 'Customer amount due'}</p></div></div>
+              <button type="button" onClick={() => setBalanceDrilldown('opening-balances')} className="mb-5 text-left text-xs font-bold text-yellow-200 underline decoration-yellow-200/60 underline-offset-4 hover:text-white">Opening Balance: {totalOpeningBalance < 0 ? '−' : ''}{formatCurrency(Math.abs(totalOpeningBalance))}</button>
+              {isFilterOpen && <SmartBalancePeriodPanel filter={filter} onChange={setFilter} savedDefault={savedSmartBalanceDefault} onSaveDefault={saveSmartBalanceDefault} />}
+              <div className="grid grid-cols-2 gap-3">
+                <Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" onClick={() => setBalanceDrilldown('payin')} />
+                <Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" onClick={() => setBalanceDrilldown('payout')} />
+                <button type="button" onClick={() => setBalanceDrilldown('statement')} aria-label="View net balance statement" className="col-span-2 rounded-2xl border-2 border-[#FFD700] bg-white/10 p-4 text-left shadow-[0_0_12px_rgba(250,204,21,0.35)] ring-1 ring-white/10 transition hover:bg-white/15 focus:outline-none focus:ring-4 focus:ring-yellow-200/50">
+                  <div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">Net balance</span><CircleDollarSign size={18} className={netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'} /></div>
+                  <p className={`text-xl font-black ${netBalance >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{netBalance < 0 ? '-' : ''}{formatCurrency(Math.abs(netBalance))}</p>
+                  <p className="mt-1 text-[11px] text-blue-100">{netBalance >= 0 ? 'Available with advisor' : 'Customer amount due'}</p>
+                </button>
+              </div>
             </section>
 
             <section className="mb-7 rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm sm:p-5">
@@ -1253,6 +1237,18 @@ function App() {
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
+      {balanceDrilldown && activeTab === 'home' && <SmartBalanceDrilldown
+        view={balanceDrilldown}
+        customers={customers}
+        transactions={allTransactions}
+        filter={filter}
+        onFilterChange={setFilter}
+        savedDefault={savedSmartBalanceDefault}
+        onSaveDefault={saveSmartBalanceDefault}
+        onClose={() => setBalanceDrilldown(null)}
+        onEdit={(customer, transaction) => { setBalanceDrilldown(null); editTransaction(customer, transaction); }}
+        onDelete={deleteTransaction}
+      />}
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
       {transactionType === 'payout' && <PayoutTransactionModal homeLedgerMode={homeLedgerMode} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
       {transactionType === 'payin' && <TransactionModal homeLedgerMode={homeLedgerMode} type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={handleReceiptUpload} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} attachment={receiptAttachment} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} />}
@@ -1638,8 +1634,8 @@ function SplashScreen() {
   return <div className="splash-screen relative grid min-h-screen place-items-center overflow-hidden px-8 text-center"><div className="splash-glow splash-glow-one" /><div className="splash-glow splash-glow-two" /><div className="splash-frame splash-frame-top"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="splash-frame splash-frame-bottom"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-left"><span className="bg-[#FACC15]" /><span className="bg-[#003399]" /></div><div className="splash-frame splash-frame-right"><span className="bg-[#003399]" /><span className="bg-[#FACC15]" /></div><div className="relative z-10 flex w-full max-w-sm flex-col items-center"><div className="splash-logo-wrap"><img src="/app-logo.png" alt="DG Insurance and Financial Benefactor" className="h-auto w-full" /></div><p className="mt-8 text-sm font-black uppercase tracking-[0.24em] text-[#FACC15]">Welcome to DG Insurance</p><h1 className="mt-2 text-xl font-black tracking-tight text-white sm:text-2xl">DG Insurance Policy Manage Data</h1><div className="mt-7 h-1.5 w-40 overflow-hidden rounded-full bg-white/20"><div className="splash-loader h-full w-1/2 rounded-full bg-[#FACC15]" /></div></div></div>;
 }
 
-function Metric({ label, value, icon, color }: { label: string; value: string; icon: ReactNode; color: string }) {
-  return <div className="rounded-2xl border-2 border-[#FFD700] shadow-[0_0_12px_rgba(250,204,21,0.35)] bg-white/10 p-4 ring-1 ring-white/10"><div className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">{label}</span><span className={color}>{icon}</span></div><p className="text-xl font-black text-white">{value}</p><p className="mt-1 text-[11px] text-blue-100">Updated instantly</p></div>;
+function Metric({ label, value, icon, color, onClick }: { label: string; value: string; icon: ReactNode; color: string; onClick: () => void }) {
+  return <button type="button" onClick={onClick} aria-label={`View ${label} transactions`} className="rounded-2xl border-2 border-[#FFD700] bg-white/10 p-4 text-left shadow-[0_0_12px_rgba(250,204,21,0.35)] ring-1 ring-white/10 transition hover:bg-white/15 focus:outline-none focus:ring-4 focus:ring-yellow-200/50"><span className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">{label}</span><span className={color}>{icon}</span></span><span className="block text-xl font-black text-white">{value}</span><span className="mt-1 block text-[11px] text-blue-100">Updated instantly</span></button>;
 }
 
 function SmartBalancePeriodOption({ label, selected, isDefault, onSelect, onSetDefault }: {
@@ -1652,6 +1648,258 @@ function SmartBalancePeriodOption({ label, selected, isDefault, onSelect, onSetD
   return <div className="flex items-center gap-2 rounded-xl border border-slate-200 p-1.5">
     <button type="button" aria-pressed={selected} onClick={onSelect} className={`min-w-0 flex-1 rounded-lg px-3 py-2 text-left text-xs font-bold transition ${selected ? 'bg-blue-50 text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}>{label}</button>
     <button type="button" aria-label={`Set ${label} as default period`} aria-pressed={isDefault} onClick={onSetDefault} className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-black transition ${isDefault ? 'bg-green-500 text-white hover:bg-green-600' : 'bg-yellow-400 text-slate-900 hover:bg-yellow-300'}`}>Default</button>
+  </div>;
+}
+
+function SmartBalancePeriodPanel({ filter, onChange, savedDefault, onSaveDefault }: {
+  filter: FilterState;
+  onChange: (updater: (current: FilterState) => FilterState) => void;
+  savedDefault: FilterState | null;
+  onSaveDefault: (selection: FilterState) => void;
+}) {
+  const periodOptions: [DatePeriod, string][] = [
+    ['today', 'Today'],
+    ['yesterday', 'Yesterday'],
+    ['weekly', 'Weekly'],
+    ['monthly', 'Monthly'],
+    ['custom', 'Custom Date'],
+  ];
+  return <div className="mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-slate-900 sm:grid-cols-2">
+    <div>
+      <p className="text-xs font-bold text-slate-500">Financial Year</p>
+      <div className="mt-2 grid gap-2">
+        {FINANCIAL_YEARS.map((year) => {
+          const selection = { ...filter, financialYear: year, period: 'all' as const, from: '', to: '' };
+          return <SmartBalancePeriodOption key={year} label={`FY ${year}`} selected={filter.period === 'all' && filter.financialYear === year} isDefault={Boolean(savedDefault && isSameSmartBalanceSelection(savedDefault, selection))} onSelect={() => onChange((current) => ({ ...current, financialYear: year, period: 'all', from: '', to: '' }))} onSetDefault={() => onSaveDefault(selection)} />;
+        })}
+      </div>
+    </div>
+    <div>
+      <p className="text-xs font-bold text-slate-500">Select Period</p>
+      <div className="mt-2 grid gap-2">
+        {periodOptions.map(([period, label]) => {
+          const selection = { ...filter, period, ...(period === 'custom' ? {} : { from: '', to: '' }) };
+          return <SmartBalancePeriodOption key={period} label={label} selected={filter.period === period} isDefault={Boolean(savedDefault && isSameSmartBalanceSelection(savedDefault, selection))} onSelect={() => onChange((current) => ({ ...current, period, ...(period === 'custom' ? {} : { from: '', to: '' }) }))} onSetDefault={() => onSaveDefault(selection)} />;
+        })}
+      </div>
+    </div>
+    {filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => onChange((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => onChange((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
+  </div>;
+}
+
+type BalanceStatementRow = { date: string; description: string; credit?: number; debit?: number; balance: number };
+
+type SmartBalanceDrilldownProps = {
+  view: BalanceDrilldown;
+  customers: Customer[];
+  transactions: JoinedTransaction[];
+  filter: FilterState;
+  onFilterChange: (updater: (current: FilterState) => FilterState) => void;
+  savedDefault: FilterState | null;
+  onSaveDefault: (selection: FilterState) => void;
+  onClose: () => void;
+  onEdit: (customer: Customer, transaction: Transaction) => void;
+  onDelete: (customerId: string, transaction: Transaction) => void;
+};
+
+const statementBlobToBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).replace(/^data:.*?;base64,/i, ''));
+  reader.onerror = () => reject(reader.error ?? new Error('The statement PDF could not be read.'));
+  reader.readAsDataURL(blob);
+});
+
+async function createBalanceStatementPdf(rows: BalanceStatementRow[], title: string, periodLabel: string) {
+  const { jsPDF } = await import('jspdf');
+  const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+  const margin = 10;
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const descriptionX = 36;
+  const descriptionWidth = 154;
+  let y = 16;
+  const writeHeader = () => {
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(14);
+    pdf.text(title, margin, y);
+    y += 6;
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
+    pdf.text(`${periodLabel} · ${rows.length} entries`, margin, y);
+    y += 8;
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.text('Date', margin, y);
+    pdf.text('Description', descriptionX, y);
+    pdf.text('Credit (Pay-In)', 216, y, { align: 'right' });
+    pdf.text('Debit (Pay-Out)', 248, y, { align: 'right' });
+    pdf.text('Balance', pageWidth - margin, y, { align: 'right' });
+    y += 3;
+    pdf.setDrawColor(0, 51, 153);
+    pdf.line(margin, y, pageWidth - margin, y);
+    y += 5;
+    pdf.setFont('helvetica', 'normal');
+  };
+  writeHeader();
+  rows.forEach((row) => {
+    const descriptionLines = pdf.splitTextToSize(row.description || '—', descriptionWidth);
+    const rowHeight = Math.max(1, descriptionLines.length) * 4 + 3;
+    if (y + rowHeight > pageHeight - margin) {
+      pdf.addPage();
+      y = 16;
+      writeHeader();
+    }
+    pdf.setFontSize(8);
+    pdf.text(row.date || '—', margin, y);
+    pdf.text(descriptionLines, descriptionX, y);
+    pdf.text(row.credit === undefined ? '—' : formatAmount(row.credit), 216, y, { align: 'right' });
+    pdf.text(row.debit === undefined ? '—' : formatAmount(row.debit), 248, y, { align: 'right' });
+    pdf.text(formatAmount(row.balance), pageWidth - margin, y, { align: 'right' });
+    y += rowHeight;
+  });
+  const safeTitle = title.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'statement';
+  return { blob: pdf.output('blob') as Blob, filename: `${safeTitle}_${new Date().toISOString().slice(0, 10)}.pdf` };
+}
+
+function downloadStatementBlob(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.position = 'fixed';
+  anchor.style.left = '-9999px';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+function SmartBalanceDrilldown({ view, customers, transactions, filter, onFilterChange, savedDefault, onSaveDefault, onClose, onEdit, onDelete }: SmartBalanceDrilldownProps) {
+  const [openingFilter, setOpeningFilter] = useState<'all' | 'plus' | 'minus'>('all');
+  const [pdfAction, setPdfAction] = useState<'download' | 'share' | null>(null);
+  const [pdfError, setPdfError] = useState('');
+  const [pdfMessage, setPdfMessage] = useState('');
+  const periodDates = getPeriodDates(filter);
+  const openingRows = customers
+    .map((customer) => ({ customer, amount: customer.openingBalance ?? 0 }))
+    .filter(({ amount }) => amount !== 0)
+    .sort((first, second) => first.customer.name.localeCompare(second.customer.name, undefined, { sensitivity: 'base' }));
+  const netOpeningBalance = openingRows.reduce((sum, row) => sum + row.amount, 0);
+  const visibleOpeningRows = openingRows.filter(({ amount }) => openingFilter === 'all' || (openingFilter === 'plus' ? amount > 0 : amount < 0));
+  const visibleTransactions = useMemo(() => transactions
+    .filter((transaction) => transaction.category !== 'customer-self-paid'
+      && transaction.date >= periodDates.from && transaction.date <= periodDates.to
+      && (view === 'statement' || transaction.type === view))
+    .sort((first, second) => view === 'statement'
+      ? first.date.localeCompare(second.date) || (first.createdAt || '').localeCompare(second.createdAt || '')
+      : second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')),
+  [transactions, periodDates.from, periodDates.to, view]);
+  let runningBalance = 0;
+  const statementRows: BalanceStatementRow[] = visibleTransactions.map((transaction) => {
+    const isPayin = transaction.type === 'payin';
+    runningBalance += isPayin ? transaction.amount : -transaction.amount;
+    const policy = transaction.customer.policies.find((item) => item.number === transaction.policyNumber);
+    const description = transaction.policyNumber
+      ? `${transaction.customer.name} · ${policy?.holderName || transaction.customer.name} · Policy ${transaction.policyNumber}`
+      : `${transaction.customer.name} · Family Account`;
+    return {
+      date: formatDate(transaction.date),
+      description,
+      credit: isPayin ? transaction.amount : undefined,
+      debit: isPayin ? undefined : transaction.amount,
+      balance: runningBalance,
+    };
+  });
+  const transactionTotal = visibleTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
+  const statementCredits = visibleTransactions.filter((transaction) => transaction.type === 'payin').reduce((sum, transaction) => sum + transaction.amount, 0);
+  const statementDebits = visibleTransactions.filter((transaction) => transaction.type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0);
+  const periodLabel = filter.period === 'all'
+    ? `FY ${filter.financialYear}`
+    : filter.period === 'custom'
+      ? `Custom Date · ${periodDates.from} to ${periodDates.to}`
+      : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`;
+  const title = view === 'payin' ? 'Total Pay-In Transactions'
+    : view === 'payout' ? 'Total Pay-Out Transactions'
+      : view === 'opening-balances' ? 'Opening Balances'
+        : 'Net Balance Statement';
+
+  const exportStatement = async (action: 'download' | 'share') => {
+    setPdfAction(action);
+    setPdfError('');
+    setPdfMessage('');
+    try {
+      const { blob, filename } = await createBalanceStatementPdf(statementRows, title, periodLabel);
+      if (action === 'download') {
+        if (Capacitor.isNativePlatform()) {
+          await Filesystem.writeFile({ path: filename, data: await statementBlobToBase64(blob), directory: Directory.Documents });
+          setPdfMessage(`Saved to Documents: ${filename}`);
+        } else {
+          downloadStatementBlob(blob, filename);
+          setPdfMessage(`Download started: ${filename}`);
+        }
+        return;
+      }
+      if (Capacitor.isNativePlatform()) {
+        const saved = await Filesystem.writeFile({ path: filename, data: await statementBlobToBase64(blob), directory: Directory.Cache });
+        await Share.share({ title: 'Share Net Balance Statement', text: filename, url: saved.uri, dialogTitle: 'Share statement PDF' });
+        setPdfMessage(`Ready to share: ${filename}`);
+        return;
+      }
+      if (navigator.share) {
+        const file = new File([blob], filename, { type: 'application/pdf' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: filename, files: [file] });
+          return;
+        }
+      }
+      downloadStatementBlob(blob, filename);
+      setPdfMessage('File sharing is not available in this browser; the PDF download has started.');
+    } catch (reason) {
+      if (reason instanceof Error && reason.name === 'AbortError') {
+        setPdfMessage('Sharing was canceled.');
+      } else {
+        console.error(`Unable to ${action} net balance statement PDF.`, reason);
+        setPdfError(reason instanceof Error ? reason.message : `Unable to ${action} the statement PDF.`);
+      }
+    } finally {
+      setPdfAction(null);
+    }
+  };
+
+  return <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-50">
+    <main className="mx-auto min-h-screen max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
+      <button type="button" onClick={onClose} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Smart Balance</button>
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Smart Balance</p><h1 className="mt-1 text-2xl font-black text-slate-950">{title}</h1></div>
+        {view === 'statement' && <div className="flex gap-2"><button type="button" onClick={() => void exportStatement('download')} disabled={pdfAction !== null} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Download size={15} />{pdfAction === 'download' ? 'Preparing…' : 'Download'}</button><button type="button" onClick={() => void exportStatement('share')} disabled={pdfAction !== null} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Share2 size={15} />{pdfAction === 'share' ? 'Preparing…' : 'Share'}</button></div>}
+      </div>
+      {view !== 'opening-balances' && <SmartBalancePeriodPanel filter={filter} onChange={onFilterChange} savedDefault={savedDefault} onSaveDefault={onSaveDefault} />}
+      {pdfError && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{pdfError}</p>}
+      {pdfMessage && <p role="status" className="mb-4 rounded-xl border border-blue-100 bg-blue-50 px-3 py-2 text-xs font-bold text-[#003399]">{pdfMessage}</p>}
+      {view === 'opening-balances' ? <>
+        <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm"><p className="text-xs font-bold uppercase tracking-wider text-slate-500">Net Opening Balance</p><p className={`mt-1 text-2xl font-black ${netOpeningBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{netOpeningBalance < 0 ? '−' : ''}{formatCurrency(Math.abs(netOpeningBalance))}</p></div>
+        <div className="mb-4 flex flex-wrap gap-2">{([['all', 'All'], ['plus', 'Plus (+)'], ['minus', 'Minus (-)']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={openingFilter === value} onClick={() => setOpeningFilter(value)} className={`rounded-xl border-2 px-4 py-2 text-xs font-black ${openingFilter === value ? 'border-[#003399] bg-[#003399] text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50'}`}>{label}</button>)}</div>
+        <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
+          {visibleOpeningRows.map(({ customer, amount }) => <article key={customer.id} className="flex items-center justify-between gap-3 py-4"><div className="min-w-0"><p className="truncate text-sm font-black text-slate-900">{customer.name}</p><p className="mt-1 text-xs text-slate-500">{customer.phone || 'No mobile added'}</p></div><p className={`shrink-0 text-sm font-black ${amount >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{amount < 0 ? '−' : '+'}{formatCurrency(Math.abs(amount))}</p></article>)}
+          {!visibleOpeningRows.length && <p className="py-10 text-center text-sm font-semibold text-slate-500">No family accounts match this opening balance filter.</p>}
+        </div>
+      </> : view === 'statement' ? <>
+        <div className="mb-4 grid grid-cols-3 gap-2"><div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-[10px] font-bold text-slate-500">Credit</p><p className="mt-1 text-sm font-black text-emerald-700">{formatCurrency(statementCredits)}</p></div><div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-[10px] font-bold text-slate-500">Debit</p><p className="mt-1 text-sm font-black text-red-600">{formatCurrency(statementDebits)}</p></div><div className="rounded-xl border border-slate-200 bg-white p-3"><p className="text-[10px] font-bold text-slate-500">Net Balance</p><p className={`mt-1 text-sm font-black ${runningBalance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{runningBalance < 0 ? '−' : ''}{formatCurrency(Math.abs(runningBalance))}</p></div></div>
+        <div className="overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white">
+          <table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black">Date</th><th className="px-3 py-3 font-black">Description</th><th className="px-3 py-3 text-right font-black">Credit (Pay-In)</th><th className="px-3 py-3 text-right font-black">Debit (Pay-Out)</th><th className="px-3 py-3 text-right font-black">Balance</th></tr></thead><tbody className="divide-y divide-slate-100">{statementRows.map((row, index) => <tr key={`${row.date}-${index}`}><td className="whitespace-nowrap px-3 py-3 text-slate-600">{row.date}</td><td className="px-3 py-3 font-semibold text-slate-800">{row.description}</td><td className="whitespace-nowrap px-3 py-3 text-right font-bold text-emerald-700">{row.credit === undefined ? '—' : formatCurrency(row.credit)}</td><td className="whitespace-nowrap px-3 py-3 text-right font-bold text-red-600">{row.debit === undefined ? '—' : formatCurrency(row.debit)}</td><td className={`whitespace-nowrap px-3 py-3 text-right font-black ${row.balance >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{row.balance < 0 ? '−' : ''}{formatCurrency(Math.abs(row.balance))}</td></tr>)}</tbody></table>
+          {!statementRows.length && <p className="py-10 text-center text-sm font-semibold text-slate-500">No Pay-In or Pay-Out transactions in this period.</p>}
+        </div>
+      </> : <>
+        <div className="mb-4 rounded-xl bg-[#003399] px-4 py-3 text-white"><span className="text-sm font-bold">{visibleTransactions.length} {visibleTransactions.length === 1 ? 'Transaction' : 'Transactions'}</span><span className="float-right text-sm font-black">{formatCurrency(transactionTotal)}</span></div>
+        <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
+          {visibleTransactions.map((transaction) => <article key={`${transaction.customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-3"><span className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-xl ${transaction.type === 'payin' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-[#003399]'}`}>{transaction.type === 'payin' ? <ArrowDownToLine size={17} /> : <ArrowUpFromLine size={17} />}</span><div className="min-w-0"><p className="truncate text-sm font-black text-slate-900">{transaction.customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)}{transaction.policyNumber ? ` · Policy ${transaction.policyNumber}` : ' · Family Account'}</p><p className="mt-1 text-xs text-slate-600">{transaction.remarks}</p></div></div>
+            <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end"><p className={`text-sm font-black ${transaction.type === 'payin' ? 'text-emerald-700' : 'text-[#003399]'}`}>{transaction.type === 'payin' ? '+' : '−'}{formatCurrency(transaction.amount)}</p><div className="flex items-center gap-1"><button type="button" onClick={() => onEdit(transaction.customer, transaction)} aria-label="Edit transaction" title="Edit" className="rounded-lg p-2 text-[#003399] hover:bg-blue-50"><Pencil size={15} /></button><button type="button" onClick={() => onDelete(transaction.customer.id, transaction)} aria-label="Delete transaction" title="Delete" className="rounded-lg p-2 text-red-600 hover:bg-red-50"><Trash2 size={15} /></button></div></div>
+          </article>)}
+          {!visibleTransactions.length && <p className="py-10 text-center text-sm font-semibold text-slate-500">No transactions in this period.</p>}
+        </div>
+      </>}
+    </main>
   </div>;
 }
 
