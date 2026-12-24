@@ -82,6 +82,7 @@ export type Policy = {
   totalInstallments?: number;
   sumAssured?: number;
   installmentTransactionNumbers?: Record<string, string>;
+  installmentReceipts?: Record<string, Transaction>;
   dob?: string;
   mobile?: string;
   address?: string;

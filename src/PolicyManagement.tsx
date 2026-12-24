@@ -31,11 +31,11 @@ import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { FilePasswordModal } from '@/lib/FilePasswordModal';
 import { isRecord, type ImportedPolicyBatch, type ManageData } from '@/manageData';
-import { PolicyFormPage, PolicyProfileView, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
+import { PolicyFormPage, PolicyProfileView, type PaidInstallmentEdit, type PolicyFamilyFields, type PolicyPageChange } from '@/PolicyProfile';
 
 type UpdateCustomers = (updater: (current: Customer[]) => Customer[]) => void;
 type UpdateManageData = (updater: (current: ManageData) => ManageData) => void;
-type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange };
+type ViewProps = { customers: Customer[]; onUpdate: UpdateCustomers; manageData: ManageData; onManageDataUpdate: UpdateManageData; onToast: (message: string) => void; onOpenCustomer: (id: string) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onEditPaidInstallment: (customer: Customer, policy: Policy, installment: PaidInstallmentEdit) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange };
 type PolicyDraft = { number: string; holderName: string; planNumber: string; term: string; ppt: string; doc: string; dom: string; lpd: string; mode: string; basicPremium: string; sumAssured: string; dob: string };
 type FamilyForm = { name: string; relation: string; address: string; district: string; state: string; tehsil: string; pinCode: string; country: string; phone: string; email: string; dob: string; openingBalance: string; policies: PolicyDraft[] };
 type FamilyImportRow = { name: string; phone: string; address: string; district: string; state: string; pinCode: string; country: string; dob: string };
@@ -354,7 +354,7 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
     onPageChange?.(null);
   };
   useEffect(() => { if (profileId && !accountCustomers.some((customer) => customer.id === profileId)) setProfileId(null); }, [accountCustomers, profileId]);
-  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onOpenLedger={onOpenLedger} onPageChange={onPageChange} />;
+  if (profileCustomer) return <FamilyProfilePage customer={profileCustomer} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setProfileId(null); onPageChange?.(null); }} onToast={onToast} onUpdate={onUpdate} onSaveFamily={(form, mergeNumbers) => { saveFamily(form, mergeNumbers, profileCustomer.id); }} onDeleteAccount={deleteAccount} onStartTransaction={onStartTransaction} onEditPaidInstallment={onEditPaidInstallment} onOpenLedger={onOpenLedger} onPageChange={onPageChange} />;
   return <section>
     <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <p className="mb-1 text-sm font-black uppercase tracking-[0.14em] text-[#003399]">Family Management</p>
@@ -427,7 +427,7 @@ function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImp
   </ModalShell>;
 }
 
-function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onOpenLedger, onPageChange }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange }) {
+function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onEditPaidInstallment, onOpenLedger, onPageChange }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onEditPaidInstallment: ViewProps['onEditPaidInstallment']; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [mergeSearch, setMergeSearch] = useState('');
@@ -477,7 +477,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     onDeleteAccount(customer, deleteMode === 'account-and-policies' ? deletePolicyNumbers : []);
     setShowDeleteAccount(false);
   };
-  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} />;
+  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setOpenPolicy(null); returnToFamily(); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} onEditPaidInstallment={onEditPaidInstallment} />;
   if (showAddPolicy) return <PolicyFormPage customers={customers} family={customer} onCancel={returnToFamily} onSave={(policy) => {
     onUpdate((current) => current.map((item) => item.id === customer.id ? { ...item, policies: [...item.policies.filter((existing) => existing.number !== policy.number), policy] } : item));
     setShowAddPolicy(false);
@@ -1063,7 +1063,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     <div className="space-y-3">{filteredLapsedRecords.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} selectMode={selectPolicies} selected={selectedPolicyKeys.includes(policySelectionKey(record))} onSelect={() => togglePolicySelection(record)} onOpen={() => { setSelectedLapsedKey(`${record.customer.id}:${record.policy.number}`); onPageChange?.('Lapsed Policy Details', () => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }); }} />)}{!filteredLapsedRecords.length && <EmptyState icon={<FileText size={28} />} title={lapsedRecords.length ? 'No lapsed policies match your search' : 'No lapsed policies found'} text={lapsedRecords.length ? 'Try another policy number or customer name.' : 'Import a lapsed list or check policy FUP dates.'} />}</div>
     {isLapsedImportOpen && <LapsedPolicyImportModal onClose={() => setIsLapsedImportOpen(false)} onImport={importLapsedPolicies} />}
   </section>;
-  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} />;
+  if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} onEditPaidInstallment={onEditPaidInstallment} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
   return <section>

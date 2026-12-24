@@ -5,6 +5,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type IndirectEntry, type Policy, type ReceiptAttachment, type SearchResult, type Transaction, type TransactionType } from '@/appTypes';
 import { FamilyAccountsView, PolicyListView } from '@/PolicyManagement';
+import type { PaidInstallmentEdit } from '@/PolicyProfile';
 import { LICReceiptModal } from '@/LICReceiptModal';
 import { ManageTab } from '@/ManageTab';
 import { formatAccountDropdownLabel, isValidBackup, loadManageData, normalizeManageData, type AccountKind, type FinancialAccount, type ManageData } from '@/manageData';
@@ -148,6 +149,22 @@ const seedCustomers: Customer[] = [
 const emptyForm = (branchCode = '164'): FormState => ({
   amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', discountWaived: 'false', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '',
 });
+
+function payoutMethodOption(method?: string) {
+  const normalized = method?.toLowerCase() || '';
+  if (normalized.includes('cash')) return 'Cash';
+  if (normalized.includes('cheque')) return 'Cheque';
+  if (normalized.includes('bank')) return 'Banks';
+  if (normalized.includes('card')) return 'Credit / Debit Card';
+  return 'UPI';
+}
+
+function paymentTimeInput(value?: string) {
+  if (!value) return '00:00';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '00:00';
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`;
+}
 
 const formatCurrencyPrecise = formatCurrency;
 const formatDate = (value: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`));
@@ -357,6 +374,7 @@ function App() {
   const [transactionType, setTransactionType] = useState<TransactionType | null>(null);
   const [homeLedgerMode, setHomeLedgerMode] = useState<'policy' | 'family'>('policy');
   const [editingTransactionId, setEditingTransactionId] = useState<string | null>(null);
+  const [editingInstallmentReceipt, setEditingInstallmentReceipt] = useState<{ policyNumber: string; dueDate: string; calculatedOnly: boolean } | null>(null);
   const [editingOtherTransaction, setEditingOtherTransaction] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
   const [transactionQuery, setTransactionQuery] = useState('');
   const [selectedTransactionCustomerId, setSelectedTransactionCustomerId] = useState<string | null>(null);
@@ -778,6 +796,7 @@ function App() {
 
   const openTransaction = (type: TransactionType, customerId?: string, policyNumber?: string) => {
     setEditingTransactionId(null);
+    setEditingInstallmentReceipt(null);
     setTransactionType(type);
     setTransactionQuery('');
     setSelectedTransactionCustomerId(customerId ?? null);
@@ -814,6 +833,16 @@ function App() {
       dueFrom,
       dueTo,
     });
+    setReceiptAttachment(null);
+  };
+
+  const closeTransactionModal = () => {
+    setTransactionType(null);
+    setEditingTransactionId(null);
+    setEditingInstallmentReceipt(null);
+    setSelectedTransactionCustomerId(null);
+    setTransactionQuery('');
+    setForm(emptyForm(manageData.settings.defaultCollectingBranchCode));
     setReceiptAttachment(null);
   };
 
@@ -870,7 +899,10 @@ function App() {
       return;
     }
     const paymentAccountId = accountForPayment.id;
-    const newTransactionId = editingTransactionId ?? `tx-${Date.now()}`;
+    const savedInstallmentReceipt = editingInstallmentReceipt?.calculatedOnly
+      ? selectedPolicy?.installmentReceipts?.[editingInstallmentReceipt.dueDate]
+      : undefined;
+    const newTransactionId = editingTransactionId ?? savedInstallmentReceipt?.id ?? `tx-${Date.now()}`;
     const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0 && paymentAccountId
       ? {
           id: `discount-${newTransactionId}`,
@@ -895,18 +927,49 @@ function App() {
     const shouldMarkInforce = /^\d{4}-\d{2}-\d{2}$/.test(updatedFup)
       && toLocalDateString(new Date()) <= addMonthsPreservingDay(updatedFup, 6);
     let transactionId = form.transactionId.trim();
-    if (transactionType === 'payout' && !transactionId) {
+    if (transactionType === 'payout' && !transactionId && !editingTransactionId && !editingInstallmentReceipt) {
       do {
         transactionId = String(Math.floor(10000000 + Math.random() * 90000000));
       } while (customers.some((customer) => customer.transactions.some((transaction) => transaction.transactionId === transactionId)));
     }
+    const editedPaymentDateTime = editingTransactionId || editingInstallmentReceipt
+      ? new Date(`${form.date}T${form.paymentTime || '00:00'}`)
+      : null;
+    const paymentDateTime = editedPaymentDateTime && !Number.isNaN(editedPaymentDateTime.getTime())
+      ? editedPaymentDateTime.toISOString()
+      : new Date().toISOString();
     const newTransaction: Transaction = transactionType === 'payin'
       ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
-      : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || `${form.receiptType} · ${form.paymentMethod}`, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime: new Date().toISOString(), dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
+      : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? savedInstallmentReceipt ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || `${form.receiptType} · ${form.paymentMethod}`, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime, referenceNote: form.referenceNote || undefined, dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? savedInstallmentReceipt?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
+    if (editingInstallmentReceipt?.calculatedOnly) {
+      setCustomers((current) => current.map((customer) => customer.id === transactionCustomer.id
+        ? {
+            ...customer,
+            policies: customer.policies.map((policy) => policy.number === editingInstallmentReceipt.policyNumber
+              ? {
+                  ...policy,
+                  installmentReceipts: { ...policy.installmentReceipts, [editingInstallmentReceipt.dueDate]: newTransaction },
+                  installmentTransactionNumbers: { ...policy.installmentTransactionNumbers, [editingInstallmentReceipt.dueDate]: transactionId },
+                }
+              : policy),
+          }
+        : customer));
+      closeTransactionModal();
+      setToast('Paid installment receipt updated.');
+      return;
+    }
     setCustomers((current) => current.map((customer) => {
       const policies = transactionType === 'payout' && selectedPolicy
         ? customer.policies.map((policy) => {
-            if (policy.number === form.policyNumber) return { ...policy, nextDue: updatedFup, ...(shouldMarkInforce ? { status: 'Inforce' as const } : {}) };
+            if (policy.number === form.policyNumber) {
+              const updatedPolicy = { ...policy, nextDue: updatedFup, ...(shouldMarkInforce ? { status: 'Inforce' as const } : {}) };
+              if (editingInstallmentReceipt && !editingInstallmentReceipt.calculatedOnly && policy.number === editingInstallmentReceipt.policyNumber) {
+                const transactionNumbers = { ...policy.installmentTransactionNumbers };
+                delete transactionNumbers[editingInstallmentReceipt.dueDate];
+                return { ...updatedPolicy, installmentTransactionNumbers: Object.keys(transactionNumbers).length ? transactionNumbers : undefined };
+              }
+              return updatedPolicy;
+            }
             if (previousTransaction?.type === 'payout' && policy.number === previousTransaction.policyNumber && previousTransaction.policyNumber !== form.policyNumber) {
               const latest = current.flatMap((item) => item.transactions).filter((item) => item.id !== previousTransaction.id && item.type === 'payout' && item.policyNumber === policy.number).sort((first, second) => second.date.localeCompare(first.date))[0];
               return { ...policy, nextDue: latest?.updatedFup || policy.lpd || policy.doc };
@@ -932,9 +995,7 @@ function App() {
         description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
       }],
     }));
-    setEditingTransactionId(null);
-    setTransactionType(null);
-    setReceiptAttachment(null);
+    closeTransactionModal();
     setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
   };
 
@@ -978,35 +1039,52 @@ function App() {
     setToast('Customer payment recorded, receipt is available in Manage → Receipt Printing, and FUP advanced.');
   };
 
-  const editTransaction = (customer: Customer, transaction: Transaction) => {
+  const editTransaction = (customer: Customer, transaction: Transaction, installmentEdit?: { policyNumber: string; dueDate: string; calculatedOnly: boolean }) => {
     if (!transaction.policyNumber) {
       setEditingOtherTransaction({ customer, transaction });
       return;
     }
-    setEditingTransactionId(transaction.id);
+    setEditingTransactionId(installmentEdit?.calculatedOnly ? null : transaction.id);
+    setEditingInstallmentReceipt(installmentEdit ?? null);
     setTransactionType(transaction.type);
+    setHomeLedgerMode(transaction.ledgerScope ?? 'policy');
     setSelectedTransactionCustomerId(customer.id);
     setTransactionQuery('');
+    const paymentMethod = payoutMethodOption(transaction.paymentMethod);
+    const paymentAccountId = manageData.accounts.some((account) => account.id === transaction.paymentAccountId)
+      ? transaction.paymentAccountId!
+      : matchingPaymentAccounts(paymentMethod, manageData.accounts)[0]?.id ?? (paymentMethod === 'Cash' ? 'cash' : '');
+    const installments = Math.max(1, transaction.installments || 1);
     setForm({
       ...emptyForm(manageData.settings.defaultCollectingBranchCode),
       amount: formatAmountInput(String(transaction.amount)),
       date: transaction.date,
+      paymentTime: paymentTimeInput(transaction.paymentDateTime || transaction.createdAt),
       remarks: transaction.description || transaction.remarks,
       policyNumber: transaction.policyNumber,
       transactionId: transaction.transactionId || '',
       collectingBranchCode: transaction.collectingBranchCode || manageData.settings.defaultCollectingBranchCode,
       receiptType: transaction.receiptType || 'Renewal Premium',
-      paymentMethod: transaction.paymentMethod || 'Cash',
-      paymentAccountId: transaction.paymentAccountId || 'cash',
+      paymentMethod,
+      paymentAccountId,
       referenceNote: transaction.referenceNote || '',
-      installments: String(transaction.installments || 1),
-      premiumAmount: formatAmountInput(String(transaction.premiumAmount ?? transaction.amount)),
-      lateFee: formatAmountInput(String(transaction.lateFee ?? 0)),
+      installments: String(installments),
+      premiumAmount: formatAmountInput(String(transaction.premiumAmount ?? Math.max(0, (transaction.amount - (transaction.lateFee ?? 0) - (transaction.extraCharges ?? 0)) / installments))),
+      lateFee: formatAmountInput(String(transaction.lateFee ?? transaction.discountAmount ?? 0)),
       extraCharges: formatAmountInput(String(transaction.extraCharges ?? 0)),
+      discountWaived: transaction.discountAmount ? 'true' : 'false',
       dueFrom: transaction.dueFrom || '',
       dueTo: transaction.dueTo || '',
     });
     setReceiptAttachment(transaction.receiptAttachment ?? null);
+  };
+
+  const editPaidInstallment = (customer: Customer, policy: Policy, installment: PaidInstallmentEdit) => {
+    editTransaction(customer, installment.receipt, {
+      policyNumber: policy.number,
+      dueDate: installment.dueDate,
+      calculatedOnly: !installment.transaction,
+    });
   };
 
   const saveFamilyOtherTransaction = (customerId: string, type: TransactionType, input: FamilyOtherTransactionInput) => {
@@ -1244,7 +1322,7 @@ function App() {
           onEdit={(customer, transaction) => { setBalanceDrilldown(null); editTransaction(customer, transaction); }}
           onDelete={deleteTransaction}
         />}
-        {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => {
+        {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onEditPaidInstallment={editPaidInstallment} onOpenLedger={(customerId) => {
           const familyPage = subPage;
           ledgerReturnPageRef.current = familyPage;
           setProfileCustomerId(null);
@@ -1252,13 +1330,13 @@ function App() {
           setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
         }} onPageChange={handlePageChange} /></div>}
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} accounts={manageData.accounts} onEdit={editTransaction} onDelete={deleteTransaction} onSaveOther={saveFamilyOtherTransaction} />}
-        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={() => {}} onPageChange={handlePageChange} />}
+        {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onEditPaidInstallment={editPaidInstallment} onOpenLedger={() => {}} onPageChange={handlePageChange} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
-      {transactionType === 'payout' && <PayoutTransactionModal homeLedgerMode={homeLedgerMode} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
-      {transactionType === 'payin' && <TransactionModal homeLedgerMode={homeLedgerMode} type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={handleReceiptUpload} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} attachment={receiptAttachment} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} />}
+      {transactionType === 'payout' && <PayoutTransactionModal isEditing={Boolean(editingTransactionId || editingInstallmentReceipt)} homeLedgerMode={homeLedgerMode} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={closeTransactionModal} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
+      {transactionType === 'payin' && <TransactionModal homeLedgerMode={homeLedgerMode} type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={closeTransactionModal} onSave={saveTransaction} fileName="" onUpload={handleReceiptUpload} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} attachment={receiptAttachment} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} />}
       {editingOtherTransaction && <FamilyOtherTransactionModal customer={editingOtherTransaction.customer} type={editingOtherTransaction.transaction.type} accounts={manageData.accounts} transaction={editingOtherTransaction.transaction} onClose={() => setEditingOtherTransaction(null)} onSave={(input) => { if (saveFamilyOtherTransaction(editingOtherTransaction.customer.id, editingOtherTransaction.transaction.type, { ...input, existingId: editingOtherTransaction.transaction.id })) setEditingOtherTransaction(null); }} />}
       {toast && <div className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-950 px-4 py-3 text-sm font-bold text-white shadow-2xl sm:bottom-8"><CheckCircle2 size={17} className="text-emerald-400" />{toast}</div>}
     </div>
