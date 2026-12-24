@@ -210,7 +210,7 @@ function updateDraft(draft: PolicyDraft, key: keyof PolicyDraft, value: string):
   return next;
 }
 
-export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onOpenLedger, onPageChange }: ViewProps) {
+export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onEditPaidInstallment, onOpenLedger, onPageChange }: ViewProps) {
   const [query, setQuery] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [profileId, setProfileId] = useState<string | null>(null);
@@ -695,7 +695,7 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
 
-export function PolicyListView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onPageChange }: ViewProps) {
+export function PolicyListView({ customers, onUpdate, manageData, onManageDataUpdate, onToast, onStartTransaction, onEditPaidInstallment, onPageChange }: ViewProps) {
   const [query, setQuery] = useState('');
   const [defaultStatus, setDefaultStatus] = useState<MasterPolicyStatus>(readMasterPolicyStatusDefault);
   const [status, setStatus] = useState<MasterPolicyStatus>(() => defaultStatus);
