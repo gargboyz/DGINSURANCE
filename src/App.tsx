@@ -348,7 +348,6 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [profileCustomerId, setProfileCustomerId] = useState<string | null>(null);
   const [ledgerCustomerId, setLedgerCustomerId] = useState<string | null>(null);
-  const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [savedSmartBalanceDefault, setSavedSmartBalanceDefault] = useState<FilterState | null>(readSmartBalanceDefault);
   const [filter, setFilter] = useState<FilterState>(() => {
     if (savedSmartBalanceDefault) return savedSmartBalanceDefault;
@@ -1196,9 +1195,8 @@ function App() {
             </section>
 
             <section className="mb-6 overflow-hidden rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7">
-              <div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="text-sm text-blue-100">{filter.period === 'all' ? `FY ${filter.financialYear}` : filter.period === 'custom' ? `Custom Date · ${filter.from || 'start'} to ${filter.to || 'end'}` : filter.period === 'all-time' ? 'All Time' : filter.period === 'this-month' ? 'This Month' : filter.period === 'last-month' ? 'Last Month' : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`} · {visibleTransactions.length} transactions</p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Select Period</button></div>
+              <SmartBalancePeriodPanel filter={filter} onChange={setFilter} savedDefault={savedSmartBalanceDefault} onSaveDefault={saveSmartBalanceDefault} />
               <button type="button" onClick={() => setBalanceDrilldown('opening-balances')} className="mb-5 text-left text-xs font-bold text-yellow-200 underline decoration-yellow-200/60 underline-offset-4 hover:text-white">Opening Balance: {totalOpeningBalance < 0 ? '−' : ''}{formatCurrency(Math.abs(totalOpeningBalance))}</button>
-              {isFilterOpen && <SmartBalancePeriodPanel filter={filter} onChange={setFilter} savedDefault={savedSmartBalanceDefault} onSaveDefault={saveSmartBalanceDefault} />}
               <div className="grid grid-cols-2 gap-3">
                 <Metric label="Total Pay-In" value={formatCurrency(totals.payin)} icon={<ArrowDownToLine size={18} />} color="text-emerald-300" onClick={() => setBalanceDrilldown('payin')} />
                 <Metric label="Total Pay-Out" value={formatCurrency(totals.payout)} icon={<ArrowUpFromLine size={18} />} color="text-amber-300" onClick={() => setBalanceDrilldown('payout')} />
@@ -1647,52 +1645,71 @@ function Metric({ label, value, icon, color, onClick }: { label: string; value: 
   return <button type="button" onClick={onClick} aria-label={`View ${label} transactions`} className="rounded-2xl border-2 border-[#FFD700] bg-white/10 p-4 text-left shadow-[0_0_12px_rgba(250,204,21,0.35)] ring-1 ring-white/10 transition hover:bg-white/15 focus:outline-none focus:ring-4 focus:ring-yellow-200/50"><span className="mb-3 flex items-center justify-between"><span className="text-xs font-semibold text-blue-100">{label}</span><span className={color}>{icon}</span></span><span className="block text-xl font-black text-white">{value}</span><span className="mt-1 block text-[11px] text-blue-100">Updated instantly</span></button>;
 }
 
-function SmartBalancePeriodOption({ label, selected, isDefault, onSelect, onSetDefault }: {
-  label: string;
-  selected: boolean;
-  isDefault: boolean;
-  onSelect: () => void;
-  onSetDefault: () => void;
-}) {
-  return <div className="flex items-center gap-2 rounded-xl border border-slate-200 p-1.5">
-    <button type="button" aria-pressed={selected} onClick={onSelect} className={`min-w-0 flex-1 rounded-lg px-3 py-2 text-left text-xs font-bold transition ${selected ? 'bg-blue-50 text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}>{label}</button>
-    <button type="button" aria-label={`Set ${label} as default period`} aria-pressed={isDefault} onClick={onSetDefault} className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-black transition ${isDefault ? 'bg-green-500 text-white hover:bg-green-600' : 'bg-yellow-400 text-slate-900 hover:bg-yellow-300'}`}>Default</button>
-  </div>;
-}
-
 function SmartBalancePeriodPanel({ filter, onChange, savedDefault, onSaveDefault }: {
   filter: FilterState;
   onChange: (updater: (current: FilterState) => FilterState) => void;
   savedDefault: FilterState | null;
   onSaveDefault: (selection: FilterState) => void;
 }) {
-  const periodOptions: [DatePeriod, string][] = [
-    ['today', 'Today'],
-    ['yesterday', 'Yesterday'],
-    ['weekly', 'Weekly'],
-    ['monthly', 'Monthly'],
-    ['custom', 'Custom Date'],
-  ];
-  return <div className="mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-4 text-slate-900 sm:grid-cols-2">
-    <div>
-      <p className="text-xs font-bold text-slate-500">Financial Year</p>
-      <div className="mt-2 grid gap-2">
-        {FINANCIAL_YEARS.map((year) => {
-          const selection = { ...filter, financialYear: year, period: 'all' as const, from: '', to: '' };
-          return <SmartBalancePeriodOption key={year} label={`FY ${year}`} selected={filter.period === 'all' && filter.financialYear === year} isDefault={Boolean(savedDefault && isSameSmartBalanceSelection(savedDefault, selection))} onSelect={() => onChange((current) => ({ ...current, financialYear: year, period: 'all', from: '', to: '' }))} onSetDefault={() => onSaveDefault(selection)} />;
-        })}
-      </div>
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [customDateOpen, setCustomDateOpen] = useState(false);
+  const allSelection: FilterState = { ...filter, period: 'all-time', from: '', to: '' };
+  const customSelection = filter.period === 'custom' ? filter : { ...filter, period: 'custom' as const, from: '', to: '' };
+  const customRangeValid = Boolean(filter.from && filter.to && filter.from <= filter.to);
+  const saveSelectedDefault = (selection: FilterState) => {
+    onSaveDefault(selection);
+    setMenuOpen(false);
+  };
+  const renderOption = (label: string, selection: FilterState, selected: boolean, onSelect: () => void) => {
+    const isDefault = Boolean(savedDefault && isSameSmartBalanceSelection(savedDefault, selection));
+    return <div key={label} className={`flex items-center gap-2 rounded-lg px-2 py-1 ${selected ? 'bg-blue-50' : ''}`}>
+      <button type="button" aria-pressed={selected} onClick={onSelect} className={`min-w-0 flex-1 py-1.5 text-left text-xs font-semibold transition ${selected ? 'text-[#003399]' : 'text-slate-700 hover:text-[#003399]'}`}>{label}</button>
+      {selected && (isDefault
+        ? <span className="shrink-0 rounded-md bg-emerald-100 px-2 py-1 text-[10px] font-black text-emerald-700">Default</span>
+        : <button type="button" disabled={selection.period === 'custom' && !customRangeValid} onClick={() => saveSelectedDefault(selection)} className="shrink-0 rounded-md bg-yellow-300 px-2 py-1 text-[10px] font-black text-slate-900 transition hover:bg-yellow-200 disabled:cursor-not-allowed disabled:opacity-40">Set as Default</button>)}
+    </div>;
+  };
+  const selectPeriod = (period: 'all-time' | 'custom') => {
+    if (period === 'all-time') {
+      onChange(() => allSelection);
+      setCustomDateOpen(false);
+    } else {
+      onChange((current) => ({ ...current, period, ...(current.period === 'custom' ? {} : { from: '', to: '' }) }));
+      setCustomDateOpen(true);
+    }
+    setMenuOpen(false);
+  };
+  const selectFinancialYear = (financialYear: string) => {
+    onChange((current) => ({ ...current, financialYear, period: 'all', from: '', to: '' }));
+    setMenuOpen(false);
+    setCustomDateOpen(false);
+  };
+
+  return <div className="mb-5">
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-2 text-blue-100"><WalletCards size={17} className="shrink-0" /><span className="truncate text-xs font-bold uppercase tracking-[0.16em]">Smart Balance</span></div>
+      <button type="button" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} />Select Period<ChevronDown size={14} className={`transition-transform ${menuOpen ? 'rotate-180' : ''}`} /></button>
     </div>
-    <div>
-      <p className="text-xs font-bold text-slate-500">Select Period</p>
-      <div className="mt-2 grid gap-2">
-        {periodOptions.map(([period, label]) => {
-          const selection = { ...filter, period, ...(period === 'custom' ? {} : { from: '', to: '' }) };
-          return <SmartBalancePeriodOption key={period} label={label} selected={filter.period === period} isDefault={Boolean(savedDefault && isSameSmartBalanceSelection(savedDefault, selection))} onSelect={() => onChange((current) => ({ ...current, period, ...(period === 'custom' ? {} : { from: '', to: '' }) }))} onSetDefault={() => onSaveDefault(selection)} />;
-        })}
+    {menuOpen && <div className="mt-3 rounded-xl border border-white/20 bg-white p-2 text-slate-900 shadow-lg">
+      {renderOption('All (All Time)', allSelection, filter.period === 'all-time', () => selectPeriod('all-time'))}
+      <p className="px-2 pt-2 text-[10px] font-black uppercase tracking-wider text-slate-400">Financial Years</p>
+      {SMART_BALANCE_DRILLDOWN_FINANCIAL_YEARS.map((year) => {
+        const selection: FilterState = { ...filter, financialYear: year, period: 'all', from: '', to: '' };
+        return renderOption(`FY ${year}`, selection, filter.period === 'all' && filter.financialYear === year, () => selectFinancialYear(year));
+      })}
+      {renderOption('Custom Date', customSelection, filter.period === 'custom', () => selectPeriod('custom'))}
+    </div>}
+    {customDateOpen && <div className="mt-3 rounded-xl border border-white/20 bg-white p-3 text-slate-900">
+      <div className="grid grid-cols-2 gap-3">
+        <label className="text-[11px] font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => onChange((current) => ({ ...current, from: event.target.value }))} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" /></label>
+        <label className="text-[11px] font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => {
+          const to = event.target.value;
+          onChange((current) => ({ ...current, to }));
+          if (to && filter.from && filter.from <= to) setCustomDateOpen(false);
+        }} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" /></label>
       </div>
-    </div>
-    {filter.period === 'custom' && <><label className="text-xs font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => onChange((current) => ({ ...current, from: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="text-xs font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => onChange((current) => ({ ...current, to: event.target.value }))} className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
+      <button type="button" disabled={!customRangeValid} onClick={() => setCustomDateOpen(false)} className="mt-3 h-9 rounded-lg bg-[#003399] px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">Apply</button>
+    </div>}
   </div>;
 }
 
