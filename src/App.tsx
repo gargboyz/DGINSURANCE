@@ -2186,7 +2186,8 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
   </div>;
 }
 
-function PayoutTransactionModal({ homeLedgerMode, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, accounts, attachment, onUpload, onAttachmentNameChange, onRemoveAttachment, onPaymentMethodChange, onPolicyChange, onDueFromMonthChange, onDueToMonthChange, defaultBranchCode }: {
+function PayoutTransactionModal({ isEditing = false, homeLedgerMode, query, setQuery, results, customer, form, updateForm, onSelect, onClose, onSave, accounts, attachment, onUpload, onAttachmentNameChange, onRemoveAttachment, onPaymentMethodChange, onPolicyChange, onDueFromMonthChange, onDueToMonthChange, defaultBranchCode }: {
+  isEditing?: boolean;
   homeLedgerMode: 'policy' | 'family';
   query: string;
   setQuery: (value: string) => void;
@@ -2225,7 +2226,8 @@ function PayoutTransactionModal({ homeLedgerMode, query, setQuery, results, cust
   </div>;
 }
 
-function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, onUpload, onAttachmentNameChange, onRemoveAttachment, onPaymentMethodChange, onPolicyChange, onDueFromMonthChange, onDueToMonthChange, defaultBranchCode }: {
+function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, accounts, attachment, onUpload, onAttachmentNameChange, onRemoveAttachment, onPaymentMethodChange, onPolicyChange, onDueFromMonthChange, onDueToMonthChange, defaultBranchCode }: {
+  isEditing?: boolean;
   customer: Customer;
   form: FormState;
   updateForm: (key: keyof FormState, value: string) => void;
@@ -2286,7 +2288,7 @@ function PayoutForm({ customer, form, updateForm, onSave, accounts, attachment, 
         {attachment && <><input aria-label="Custom Document Name" value={attachment.customName} onChange={(event) => onAttachmentNameChange(event.target.value)} className="h-10 w-40 rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" placeholder="Custom document name" /><button onClick={() => setPreviewOpen(true)} className="max-w-48 truncate rounded-full bg-blue-50 px-3 py-2 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2">{attachment.customName || 'Receipt attachment'}</button></>}
       </div>
     </div>
-    <button onClick={onSave} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]"><CheckCircle2 size={18} />Save LIC Pay-Out</button>
+   <button onClick={onSave} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]"><CheckCircle2 size={18} />{isEditing ? 'Update LIC Pay-Out' : 'Save LIC Pay-Out'}</button>
     {previewOpen && attachment && <ReceiptAttachmentPreview attachment={attachment} onClose={() => setPreviewOpen(false)} onDelete={onRemoveAttachment} />}
   </div>;
 }
