@@ -19,6 +19,7 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircleDollarSign,
   Clock3,
@@ -48,7 +49,7 @@ import {
 type AppTab = 'home' | 'policies' | 'list' | 'manage';
 type HomeView = 'dashboard' | 'due-list' | 'transactions';
 type BalanceDrilldown = 'payin' | 'payout' | 'opening-balances' | 'statement';
-type DatePeriod = 'all' | 'today' | 'yesterday' | 'weekly' | 'monthly' | 'custom';
+type DatePeriod = 'all' | 'all-time' | 'today' | 'yesterday' | 'weekly' | 'monthly' | 'this-month' | 'last-month' | 'custom';
 type FilterState = { financialYear: string; period: DatePeriod; from: string; to: string };
 type FormState = {
   amount: string;
@@ -85,6 +86,10 @@ const DAILY_LOGIN_DATE_KEY = 'dg-insurance-login-date';
 const CLOUD_STORE_KEY = 'main_advisor_state';
 const currentFinancialYearStart = (date: Date) => date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1;
 const FINANCIAL_YEARS = Array.from({ length: Math.max(2022, currentFinancialYearStart(new Date())) - 2022 + 1 }, (_, index) => {
+  const start = 2022 + index;
+  return `${start}-${String(start + 1).slice(-2)}`;
+});
+const SMART_BALANCE_DRILLDOWN_FINANCIAL_YEARS = Array.from({ length: Math.max(2026, currentFinancialYearStart(new Date())) - 2022 + 1 }, (_, index) => {
   const start = 2022 + index;
   return `${start}-${String(start + 1).slice(-2)}`;
 });
@@ -212,7 +217,13 @@ function getPeriodDates(filter: FilterState) {
   const yearEnd = endOfYear(filter.financialYear);
   if (filter.period === 'custom') return { from: filter.from || yearStart, to: filter.to || yearEnd };
   if (filter.period === 'all') return { from: yearStart, to: yearEnd };
+  if (filter.period === 'all-time') return { from: '0001-01-01', to: '9999-12-31' };
   const base = new Date(`${toLocalDateString(new Date())}T00:00:00`);
+  if (filter.period === 'this-month') return getMonthRange(toLocalDateString(base).slice(0, 7));
+  if (filter.period === 'last-month') {
+    const lastMonth = new Date(base.getFullYear(), base.getMonth() - 1, 1);
+    return getMonthRange(toLocalDateString(lastMonth).slice(0, 7));
+  }
   const from = new Date(base);
   const to = new Date(base);
   if (filter.period === 'yesterday') { from.setDate(from.getDate() - 1); to.setDate(to.getDate() - 1); }
@@ -228,7 +239,7 @@ function readSmartBalanceDefault(): FilterState | null {
     const parsed: unknown = JSON.parse(saved);
     if (typeof parsed === 'object' && parsed !== null && 'financialYear' in parsed && 'period' in parsed
       && typeof parsed.financialYear === 'string' && /^\d{4}-\d{2}$/.test(parsed.financialYear)
-      && ['all', 'today', 'yesterday', 'weekly', 'monthly', 'custom'].includes(String(parsed.period))
+      && ['all', 'all-time', 'today', 'yesterday', 'weekly', 'monthly', 'this-month', 'last-month', 'custom'].includes(String(parsed.period))
       && 'from' in parsed && typeof parsed.from === 'string' && 'to' in parsed && typeof parsed.to === 'string') {
       return parsed as FilterState;
     }
@@ -1175,7 +1186,7 @@ function App() {
 
       <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
         {activeTab === 'home' && (
-          profileCustomer ? <ProfileView customer={profileCustomer} onBack={() => setProfileCustomerId(null)} /> : homeView === 'dashboard' ? <>
+          balanceDrilldown ? null : profileCustomer ? <ProfileView customer={profileCustomer} onBack={() => setProfileCustomerId(null)} /> : homeView === 'dashboard' ? <>
             <section className="mb-6">
               <div className="mb-4 flex items-end justify-between gap-4"><div><p className="mb-1 text-xs font-bold tracking-[0.18em] text-[#003399]">{getGreeting(currentDate.getHours())}</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Your Business At A Glance</h2></div><div className="hidden rounded-2xl bg-amber-50 p-3 text-amber-700 sm:block"><Activity size={22} /></div></div>
               <div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={19} /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search by customer name or policy number" className="h-14 w-full rounded-2xl border border-slate-200 bg-white pl-12 pr-4 text-sm font-medium shadow-sm outline-none transition placeholder:text-slate-400 focus:border-[#003399] focus:ring-4 focus:ring-blue-100" />
@@ -1185,7 +1196,7 @@ function App() {
             </section>
 
             <section className="mb-6 overflow-hidden rounded-3xl border-2 border-[#FFD700] bg-[#003399] p-5 text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] sm:p-7">
-              <div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="text-sm text-blue-100">{filter.period === 'all' ? `FY ${filter.financialYear}` : filter.period === 'custom' ? `Custom Date · ${filter.from || 'start'} to ${filter.to || 'end'}` : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`} · {visibleTransactions.length} transactions</p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Select Period</button></div>
+              <div className="mb-7 flex flex-wrap items-start justify-between gap-4"><div><div className="mb-2 flex items-center gap-2 text-blue-100"><WalletCards size={17} /><span className="text-xs font-bold uppercase tracking-[0.16em]">Smart balance</span></div><p className="text-sm text-blue-100">{filter.period === 'all' ? `FY ${filter.financialYear}` : filter.period === 'custom' ? `Custom Date · ${filter.from || 'start'} to ${filter.to || 'end'}` : filter.period === 'all-time' ? 'All Time' : filter.period === 'this-month' ? 'This Month' : filter.period === 'last-month' ? 'Last Month' : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`} · {visibleTransactions.length} transactions</p></div><button onClick={() => setIsFilterOpen((open) => !open)} className="flex shrink-0 items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition hover:bg-white/20"><SlidersHorizontal size={15} /> Select Period</button></div>
               <button type="button" onClick={() => setBalanceDrilldown('opening-balances')} className="mb-5 text-left text-xs font-bold text-yellow-200 underline decoration-yellow-200/60 underline-offset-4 hover:text-white">Opening Balance: {totalOpeningBalance < 0 ? '−' : ''}{formatCurrency(Math.abs(totalOpeningBalance))}</button>
               {isFilterOpen && <SmartBalancePeriodPanel filter={filter} onChange={setFilter} savedDefault={savedSmartBalanceDefault} onSaveDefault={saveSmartBalanceDefault} />}
               <div className="grid grid-cols-2 gap-3">
@@ -1225,6 +1236,16 @@ function App() {
             </section>
           </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} onEdit={editTransaction} onDelete={deleteTransaction} />
         )}
+        {activeTab === 'home' && balanceDrilldown && <SmartBalanceDrilldown
+          view={balanceDrilldown}
+          customers={customers}
+          transactions={allTransactions}
+          filter={filter}
+          onFilterChange={setFilter}
+          onClose={() => setBalanceDrilldown(null)}
+          onEdit={(customer, transaction) => { setBalanceDrilldown(null); editTransaction(customer, transaction); }}
+          onDelete={deleteTransaction}
+        />}
         {activeTab === 'policies' && <div className={ledgerCustomer ? 'hidden' : ''}><FamilyAccountsView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onOpenLedger={(customerId) => {
           const familyPage = subPage;
           ledgerReturnPageRef.current = familyPage;
@@ -1237,18 +1258,6 @@ function App() {
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} />}
       </main>
 
-      {balanceDrilldown && activeTab === 'home' && <SmartBalanceDrilldown
-        view={balanceDrilldown}
-        customers={customers}
-        transactions={allTransactions}
-        filter={filter}
-        onFilterChange={setFilter}
-        savedDefault={savedSmartBalanceDefault}
-        onSaveDefault={saveSmartBalanceDefault}
-        onClose={() => setBalanceDrilldown(null)}
-        onEdit={(customer, transaction) => { setBalanceDrilldown(null); editTransaction(customer, transaction); }}
-        onDelete={deleteTransaction}
-      />}
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
       {transactionType === 'payout' && <PayoutTransactionModal homeLedgerMode={homeLedgerMode} query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} accounts={manageData.accounts} attachment={receiptAttachment} onUpload={handleReceiptUpload} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} onPaymentMethodChange={updatePaymentMethod} onPolicyChange={changeSelectedPolicy} onDueFromMonthChange={updateDueFromMonth} onDueToMonthChange={updateDueToMonth} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} />}
       {transactionType === 'payin' && <TransactionModal homeLedgerMode={homeLedgerMode} type="payin" query={transactionQuery} setQuery={setTransactionQuery} results={transactionResults} customer={transactionCustomer} form={form} updateForm={updateForm} onSelect={chooseTransactionResult} onClose={() => setTransactionType(null)} onSave={saveTransaction} fileName="" onUpload={handleReceiptUpload} extracted={null} checkedFields={{ transactionId: false, date: false, premiumAmount: false, lateFee: false, taxGst: false, installments: false }} onToggleField={() => undefined} defaultBranchCode={manageData.settings.defaultCollectingBranchCode} accounts={manageData.accounts} onPaymentMethodChange={updatePaymentMethod} attachment={receiptAttachment} onAttachmentNameChange={(customName) => setReceiptAttachment((current) => current ? { ...current, customName } : current)} onRemoveAttachment={() => setReceiptAttachment(null)} />}
@@ -1687,6 +1696,86 @@ function SmartBalancePeriodPanel({ filter, onChange, savedDefault, onSaveDefault
   </div>;
 }
 
+function SmartBalanceDrilldownPeriodFilter({ filter, onChange }: {
+  filter: FilterState;
+  onChange: (updater: (current: FilterState) => FilterState) => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [customDateOpen, setCustomDateOpen] = useState(false);
+  const quickPeriods: [DatePeriod, string][] = [
+    ['all-time', 'All Time'],
+    ['this-month', 'This Month'],
+    ['last-month', 'Last Month'],
+    ['today', 'Today'],
+    ['yesterday', 'Yesterday'],
+    ['weekly', 'Last 7 Days'],
+    ['monthly', 'Last 30 Days'],
+  ];
+  const compactDate = (date: string, includeYear = false) => new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    ...(includeYear ? { year: 'numeric' as const } : {}),
+  }).format(new Date(`${date}T00:00:00`));
+  const periodDates = getPeriodDates(filter);
+  let selectedLabel: string;
+  if (filter.period === 'all') selectedLabel = `FY ${filter.financialYear}`;
+  else if (filter.period === 'all-time') selectedLabel = 'All Time';
+  else if (filter.period === 'today' || filter.period === 'yesterday') {
+    selectedLabel = filter.period === 'today' ? 'Today' : 'Yesterday';
+  }
+  else if (filter.period === 'this-month' || filter.period === 'last-month') {
+    selectedLabel = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' }).format(new Date(`${periodDates.from}T00:00:00`));
+  } else if (filter.period === 'custom') {
+    selectedLabel = filter.from && filter.to
+      ? `${compactDate(filter.from)} - ${compactDate(filter.to, filter.from.slice(0, 4) !== filter.to.slice(0, 4))}`
+      : 'Custom Date';
+  } else {
+    selectedLabel = `${compactDate(periodDates.from)} - ${compactDate(periodDates.to)}`;
+  }
+  const selectPeriod = (period: DatePeriod) => {
+    if (period === 'custom') {
+      onChange((current) => ({ ...current, period, from: '', to: '' }));
+      setMenuOpen(false);
+      setCustomDateOpen(true);
+      return;
+    }
+    onChange((current) => ({ ...current, period, from: '', to: '' }));
+    setMenuOpen(false);
+    setCustomDateOpen(false);
+  };
+  const selectFinancialYear = (financialYear: string) => {
+    onChange((current) => ({ ...current, financialYear, period: 'all', from: '', to: '' }));
+    setMenuOpen(false);
+    setCustomDateOpen(false);
+  };
+  const customRangeValid = Boolean(filter.from && filter.to && filter.from <= filter.to);
+
+  if (customDateOpen) return <div className="mb-5 rounded-2xl border border-slate-200 bg-white p-3">
+    <div className="grid grid-cols-2 gap-3">
+      <label className="text-[11px] font-bold text-slate-500">Start Date<input type="date" value={filter.from} onChange={(event) => onChange((current) => ({ ...current, from: event.target.value }))} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" /></label>
+      <label className="text-[11px] font-bold text-slate-500">End Date<input type="date" value={filter.to} onChange={(event) => {
+        const to = event.target.value;
+        onChange((current) => ({ ...current, to }));
+        if (to && filter.from && filter.from <= to) setCustomDateOpen(false);
+      }} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" /></label>
+    </div>
+    <button type="button" disabled={!customRangeValid} onClick={() => setCustomDateOpen(false)} className="mt-3 h-9 rounded-lg bg-[#003399] px-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">Apply</button>
+  </div>;
+
+  return <div className="relative mb-5">
+    <button type="button" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)} className="inline-flex h-10 max-w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-[#003399] shadow-sm transition hover:bg-blue-50">
+      <CalendarDays size={15} className="shrink-0" /><span className="truncate">{selectedLabel}</span><ChevronDown size={15} className={`shrink-0 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
+    </button>
+    {menuOpen && <div className="absolute left-0 top-[calc(100%+6px)] z-20 max-h-[60vh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
+      <p className="px-2 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-400">Quick Periods</p>
+      <div className="grid grid-cols-2 gap-1">{quickPeriods.map(([period, label]) => <button key={period} type="button" onClick={() => selectPeriod(period)} className={`rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition ${filter.period === period ? 'bg-blue-50 text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}>{label}</button>)}</div>
+      <p className="mt-3 px-2 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-400">Financial Years</p>
+      <div className="grid grid-cols-2 gap-1">{SMART_BALANCE_DRILLDOWN_FINANCIAL_YEARS.map((year) => <button key={year} type="button" onClick={() => selectFinancialYear(year)} className={`rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition ${filter.period === 'all' && filter.financialYear === year ? 'bg-blue-50 text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}>{`FY ${year}`}</button>)}</div>
+      <button type="button" onClick={() => selectPeriod('custom')} className="mt-2 w-full rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-50">Custom Date</button>
+    </div>}
+  </div>;
+}
+
 type BalanceStatementRow = { date: string; description: string; credit?: number; debit?: number; balance: number };
 
 type SmartBalanceDrilldownProps = {
@@ -1695,8 +1784,6 @@ type SmartBalanceDrilldownProps = {
   transactions: JoinedTransaction[];
   filter: FilterState;
   onFilterChange: (updater: (current: FilterState) => FilterState) => void;
-  savedDefault: FilterState | null;
-  onSaveDefault: (selection: FilterState) => void;
   onClose: () => void;
   onEdit: (customer: Customer, transaction: Transaction) => void;
   onDelete: (customerId: string, transaction: Transaction) => void;
@@ -1774,7 +1861,7 @@ function downloadStatementBlob(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
-function SmartBalanceDrilldown({ view, customers, transactions, filter, onFilterChange, savedDefault, onSaveDefault, onClose, onEdit, onDelete }: SmartBalanceDrilldownProps) {
+function SmartBalanceDrilldown({ view, customers, transactions, filter, onFilterChange, onClose, onEdit, onDelete }: SmartBalanceDrilldownProps) {
   const [openingFilter, setOpeningFilter] = useState<'all' | 'plus' | 'minus'>('all');
   const [pdfAction, setPdfAction] = useState<'download' | 'share' | null>(null);
   const [pdfError, setPdfError] = useState('');
@@ -1815,9 +1902,13 @@ function SmartBalanceDrilldown({ view, customers, transactions, filter, onFilter
   const statementDebits = visibleTransactions.filter((transaction) => transaction.type === 'payout').reduce((sum, transaction) => sum + transaction.amount, 0);
   const periodLabel = filter.period === 'all'
     ? `FY ${filter.financialYear}`
-    : filter.period === 'custom'
-      ? `Custom Date · ${periodDates.from} to ${periodDates.to}`
-      : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`;
+    : filter.period === 'all-time'
+      ? 'All Time'
+      : filter.period === 'custom'
+        ? `Custom Date · ${filter.from || 'start'} to ${filter.to || 'end'}`
+        : filter.period === 'this-month' || filter.period === 'last-month'
+          ? new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' }).format(new Date(`${periodDates.from}T00:00:00`))
+          : `${filter.period.charAt(0).toUpperCase()}${filter.period.slice(1)}`;
   const title = view === 'payin' ? 'Total Pay-In Transactions'
     : view === 'payout' ? 'Total Pay-Out Transactions'
       : view === 'opening-balances' ? 'Opening Balances'
@@ -1866,14 +1957,13 @@ function SmartBalanceDrilldown({ view, customers, transactions, filter, onFilter
     }
   };
 
-  return <div className="fixed inset-0 z-[60] overflow-y-auto bg-slate-50">
-    <main className="mx-auto min-h-screen max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
-      <button type="button" onClick={onClose} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Smart Balance</button>
+  return <div className="mx-auto max-w-6xl">
+      <button type="button" onClick={onClose} className="mb-4 inline-flex h-10 items-center gap-2 rounded-xl px-2 text-sm font-black text-[#003399] transition hover:bg-blue-50"><ArrowLeft size={17} />Back to Smart Balance</button>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div><p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">Smart Balance</p><h1 className="mt-1 text-2xl font-black text-slate-950">{title}</h1></div>
         {view === 'statement' && <div className="flex gap-2"><button type="button" onClick={() => void exportStatement('download')} disabled={pdfAction !== null} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] disabled:opacity-60"><Download size={15} />{pdfAction === 'download' ? 'Preparing…' : 'Download'}</button><button type="button" onClick={() => void exportStatement('share')} disabled={pdfAction !== null} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white disabled:opacity-60"><Share2 size={15} />{pdfAction === 'share' ? 'Preparing…' : 'Share'}</button></div>}
       </div>
-      {view !== 'opening-balances' && <SmartBalancePeriodPanel filter={filter} onChange={onFilterChange} savedDefault={savedDefault} onSaveDefault={onSaveDefault} />}
+      {view !== 'opening-balances' && <SmartBalanceDrilldownPeriodFilter filter={filter} onChange={onFilterChange} />}
       {pdfError && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{pdfError}</p>}
       {pdfMessage && <p role="status" className="mb-4 rounded-xl border border-blue-100 bg-blue-50 px-3 py-2 text-xs font-bold text-[#003399]">{pdfMessage}</p>}
       {view === 'opening-balances' ? <>
@@ -1899,7 +1989,6 @@ function SmartBalanceDrilldown({ view, customers, transactions, filter, onFilter
           {!visibleTransactions.length && <p className="py-10 text-center text-sm font-semibold text-slate-500">No transactions in this period.</p>}
         </div>
       </>}
-    </main>
   </div>;
 }
 
