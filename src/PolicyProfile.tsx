@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { ArrowLeft, ArrowUpFromLine, CalendarDays, ChevronRight, Pencil, Printer, Save, Trash2 } from 'lucide-react';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, normalizeRelation, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, normalizeRelation, type Customer, type IndirectEntry, type Policy, type Transaction, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { StatementActions, type StatementRow } from '@/lib/StatementActions';
 import { LICReceiptModal } from '@/LICReceiptModal';
@@ -247,6 +247,10 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   const [profilePage, setProfilePage] = useState<'installments' | 'indirect' | null>(null);
   const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);
   const isLockedImport = manageData.importedPolicyBatches.some((batch) => batch.locked && batch.policyNumbers.includes(policy.number));
+  const policyAddress = [policy.address?.trim() || customer.address, customer.district, customer.state, customer.pinCode, customer.country]
+    .map((value) => value?.trim())
+    .filter(Boolean)
+    .join(', ');
   const policyTransactions = customer.transactions.filter((transaction) => transaction.policyNumber === policy.number);
   const paidTransactions = policyTransactions.filter((transaction) => transaction.type === 'payout').sort((first, second) => first.date.localeCompare(second.date));
   const scheduleMode = normalizedModes[policy.mode] || '';
@@ -380,7 +384,7 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
       <div className="mt-6 grid grid-cols-2 gap-4 border-t border-slate-100 pt-5 text-xs sm:grid-cols-3 lg:grid-cols-4">
         <Detail label="Date of Birth (DOB)" value={displayDate(policy.dob)} />
         <Detail label="Mobile" value={policy.mobile || customer.phone || '—'} />
-        <Detail label="Address" value={formatCustomerAddress({ ...customer, address: policy.address || customer.address }).join(', ') || '—'} />
+        <Detail label="Address" value={policyAddress || '—'} />
         <Detail label="Email" value={policy.email || customer.email || '—'} />
         <Detail label="Plan / Table · Term" value={`${policy.planNumber || policy.plan || '—'} · ${policy.term || '—'} yrs`} />
         <Detail label="DOC" value={displayDate(policy.doc)} />

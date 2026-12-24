@@ -26,7 +26,7 @@ import {
 import * as XLSX from 'xlsx';
 import { Capacitor } from '@capacitor/core';
 import { Contacts } from '@capacitor/contacts';
-import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, formatCustomerAddress, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
+import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
 import { FilePasswordModal } from '@/lib/FilePasswordModal';
@@ -402,7 +402,10 @@ function Avatar({ customer, size, onPhoto }: { customer: Customer; size: 'sm' | 
 
 function FamilyCard({ customer, onOpen, selectMode, selected, onSelect }: { customer: Customer; onOpen: () => void; selectMode: boolean; selected: boolean; onSelect: () => void }) {
   const [addressExpanded, setAddressExpanded] = useState(false);
-  const address = formatCustomerAddress(customer).join(', ');
+  const address = [customer.address, customer.district, customer.state, customer.pinCode, customer.country]
+    .map((value) => value?.trim())
+    .filter(Boolean)
+    .join(', ');
   return <article className="flex items-start gap-2 rounded-2xl border-2 border-[#003399] bg-white p-2.5 shadow-sm transition hover:shadow-md sm:p-3">
     {selectMode && <input type="checkbox" aria-label={`Select family account ${customer.name}`} checked={selected} onChange={onSelect} className="mt-3 h-4 w-4 shrink-0 accent-[#003399]" />}
     <div className="min-w-0 flex-1">
