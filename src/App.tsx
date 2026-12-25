@@ -912,10 +912,10 @@ function App() {
       ? selectedPolicy?.installmentReceipts?.[editingInstallmentReceipt.dueDate]
       : undefined;
     const newTransactionId = editingTransactionId ?? savedInstallmentReceipt?.id ?? `tx-${Date.now()}`;
-    const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0
+   const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0
       ? {
           id: `discount-${newTransactionId}`,
-          type: 'income',
+          type: 'expense',
           date: form.date,
           amount: discountAmount,
           source: 'Discount / Waived (Cash)',
@@ -1526,7 +1526,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
         id: entry.id,
         date: entry.date,
         amount: entry.amount,
-        direction: entry.type === 'income' ? 'credit' as const : 'debit' as const,
+        direction: entry.type === 'income' || entry.source.toLowerCase().includes('discount') ? 'credit' as const : 'debit' as const,
         entry,
       })),
     ];
@@ -1624,7 +1624,9 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
       {rows.map(({ record, net }) => {
         const transaction = record.kind === 'transaction' ? record.transaction : null;
         const title = record.kind === 'indirect'
-          ? `${record.entry.type === 'income' ? 'Indirect Income' : 'Indirect Expense'} · ${record.entry.source}`
+          ? record.entry.source.toLowerCase().includes('discount')
+            ? record.entry.source
+            : `${record.entry.type === 'income' ? 'Indirect Income' : 'Indirect Expense'} · ${record.entry.source}`
           : transaction?.category === 'family-transfer-in' ? 'F2F Transfer In'
             : transaction?.category === 'family-transfer-out' ? 'F2F Transfer Out'
               : transaction?.type === 'payin' ? `Pay-In · ${customer.name}` : `LIC Pay-Out · Policy ${transaction?.policyNumber}`;
