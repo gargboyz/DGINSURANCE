@@ -71,6 +71,7 @@ type FormState = {
   taxGst: string;
   referenceNote: string;
   isSelfPaid?: string;
+  discountAmount?: string;
   dueFrom: string;
   dueTo: string;
 };
@@ -869,9 +870,13 @@ function App() {
     const enteredLateFee = Number(form.lateFee || 0);
     const enteredExtraCharges = Number(form.extraCharges || 0);
     const discountWaived = form.discountWaived === 'true';
-    const discountAmount = discountWaived ? enteredLateFee + enteredExtraCharges : 0;
-    const lateFee = discountWaived ? 0 : enteredLateFee;
-    const extraCharges = discountWaived ? 0 : enteredExtraCharges;
+    const enteredDiscount = Math.max(0, Number(String(form.discountAmount || '0').replace(/,/g, '')) || 0);
+    const discountAmount = Math.min(enteredLateFee + enteredExtraCharges, enteredDiscount > 0 ? enteredDiscount : (discountWaived ? enteredLateFee + enteredExtraCharges : 0));
+    const customerLateFee = Math.max(0, enteredLateFee - discountAmount);
+    const remainingDiscount = Math.max(0, discountAmount - enteredLateFee);
+    const customerExtraCharges = Math.max(0, enteredExtraCharges - remainingDiscount);
+    const lateFee = customerLateFee;
+    const extraCharges = customerExtraCharges;
     if (transactionType === 'payout' && [premiumAmount, enteredLateFee, enteredExtraCharges].some((value) => !Number.isFinite(value) || value < 0)) {
       setToast('Premium, late fee, and extra charges must be non-negative amounts.');
       return;
@@ -2145,8 +2150,8 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
       updateForm('paymentAccountId', method === 'Cash' ? 'cash' : availableAccounts.find((account) => account.id !== 'cash')?.id ?? '');
     }
   };
-  const commitAmount = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges', value: string) => updateForm(key, formatAmountInput(value));
-  const formatOnEnter = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges') => (event: ReactKeyboardEvent<HTMLInputElement>) => {
+  const commitAmount = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges' | 'discountAmount', value: string) => updateForm(key, formatAmountInput(value));
+  const formatOnEnter = (key: 'amount' | 'premiumAmount' | 'lateFee' | 'extraCharges' |'discountAmount') => (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return;
     commitAmount(key, event.currentTarget.value);
     event.currentTarget.blur();
@@ -2172,7 +2177,53 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Number of installments"><input type="number" min="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
         <Field label="Basic premium (₹)"><input type="text" inputMode="decimal" value={form.premiumAmount} onChange={(event) => updateForm('premiumAmount', event.target.value)} onBlur={(event) => commitAmount('premiumAmount', event.currentTarget.value)} onKeyDown={formatOnEnter('premiumAmount')} placeholder="0.00" className="field" /></Field>
-        <Field label="Late fee (₹)"><input type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitAmount('lateFee', event.currentTarget.value)} onKeyDown={formatOnEnter('lateFee')} className="field" /></Field>
+        <Field label="Late fee (₹)">
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={form.lateFee}
+              onChange={(event) => updateForm('lateFee', event.target.value)}
+              onBlur={(event) => commitAmount('lateFee', event.currentTarget.value)}
+              onKeyDown={formatOnEnter('lateFee')}
+              className="field min-w-0 flex-1"
+              placeholder="0"
+            />
+            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-bold text-slate-700">
+              <input
+                type="checkbox"
+                checked={Number(String(form.discountAmount || '0').replace(/,/g, '')) > 0}
+                onChange={(event) => {
+                  if (event.target.checked) {
+                    updateForm('discountAmount', form.lateFee || '0');
+                  } else {
+                    updateForm('discountAmount', '0');
+                  }
+                }}
+                className="h-4 w-4 accent-[#003399]"
+              />
+              Discount
+            </label>
+          </div>
+          {Number(String(form.discountAmount || '0').replace(/,/g, '')) > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className="shrink-0 text-[11px] font-bold text-slate-500">Discount (₹):</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={form.discountAmount}
+                onChange={(event) => updateForm('discountAmount', event.target.value)}
+                onBlur={(event) => commitAmount('discountAmount', event.currentTarget.value)}
+                onKeyDown={formatOnEnter('discountAmount')}
+                className="field h-9 w-28 text-xs font-bold text-[#003399]"
+                placeholder="0"
+              />
+              <span className="text-[11px] text-slate-500">
+                (Net Late Fee: ₹{Math.max(0, Number(String(form.lateFee || '0').replace(/,/g, '')) - Number(String(form.discountAmount || '0').replace(/,/g, ''))).toLocaleString('en-IN')})
+              </span>
+            </div>
+          )}
+        </Field>
         <Field label="Extra charges / GST (₹)"><input type="text" inputMode="decimal" value={form.extraCharges} onChange={(event) => updateForm('extraCharges', event.target.value)} onBlur={(event) => commitAmount('extraCharges', event.currentTarget.value)} onKeyDown={formatOnEnter('extraCharges')} className="field" /></Field>
       </div>
     </>}
