@@ -103,11 +103,12 @@ type Props = {
   onEditPaidInstallment?: (customer: Customer, policy: Policy, installment: PaidInstallmentEdit) => void;
 };
 
-type ManagePage = 'home' | 'receipts' | 'banking' | 'f2f' | 'p2p' | 'expenses' | 'income' | 'profit' | 'imports' | 'settings';
+type ManagePage = 'home' | 'receipts' | 'banking' | 'self-payout' | 'f2f' | 'p2p' | 'expenses' | 'income' | 'profit' | 'imports' | 'settings';
 
 const pageTitles: Record<Exclude<ManagePage, 'home'>, string> = {
   receipts: 'Receipt Printing',
   banking: 'Banking & Accounts',
+  'self-payout': 'Policyholder Self Pay-Out',
   f2f: 'F2F Transfer',
   p2p: 'P2P Transfer',
   expenses: 'Indirect Expenses',
@@ -120,6 +121,7 @@ const pageTitles: Record<Exclude<ManagePage, 'home'>, string> = {
 const cards: { page: Exclude<ManagePage, 'home'>; icon: typeof Printer; description: string }[] = [
   { page: 'receipts', icon: Printer, description: 'Find and print LIC Pay-Out receipts' },
   { page: 'banking', icon: Landmark, description: 'Manage cash, bank, cards, and UPI ledgers' },
+  { page: 'self-payout', icon: UsersRound, description: 'View self-paid policy installments by date and mode' },
   { page: 'f2f', icon: ArrowLeftRight, description: 'Correct a transfer between family ledgers' },
   { page: 'p2p', icon: FileText, description: 'Move a LIC payment to the correct policy' },
   { page: 'expenses', icon: TrendingDown, description: 'Record and review indirect expenses' },
@@ -144,6 +146,7 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
 
   if (page === 'receipts') return <ReceiptsPage customers={customers} settings={data.settings} onEditPaidInstallment={onEditPaidInstallment} />;
   if (page === 'banking') return <BankingPage customers={customers} onCustomersChange={onCustomersChange} data={data} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
+  if (page === 'self-payout') return <SelfPayoutPage customers={customers} settings={data.settings} />;
   if (page === 'f2f') return <FamilyTransferPage customers={customers} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'p2p') return <PolicyTransferPage customers={customers} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'expenses' || page === 'income') return <IndirectEntriesPage type={page === 'income' ? 'income' : 'expense'} customers={customers} data={data} onCustomersChange={onCustomersChange} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
@@ -499,7 +502,184 @@ function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customer
     {receiptPreview && <LICReceiptModal customers={customers} entries={receiptPreview.entries} layout={receiptPreview.layout} onClose={() => setReceiptPreview(null)} settings={settings} />}
   </section>;
 }
+const selfPayoutModeOptions: { value: string; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'MLY', label: 'MLY' },
+  { value: 'QLY', label: 'QLY' },
+  { value: 'HLY', label: 'HLY' },
+  { value: 'YLY', label: 'YLY' },
+];
+const selfPayoutModeCode: Record<string, string> = { Monthly: 'MLY', MLY: 'MLY', Quarterly: 'QLY', QLY: 'QLY', 'Half-yearly': 'HLY', HLY: 'HLY', Yearly: 'YLY', YLY: 'YLY' };
 
+function SelfPayoutPage({ customers, settings }: { customers: Customer[]; settings: AdvisorSettings }) {
+  const [query, setQuery] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [dateFilter, setDateFilter] = useState<ReceiptDateFilter>('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const [selectedMonth, setSelectedMonth] = useState(today().slice(0, 7));
+  const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
+  const [selectedFinancialYear, setSelectedFinancialYear] = useState(String(currentFinancialYearStart()));
+  const [modeFilter, setModeFilter] = useState('all');
+  const [receiptPreview, setReceiptPreview] = useState<LICReceiptEntry | null>(null);
+
+  const allSelfPayouts = useMemo(() => customers.flatMap((customer) => customer.transactions
+    .filter((transaction) => transaction.type === 'payout' && transaction.category === 'customer-self-paid')
+    .map((transaction) => {
+      const policy = customer.policies.find((item) => item.number === transaction.policyNumber) ?? {
+        number: transaction.policyNumber,
+        plan: 'LIC Policy',
+        mode: '',
+        doc: '',
+        premium: transaction.premiumAmount ?? 0,
+        nextDue: '',
+      };
+      return {
+        customer,
+        policy,
+        transaction,
+        modeCode: selfPayoutModeCode[policy.mode] || '',
+      };
+    }))
+    .sort((first, second) => second.transaction.date.localeCompare(first.transaction.date)), [customers]);
+
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return allSelfPayouts.filter(({ customer, policy, transaction, modeCode }) => {
+      const matchesText = !term || `${customer.name} ${policy.holderName ?? ''} ${transaction.policyNumber} ${transaction.transactionId ?? ''} ${transaction.referenceNote ?? ''} ${transaction.date}`.toLowerCase().includes(term);
+      if (!matchesText) return false;
+      if (modeFilter !== 'all' && modeCode !== modeFilter) return false;
+      if (dateFilter === 'custom') return (!customFrom || transaction.date >= customFrom) && (!customTo || transaction.date <= customTo);
+      if (dateFilter === 'month') return transaction.date.startsWith(selectedMonth);
+      if (dateFilter === 'year') return transaction.date.startsWith(`${selectedYear}-`);
+      if (dateFilter === 'financial-year') return isWithinReportDates(transaction.date, selectedFinancialYear, '', '');
+      return true;
+    });
+  }, [allSelfPayouts, query, modeFilter, dateFilter, customFrom, customTo, selectedMonth, selectedYear, selectedFinancialYear]);
+
+  const totalAmount = filtered.reduce((sum, item) => sum + item.transaction.amount, 0);
+  const hasActiveFilter = dateFilter !== 'all' || modeFilter !== 'all';
+
+  return <section>
+    <PageHeading title="Policyholder Self Pay-Out" text="Read-only record of installments paid directly by policyholders (excluded from bank/cash accounts)." />
+
+    <div className="mb-4 grid grid-cols-2 gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
+      <div>
+        <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">Total Installments</p>
+        <p className="mt-1 text-xl font-black text-slate-950">{filtered.length}</p>
+      </div>
+      <div className="text-right">
+        <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">Total Self Pay-Out</p>
+        <p className="mt-1 text-xl font-black text-[#003399]">{formatCurrency(totalAmount)}</p>
+      </div>
+    </div>
+
+    <div className="relative mb-4 flex items-center gap-2">
+      <input
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="Search policy, policyholder, reference..."
+        className="h-12 min-w-0 flex-1 rounded-xl border-2 border-[#003399] bg-white px-4 text-sm outline-none focus:ring-4 focus:ring-blue-100"
+      />
+      <button
+        type="button"
+        onClick={() => setFilterOpen((open) => !open)}
+        aria-label="Toggle date and mode filters"
+        aria-expanded={filterOpen}
+        className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl border-2 transition ${filterOpen || hasActiveFilter ? 'border-[#FFD700] bg-[#003399] text-white' : 'border-[#003399] bg-white text-[#003399] hover:bg-blue-50'}`}
+      >
+        <CalendarDays size={20} />
+      </button>
+
+      {filterOpen && (
+        <div className="absolute right-0 top-[calc(100%+8px)] z-30 w-full max-w-sm space-y-3 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-xl">
+          <label className="block text-xs font-bold text-slate-600">
+            Date Filter
+            <select
+              value={dateFilter}
+              onChange={(event) => setDateFilter(event.target.value as ReceiptDateFilter)}
+              className="field mt-1.5"
+            >
+              <option value="all">All Dates</option>
+              <option value="month">Month</option>
+              <option value="year">Current / Selected Year</option>
+              <option value="financial-year">Financial Year (FY)</option>
+              <option value="custom">Custom Date Range</option>
+            </select>
+          </label>
+
+          {dateFilter === 'custom' && (
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-xs font-bold text-slate-600">From<input type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="field mt-1.5" /></label>
+              <label className="text-xs font-bold text-slate-600">To<input type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="field mt-1.5" /></label>
+            </div>
+          )}
+          {dateFilter === 'month' && (
+            <label className="block text-xs font-bold text-slate-600">Month<input type="month" value={selectedMonth} onChange={(event) => setSelectedMonth(event.target.value)} className="field mt-1.5" /></label>
+          )}
+          {dateFilter === 'year' && (
+            <label className="block text-xs font-bold text-slate-600">Year<input type="number" min="1900" max="9999" value={selectedYear} onChange={(event) => setSelectedYear(event.target.value)} className="field mt-1.5" /></label>
+          )}
+          {dateFilter === 'financial-year' && (
+            <label className="block text-xs font-bold text-slate-600">Financial Year<select value={selectedFinancialYear} onChange={(event) => setSelectedFinancialYear(event.target.value)} className="field mt-1.5">{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>
+          )}
+
+          <div className="border-t border-slate-100 pt-3">
+            <p className="mb-2 text-xs font-bold text-slate-600">Payment Mode</p>
+            <div className="grid grid-cols-5 gap-1.5">
+              {selfPayoutModeOptions.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={modeFilter === value}
+                  onClick={() => setModeFilter(value)}
+                  className={`h-9 rounded-lg border text-[11px] font-black transition ${modeFilter === value ? 'border-[#003399] bg-[#003399] text-white' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-blue-50'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button type="button" onClick={() => setFilterOpen(false)} className="h-10 w-full rounded-xl bg-[#003399] text-xs font-black text-white hover:bg-[#1E3A8A]">
+            Apply / Close
+          </button>
+        </div>
+      )}
+    </div>
+
+    <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
+      {filtered.map(({ customer, policy, transaction, modeCode }) => (
+        <article key={`${customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="text-sm font-black text-slate-900">
+              Policy {transaction.policyNumber} · {policy.holderName || customer.name}
+              {modeCode && <span className="ml-2 rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-black text-[#003399]">{modeCode}</span>}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {formatDate(transaction.date)} · Ref: {transaction.referenceNote || transaction.transactionId || 'Customer Self Paid'}
+            </p>
+          </div>
+          <div className="flex items-center justify-between gap-3 sm:justify-end">
+            <strong className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong>
+            <button
+              type="button"
+              onClick={() => setReceiptPreview({ customer, policy, transaction })}
+              className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white"
+            >
+              View Receipt
+            </button>
+          </div>
+        </article>
+      ))}
+      {!filtered.length && (
+        <p className="py-10 text-center text-sm text-slate-500">No policyholder self pay-out records match these filters.</p>
+      )}
+    </div>
+
+    {receiptPreview && <LICReceiptModal customers={customers} entries={[receiptPreview]} layout="single" onClose={() => setReceiptPreview(null)} settings={settings} />}
+  </section>;
+}
 const accountKinds: { value: AccountKind; label: string }[] = [
   { value: 'bank', label: 'Bank Account' },
   { value: 'credit-card', label: 'Credit Card' },

@@ -70,6 +70,7 @@ type FormState = {
   discountWaived: string;
   taxGst: string;
   referenceNote: string;
+  isSelfPaid?: string;
   dueFrom: string;
   dueTo: string;
 };
@@ -889,16 +890,19 @@ function App() {
       setToast('Choose a policy and verify its Due From and Due To periods.');
       return;
     }
-    const accountForPayment = form.paymentMethod === 'Cash'
-      ? manageData.accounts.find((account) => account.id === 'cash')
-      : manageData.accounts.find((account) => account.id === form.paymentAccountId && account.id !== 'cash');
-    if (!accountForPayment) {
+    const isSelfPaid = transactionType === 'payout' && form.isSelfPaid === 'true';
+    const accountForPayment = isSelfPaid
+      ? undefined
+      : form.paymentMethod === 'Cash'
+        ? manageData.accounts.find((account) => account.id === 'cash')
+        : manageData.accounts.find((account) => account.id === form.paymentAccountId && account.id !== 'cash');
+    if (!isSelfPaid && !accountForPayment) {
       setToast(form.paymentMethod === 'Cash'
         ? 'The Cash account is unavailable. Check Manage → Banking & Accounts.'
         : 'Choose a matching payment account before saving.');
       return;
     }
-    const paymentAccountId = accountForPayment.id;
+    const paymentAccountId = accountForPayment?.id ?? '';
     const savedInstallmentReceipt = editingInstallmentReceipt?.calculatedOnly
       ? selectedPolicy?.installmentReceipts?.[editingInstallmentReceipt.dueDate]
       : undefined;
@@ -911,7 +915,7 @@ function App() {
           amount: discountAmount,
           source: 'Discount / Waived',
           accountId: paymentAccountId,
-          accountName: accountForPayment.name,
+          accountName: accountForPayment?.name || 'Cash',
           tagType: 'policy',
           familyId: transactionCustomer.id,
           policyNumber: form.policyNumber,
@@ -939,8 +943,8 @@ function App() {
       ? editedPaymentDateTime.toISOString()
       : new Date().toISOString();
     const newTransaction: Transaction = transactionType === 'payin'
-      ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
-      : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? savedInstallmentReceipt ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment.name, description: form.remarks || `${form.receiptType} · ${form.paymentMethod}`, policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime, referenceNote: form.referenceNote || undefined, dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? savedInstallmentReceipt?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
+      ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment?.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
+      : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? savedInstallmentReceipt ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: isSelfPaid ? 'Customer Self Paid' : `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: isSelfPaid ? 'Customer Self Paid' : form.paymentMethod, paymentAccountId: isSelfPaid ? undefined : paymentAccountId, paymentAccountName: isSelfPaid ? undefined : accountForPayment?.name, category: isSelfPaid ? 'customer-self-paid' : undefined, description: form.remarks || (isSelfPaid ? 'Customer Self Paid' : `${form.receiptType} · ${form.paymentMethod}`), policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime, referenceNote: form.referenceNote || undefined, dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? savedInstallmentReceipt?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
     if (editingInstallmentReceipt?.calculatedOnly) {
       setCustomers((current) => current.map((customer) => customer.id === transactionCustomer.id
         ? {
@@ -1068,6 +1072,7 @@ function App() {
       paymentMethod,
       paymentAccountId,
       referenceNote: transaction.referenceNote || '',
+      isSelfPaid: transaction.category === 'customer-self-paid' ? 'true' : 'false',
       installments: String(installments),
       premiumAmount: formatAmountInput(String(transaction.premiumAmount ?? Math.max(0, (transaction.amount - (transaction.lateFee ?? 0) - (transaction.extraCharges ?? 0)) / installments))),
       lateFee: formatAmountInput(String(transaction.lateFee ?? transaction.discountAmount ?? 0)),
@@ -2258,7 +2263,21 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
   const nextDueDate = policy && form.dueTo ? advancePolicyDueDate(form.dueTo, policy.mode) : '';
   const paymentAccounts = form.paymentMethod === 'Cash' ? [] : accounts.filter((account) => account.id !== 'cash');
   return <div>
-    <div className="mb-3 rounded-xl border-2 border-[#003399] bg-white px-4 py-3"><p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p><h3 className="mt-1 truncate text-base font-black text-slate-950">{policy?.holderName || customer.name}</h3></div>
+   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 py-3">
+      <div className="min-w-0">
+        <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p>
+        <h3 className="mt-1 truncate text-base font-black text-slate-950">{policy?.holderName || customer.name}</h3>
+      </div>
+      <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-[#003399] bg-blue-50 px-3 py-2 text-xs font-black text-[#003399]">
+        <input
+          type="checkbox"
+          checked={form.isSelfPaid === 'true'}
+          onChange={(event) => updateForm('isSelfPaid', event.target.checked ? 'true' : 'false')}
+          className="h-4 w-4 accent-[#003399]"
+        />
+        Policyholder Self Pay-Out
+      </label>
+    </div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
       <div className="text-xs font-bold text-slate-500"><span>Late Fee / Extra Charges (₹)</span><div className="mt-2 flex items-center gap-2"><input aria-label="Late Fee / Extra Charges (₹)" type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field min-w-0 flex-1" /><label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]"><input type="checkbox" checked={waived} onChange={(event) => updateForm('discountWaived', event.target.checked ? 'true' : 'false')} className="accent-[#003399]" />Discount</label></div></div>
@@ -2278,10 +2297,23 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
       <Field label="Policy Number">{policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}</Field>
       <Field label="Plan &amp; PPT / Table-Term"><input value={policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} • PPT ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : ''} readOnly placeholder="Select a policy" className="field bg-slate-100" /></Field>
     </div>
-    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-      <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>
-      {form.paymentMethod !== 'Cash' && <Field label="Payment Account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select>{!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a non-cash account in Manage → Bank Accounts first.</span>}</Field>}
-    </div>
+   {form.isSelfPaid === 'true' ? (
+      <div className="mt-3">
+        <Field label="Reference Transaction">
+          <input
+            value={form.referenceNote}
+            onChange={(event) => updateForm('referenceNote', event.target.value)}
+            placeholder="e.g. Paid via Google Pay, Self QR, Customer Bank..."
+            className="field"
+          />
+        </Field>
+      </div>
+    ) : (
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>
+        {form.paymentMethod !== 'Cash' && <Field label="Payment Account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select>{!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a non-cash account in Manage → Bank Accounts first.</span>}</Field>}
+      </div>
+    )}
     <div className="mt-3 flex flex-wrap items-end justify-end gap-3 rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
         <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><Plus size={15} />Attach Receipt / PDF<input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" /></label>
