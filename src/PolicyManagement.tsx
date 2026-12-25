@@ -196,7 +196,7 @@ function policyFromDraft(draft: PolicyDraft, existing?: Policy): Policy {
 
 function netBalance(customer: Customer) {
   const transactionBalance = customer.transactions.filter((transaction) => transaction.category !== 'customer-self-paid').reduce((total, transaction) => total + (transaction.type === 'payin' ? transaction.amount : -transaction.amount), 0);
-  const indirectBalance = (customer.indirectEntries ?? []).reduce((total, entry) => total + (entry.type === 'income' ? entry.amount : -entry.amount), 0);
+ const indirectBalance = (customer.indirectEntries ?? []).reduce((total, entry) => total + (entry.type === 'income' || entry.source.toLowerCase().includes('discount') ? entry.amount : -entry.amount), 0);
   return (customer.openingBalance ?? 0) + transactionBalance + indirectBalance;
 }
 

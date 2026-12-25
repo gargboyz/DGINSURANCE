@@ -858,7 +858,7 @@ function BankingPage({ customers, onCustomersChange, data, onDataChange, onToast
     onDataChange((current) => ({
       ...current,
       accountEntries: current.accountEntries.filter((entry) => entry.id !== entryId
-        && (!linkedTransactionId || entry.id !== `account-entry-${linkedTransactionId}`)
+        && (!linkedTransactionId || (entry.id !== `account-entry-${linkedTransactionId}` && entry.id !== `account-entry-discount-${linkedTransactionId}`))
         && !(entry.id.startsWith('account-entry-') && deletedIndirectIds.has(entry.id.slice('account-entry-'.length)))).map((entry) => entry.accountId === target.accountId ? { ...entry, statementBalance: undefined } : entry),
       indirectEntries: current.indirectEntries.filter((entry) => !deletedIndirectIds.has(entry.id) && (!linkedTransactionId || entry.linkedTransactionId !== linkedTransactionId)),
     }));
