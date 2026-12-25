@@ -271,7 +271,7 @@ function installmentReceipt(policy: Policy, installment: ScheduledInstallment): 
   };
 }
 
-export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction }: PolicyProfileProps) {
+export function PolicyProfileView({ customer, policy, customers, manageData, onBack, onUpdate, onManageDataUpdate, onToast, onPageChange, onStartTransaction, onEditPaidInstallment }: PolicyProfileProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [profilePage, setProfilePage] = useState<'installments' | 'indirect' | null>(null);
   const [receiptTransaction, setReceiptTransaction] = useState<Transaction | null>(null);

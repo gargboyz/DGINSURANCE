@@ -35,6 +35,7 @@ import {
   type Transaction,
 } from '@/appTypes';
 import { LICReceiptModal, type LICReceiptEntry } from '@/LICReceiptModal';
+import { type PaidInstallmentEdit } from '@/PolicyProfile';
 import { formatAccountDropdownLabel, isRecord, isValidBackup, normalizeManageData, type AccountKind, type AccountLedgerEntry, type FinancialAccount, type ImportedPolicyBatch, type ManageData } from '@/manageData';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
@@ -46,6 +47,10 @@ const today = () => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
 const formatDate = (value: string) => value ? new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(`${value}T00:00:00`)) : '—';
+
+const normalizedModes: Record<string, string> = { Monthly: 'Monthly', MLY: 'Monthly', Quarterly: 'Quarterly', QLY: 'Quarterly', 'Half-yearly': 'Half-yearly', HLY: 'Half-yearly', Yearly: 'Yearly', YLY: 'Yearly' };
+const installmentsPerYear: Record<string, number> = { Monthly: 12, Quarterly: 4, 'Half-yearly': 2, Yearly: 1 };
+const isIsoDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
 
 function currentFinancialYearStart() {
   const now = new Date();
@@ -95,6 +100,7 @@ type Props = {
   onLogout: () => void;
   cloudSyncStatus: 'syncing' | 'synced' | 'offline';
   onForceCloudSync: () => Promise<void>;
+  onEditPaidInstallment?: (customer: Customer, policy: Policy, installment: PaidInstallmentEdit) => void;
 };
 
 type ManagePage = 'home' | 'receipts' | 'banking' | 'f2f' | 'p2p' | 'expenses' | 'income' | 'profit' | 'imports' | 'settings';
@@ -123,7 +129,7 @@ const cards: { page: Exclude<ManagePage, 'home'>; icon: typeof Printer; descript
   { page: 'settings', icon: Settings, description: 'Advisor details and data backup' },
 ];
 
-export function ManageTab({ customers, onCustomersChange, data, onDataChange, onToast, onPageChange, onLogout, cloudSyncStatus, onForceCloudSync }: Props) {
+export function ManageTab({ customers, onCustomersChange, data, onDataChange, onToast, onPageChange, onLogout, cloudSyncStatus, onForceCloudSync, onEditPaidInstallment }: Props) {
   const [page, setPage] = useState<ManagePage>('home');
   const navigate = (next: Exclude<ManagePage, 'home'>) => {
     setPage(next);
@@ -136,7 +142,7 @@ export function ManageTab({ customers, onCustomersChange, data, onDataChange, on
     if (window.confirm('Are you sure you want to logout?')) onLogout();
   };
 
-  if (page === 'receipts') return <ReceiptsPage customers={customers} settings={data.settings} />;
+  if (page === 'receipts') return <ReceiptsPage customers={customers} settings={data.settings} onEditPaidInstallment={onEditPaidInstallment} />;
   if (page === 'banking') return <BankingPage customers={customers} onCustomersChange={onCustomersChange} data={data} onDataChange={onDataChange} onToast={onToast} onPageChange={onPageChange} onExitToManage={() => { setPage('home'); onPageChange(null); }} />;
   if (page === 'f2f') return <FamilyTransferPage customers={customers} onCustomersChange={onCustomersChange} onToast={onToast} />;
   if (page === 'p2p') return <PolicyTransferPage customers={customers} onDataChange={onDataChange} onCustomersChange={onCustomersChange} onToast={onToast} />;
@@ -292,7 +298,7 @@ function ImportedPolicyListsPage({ customers, data, onDataChange, onCustomersCha
           </div>
           {overlapsLockedBatch && <p className="mt-3 text-xs font-bold text-amber-800">This batch contains policies protected by another locked list; deleting it is disabled to preserve those policies.</p>}
           {!batch.locked && <div className="mt-4 flex flex-wrap items-end gap-2">
-            {!pins[batch.id] &&             <form onSubmit={(event) => { event.preventDefault(); void savePin(batch.id); }} className="flex flex-wrap items-end gap-2">
+            {!pins[batch.id] && <form onSubmit={(event) => { event.preventDefault(); void savePin(batch.id); }} className="flex flex-wrap items-end gap-2">
               <label className="text-xs font-bold text-slate-600">Create 4-digit Security PIN<input value={pinDrafts[batch.id] || ''} onChange={(event) => setPinDrafts((current) => ({ ...current, [batch.id]: event.target.value.replace(/\D/g, '').slice(0, 4) }))} inputMode="numeric" autoComplete="new-password" maxLength={4} type="password" className="field mt-1 h-10 w-36" placeholder="4 digits" /></label>
               <button type="submit" className="h-10 rounded-xl border-2 border-[#003399] px-3 text-xs font-black text-[#003399]">Save PIN</button>
             </form>}
@@ -311,8 +317,15 @@ function PageHeading({ title, text }: { title: string; text?: string }) {
 }
 
 type ReceiptDateFilter = 'all' | 'custom' | 'month' | 'year' | 'financial-year';
+type ReceiptListRecord = {
+  customer: Customer;
+  policy: Policy;
+  transaction: Transaction;
+  installmentEdit: PaidInstallmentEdit;
+  key: string;
+};
 
-function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings: AdvisorSettings }) {
+function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customers: Customer[]; settings: AdvisorSettings; onEditPaidInstallment?: Props['onEditPaidInstallment'] }) {
   const [query, setQuery] = useState('');
   const [dateFilterOpen, setDateFilterOpen] = useState(false);
   const [dateFilter, setDateFilter] = useState<ReceiptDateFilter>('all');
@@ -325,12 +338,85 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
   const [multipleOpen, setMultipleOpen] = useState(false);
   const [multipleQuery, setMultipleQuery] = useState('');
   const [selectedReceiptKeys, setSelectedReceiptKeys] = useState<string[]>([]);
-  const allRecords = useMemo(() => customers.flatMap((customer) => customer.transactions
-    .filter((transaction) => transaction.type === 'payout' && Boolean(transaction.policyNumber) && (!transaction.category || transaction.category === 'customer-self-paid'))
-    .map((transaction) => ({ customer, transaction })))
-    .sort((first, second) => second.transaction.date.localeCompare(first.transaction.date)), [customers]);
+
+  const allRecords = useMemo<ReceiptListRecord[]>(() => {
+    const manualRecords: ReceiptListRecord[] = customers.flatMap((customer) => customer.transactions
+      .filter((transaction) => transaction.type === 'payout' && Boolean(transaction.policyNumber) && (!transaction.category || transaction.category === 'customer-self-paid'))
+      .map((transaction) => {
+        const policy = customer.policies.find((item) => item.number === transaction.policyNumber) ?? {
+          number: transaction.policyNumber,
+          plan: 'LIC Policy',
+          mode: '',
+          doc: '',
+          premium: transaction.premiumAmount ?? 0,
+          nextDue: '',
+        };
+        const dueDate = transaction.dueFrom || transaction.date;
+        return {
+          customer,
+          policy,
+          transaction,
+          key: `${customer.id}-tx-${transaction.id}`,
+          installmentEdit: { number: 1, dueDate, paid: true, transaction, receipt: transaction },
+        };
+      }));
+
+    const coveredPolicyDues = new Set(
+      manualRecords.map(({ transaction }) => `${transaction.policyNumber}::${transaction.dueFrom || transaction.date}`)
+    );
+
+    const autoRecords: ReceiptListRecord[] = customers.flatMap((customer) => customer.policies.flatMap((policy) => {
+      const scheduleMode = normalizedModes[policy.mode] || '';
+      const pptYears = typeof policy.ppt === 'number' && Number.isFinite(policy.ppt) ? Math.max(0, Math.floor(policy.ppt)) : 0;
+      const totalInstallments = pptYears * (installmentsPerYear[scheduleMode] ?? 0);
+      const fupDate = policy.nextDue || policy.lpd || '';
+      if (!isIsoDate(policy.doc) || !isIsoDate(fupDate) || totalInstallments <= 0) return [];
+
+      const rows: ReceiptListRecord[] = [];
+      for (let index = 0; index < totalInstallments; index += 1) {
+        const dueDate = advancePolicyDueDate(policy.doc, scheduleMode, index);
+        if (dueDate >= fupDate) break;
+        if (coveredPolicyDues.has(`${policy.number}::${dueDate}`)) continue;
+
+        const savedReceipt = policy.installmentReceipts?.[dueDate];
+        const receipt: Transaction = {
+          ...(savedReceipt ?? {
+            id: `scheduled-installment-${policy.number}-${index + 1}`,
+            type: 'payout' as const,
+            amount: policy.premium,
+            date: dueDate,
+            remarks: 'FUP-derived installment summary',
+            description: 'Payment details not recorded; installment shown as paid based on current FUP.',
+            policyNumber: policy.number,
+            receiptType: 'Renewal Premium',
+            installments: 1,
+            premiumAmount: policy.premium,
+            lateFee: 0,
+            extraCharges: 0,
+            paymentMethod: 'Cash',
+            dueFrom: dueDate,
+            dueTo: dueDate,
+            updatedFup: dueDate,
+          }),
+          transactionId: policy.installmentTransactionNumbers?.[dueDate] ?? savedReceipt?.transactionId,
+        };
+
+        rows.push({
+          customer,
+          policy,
+          transaction: receipt,
+          key: `${customer.id}-auto-${policy.number}-${dueDate}`,
+          installmentEdit: { number: index + 1, dueDate, paid: true, receipt },
+        });
+      }
+      return rows;
+    }));
+
+    return [...manualRecords, ...autoRecords].sort((first, second) => second.transaction.date.localeCompare(first.transaction.date));
+  }, [customers]);
+
   const records = useMemo(() => allRecords
-    .filter(({ customer, transaction }) => `${customer.name} ${customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName ?? ''} ${transaction.policyNumber} ${transaction.date} ${transaction.transactionId ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()))
+    .filter(({ customer, policy, transaction }) => `${customer.name} ${policy.holderName ?? ''} ${transaction.policyNumber} ${transaction.date} ${transaction.transactionId ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()))
     .filter(({ transaction }) => {
       if (dateFilter === 'custom') return (!customFrom || transaction.date >= customFrom) && (!customTo || transaction.date <= customTo);
       if (dateFilter === 'month') return transaction.date.startsWith(receiptMonth);
@@ -341,23 +427,26 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
       }
       return true;
     }), [allRecords, query, dateFilter, customFrom, customTo, receiptMonth, receiptYear, receiptFinancialYear]);
-  const multipleRecords = useMemo(() => allRecords.filter(({ customer, transaction }) =>
-    `${customer.name} ${customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName ?? ''} ${transaction.policyNumber}`.toLowerCase().includes(multipleQuery.trim().toLowerCase())), [allRecords, multipleQuery]);
-  const receiptEntry = ({ customer, transaction }: { customer: Customer; transaction: Transaction }): LICReceiptEntry => ({
-    customer,
-    transaction,
-    policy: customer.policies.find((policy) => policy.number === transaction.policyNumber) ?? {
-      number: transaction.policyNumber, plan: 'LIC Policy', mode: '', doc: '', premium: transaction.premiumAmount ?? 0, nextDue: '',
-    },
+
+  const multipleRecords = useMemo(() => allRecords.filter(({ customer, policy, transaction }) =>
+    `${customer.name} ${policy.holderName ?? ''} ${transaction.policyNumber}`.toLowerCase().includes(multipleQuery.trim().toLowerCase())), [allRecords, multipleQuery]);
+
+  const receiptEntry = (record: ReceiptListRecord): LICReceiptEntry => ({
+    customer: record.customer,
+    transaction: record.transaction,
+    policy: record.policy,
   });
-  const selectedEntries = allRecords.filter(({ customer, transaction }) => selectedReceiptKeys.includes(`${customer.id}-${transaction.id}`)).map(receiptEntry);
+
+  const selectedEntries = allRecords.filter((record) => selectedReceiptKeys.includes(record.key)).map(receiptEntry);
+
   const openMultipleReceiptPreview = (layout: 'combined' | 'separate') => {
     if (!selectedEntries.length) return;
     setMultipleOpen(false);
     setReceiptPreview({ entries: selectedEntries, layout });
   };
+
   return <section>
-    <PageHeading title="Receipt Printing" text="Recorded LIC Pay-Out transactions and their printable receipts." />
+    <PageHeading title="Receipt Printing" text="Recorded and FUP-derived paid LIC Pay-Out receipts." />
     <div className="mb-4 flex justify-end">
       <button type="button" onClick={() => setMultipleOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2 text-xs font-black text-white"><Printer size={16} />Multiple Receipt Printing</button>
     </div>
@@ -373,9 +462,13 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
       {dateFilter === 'financial-year' && <label className="text-xs font-bold text-slate-600">Financial Year<select value={receiptFinancialYear} onChange={(event) => setReceiptFinancialYear(event.target.value)} className="field mt-2">{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>}
     </div>}
     <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
-      {records.map(({ customer, transaction }) => <article key={`${customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div><p className="text-sm font-black text-slate-900">Policy {transaction.policyNumber} · {customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName || customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(transaction.date)} · Transaction ID: {transaction.transactionId || '—'}</p></div>
-        <div className="flex items-center justify-between gap-4"><strong className="text-base font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong><button onClick={() => setReceiptPreview({ entries: [receiptEntry({ customer, transaction })], layout: 'single' })} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white">View Receipt</button></div>
+      {records.map((record) => <article key={record.key} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div><p className="text-sm font-black text-slate-900">Policy {record.transaction.policyNumber} · {record.policy.holderName || record.customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(record.transaction.date)} · Transaction ID: {record.transaction.transactionId || '—'}</p></div>
+        <div className="flex items-center justify-between gap-2 sm:justify-end">
+          <strong className="mr-2 text-base font-black text-[#003399]">{formatCurrency(record.transaction.amount)}</strong>
+          <button onClick={() => setReceiptPreview({ entries: [receiptEntry(record)], layout: 'single' })} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 py-2.5 text-xs font-black text-white">View Receipt</button>
+          {onEditPaidInstallment && <button type="button" onClick={() => onEditPaidInstallment(record.customer, record.policy, record.installmentEdit)} aria-label={`Edit receipt for policy ${record.transaction.policyNumber}`} title="Edit" className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[#003399] bg-white text-[#003399] hover:bg-blue-50"><Pencil size={15} /></button>}
+        </div>
       </article>)}
       {!records.length && <p className="py-10 text-center text-sm text-slate-500">No LIC Pay-Out receipts match this search.</p>}
     </div>
@@ -387,13 +480,12 @@ function ReceiptsPage({ customers, settings }: { customers: Customer[]; settings
           <p className="mt-2 text-xs font-semibold text-slate-500">{selectedEntries.length} receipt{selectedEntries.length === 1 ? '' : 's'} selected</p>
         </div>
         <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto px-4">
-          {multipleRecords.map(({ customer, transaction }) => {
-            const key = `${customer.id}-${transaction.id}`;
-            const policyholder = customer.policies.find((policy) => policy.number === transaction.policyNumber)?.holderName || customer.name;
-            return <label key={key} className="flex cursor-pointer items-center gap-3 py-3">
-              <input type="checkbox" checked={selectedReceiptKeys.includes(key)} onChange={(event) => setSelectedReceiptKeys((current) => event.target.checked ? [...current, key] : current.filter((value) => value !== key))} className="h-5 w-5 shrink-0 accent-[#003399]" />
-              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-900">{policyholder}</span><span className="mt-1 block text-xs text-slate-500">Policy {transaction.policyNumber} · {formatDate(transaction.date)} · {transaction.transactionId || 'No transaction ID'}</span></span>
-              <strong className="shrink-0 text-sm font-black text-[#003399]">{formatCurrency(transaction.amount)}</strong>
+          {multipleRecords.map((record) => {
+            const policyholder = record.policy.holderName || record.customer.name;
+            return <label key={record.key} className="flex cursor-pointer items-center gap-3 py-3">
+              <input type="checkbox" checked={selectedReceiptKeys.includes(record.key)} onChange={(event) => setSelectedReceiptKeys((current) => event.target.checked ? [...current, record.key] : current.filter((value) => value !== record.key))} className="h-5 w-5 shrink-0 accent-[#003399]" />
+              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-black text-slate-900">{policyholder}</span><span className="mt-1 block text-xs text-slate-500">Policy {record.transaction.policyNumber} · {formatDate(record.transaction.date)} · {record.transaction.transactionId || 'No transaction ID'}</span></span>
+              <strong className="shrink-0 text-sm font-black text-[#003399]">{formatCurrency(record.transaction.amount)}</strong>
             </label>;
           })}
           {!multipleRecords.length && <p className="py-8 text-center text-sm text-slate-500">No paid policy receipts match this search.</p>}
