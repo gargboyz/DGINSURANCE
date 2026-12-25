@@ -1073,27 +1073,95 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       <PolicySelectionMenu open={policyMenuOpen} onToggle={() => setPolicyMenuOpen((open) => !open)} onAll={() => beginPolicySelection(filtered, true)} onOneByOne={() => beginPolicySelection(filtered, false)} />
     </div></div>
     <SelectionDeleteButton visible={selectPolicies} count={selectedPolicyKeys.length} onDelete={() => deleteSelectedPolicies(allPolicies)} />
-    <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-sm">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+   <div className="mb-3 rounded-2xl border-2 border-[#003399] bg-white p-3 shadow-sm sm:p-4">
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
         <SummaryCount label="Total Policies" value={allPolicies.length} />
         <SummaryCount label="Inforce" value={inforceCount} color="text-emerald-700" />
         <SummaryCount label="Lapsed" value={lapsedCount} color="text-red-600" />
-        <button onClick={() => setIsSearchOpen((open) => !open)} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Search size={16} />Search</button>
-        <button onClick={() => setIsFilterOpen((open) => !open)} aria-expanded={isFilterOpen} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Filter size={16} />Filter</button>
       </div>
-      {isSearchOpen && <div className="relative mt-4"><Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search policy number, holder, or family" className="h-12 w-full rounded-xl border border-slate-200 bg-white pl-11 pr-4 text-sm outline-none focus:border-[#003399] focus:ring-4 focus:ring-blue-100" /></div>}
-      {isFilterOpen && <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="text-xs font-bold text-slate-500"><span>Status</span><div className="mt-2 space-y-2">{masterPolicyStatusOptions.map(({ value, label }) => <div key={value} className="flex items-center gap-2 rounded-xl border border-slate-200 p-1.5"><button type="button" aria-pressed={status === value} onClick={() => setStatus(value)} className={`min-w-0 flex-1 rounded-lg px-3 py-2 text-left text-xs font-bold transition ${status === value ? 'bg-blue-50 text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}>{label}</button><button type="button" aria-label={`Set ${label} as default status`} aria-pressed={defaultStatus === value} onClick={() => saveStatusDefault(value)} className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-black transition ${defaultStatus === value ? 'bg-green-500 text-white hover:bg-green-600' : 'bg-yellow-400 text-slate-900 hover:bg-yellow-300'}`}>Default</button></div>)}</div></div>
-          <FilterSelect label="Mode" value={mode} onChange={setMode} options={ [['all', 'All'], ...modes.map((item) => [modeCodes[item], modeCodes[item]])] } />
-          <FilterSelect label="Plan / Table" value={plan} onChange={setPlan} options={ [['all', 'All Plans'], ...plans.map((item) => [item, item])] } />
+    </div>
+
+    <div className="relative mb-5 flex items-center gap-2">
+      <div className="relative min-w-0 flex-1">
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search policy number, holder, or family"
+          className="h-12 w-full rounded-xl border-2 border-[#003399] bg-white pl-4 pr-11 text-sm font-medium outline-none transition placeholder:text-slate-400 focus:ring-4 focus:ring-blue-100"
+        />
+        <Search className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[#003399]" size={19} />
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setIsFilterOpen((open) => !open)}
+        aria-label="Filter policies"
+        aria-expanded={isFilterOpen}
+        className={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 transition ${isFilterOpen ? 'border-[#FFD700] bg-[#003399] text-white' : 'border-[#003399] bg-white text-[#003399] hover:bg-blue-50'}`}
+      >
+        <Filter size={19} />
+      </button>
+
+      {isFilterOpen && (
+        <div className="absolute right-0 top-[calc(100%+8px)] z-30 w-full max-w-sm space-y-3 rounded-2xl border-2 border-[#003399] bg-white p-4 shadow-xl">
+          <div className="text-xs font-bold text-slate-500">
+            <span>Status</span>
+            <div className="mt-2 space-y-1.5">
+              {masterPolicyStatusOptions.map(({ value, label }) => {
+                const isSelected = status === value;
+                const isDefault = defaultStatus === value;
+                return (
+                  <div key={value} className={`flex items-center gap-2 rounded-xl border p-1.5 ${isSelected ? 'border-[#003399] bg-blue-50' : 'border-slate-200'}`}>
+                    <button
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setStatus(value)}
+                      className={`min-w-0 flex-1 rounded-lg px-3 py-1.5 text-left text-xs font-bold transition ${isSelected ? 'text-[#003399]' : 'text-slate-700 hover:bg-slate-50'}`}
+                    >
+                      {label}
+                    </button>
+                    {isSelected && (
+                      isDefault ? (
+                        <span className="shrink-0 rounded-lg bg-emerald-100 px-2.5 py-1 text-[10px] font-black text-emerald-700">Default</span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Set ${label} as default status`}
+                          onClick={() => saveStatusDefault(value)}
+                          className="shrink-0 rounded-lg bg-yellow-400 px-2.5 py-1 text-[10px] font-black text-slate-900 transition hover:bg-yellow-300"
+                        >
+                          Set Default
+                        </button>
+                      )
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3">
+            <FilterSelect label="Mode" value={mode} onChange={setMode} options={[['all', 'All'], ...modes.map((item) => [modeCodes[item], modeCodes[item]])]} />
+            <FilterSelect label="Plan / Table" value={plan} onChange={setPlan} options={[['all', 'All Plans'], ...plans.map((item) => [item, item])]} />
+          </div>
+
+          <div className="space-y-3 border-t border-slate-100 pt-3">
+            <FilterSelect label="Date Range Type" value={dateType} onChange={setDateType} options={[['doc', 'DOC'], ['fup', 'Next Due (FUP)'], ['maturity', 'Maturity'], ['custom', 'Custom Date']]} />
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-bold text-slate-500">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="field mt-1.5" /></label>
+              <label className="block text-xs font-bold text-slate-500">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="field mt-1.5" /></label>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsFilterOpen(false)}
+            className="h-10 w-full rounded-xl bg-[#003399] text-xs font-black text-white hover:bg-[#1E3A8A]"
+          >
+            Apply / Close
+          </button>
         </div>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <FilterSelect label="Date Range Type" value={dateType} onChange={setDateType} options={ [['doc', 'DOC'], ['fup', 'Next Due (FUP)'], ['maturity', 'Maturity'], ['custom', 'Custom Date']] } />
-          <label className="block text-xs font-bold text-slate-500">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="field mt-2" /></label>
-          <label className="block text-xs font-bold text-slate-500">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="field mt-2" /></label>
-        </div>
-      </div>}
+      )}
     </div>
     <p className="mb-3 text-sm font-bold text-slate-500">{filtered.length} matching {filtered.length === 1 ? 'policy' : 'policies'}</p>
     <div className="space-y-3">{filtered.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} selectMode={selectPolicies} selected={selectedPolicyKeys.includes(policySelectionKey(record))} onSelect={() => togglePolicySelection(record)} onOpen={() => openProfile(record)} />)}{!filtered.length && <EmptyState icon={<FileText size={28} />} title="No policies match these filters" text="Try changing the search or filters, or add a new policy." />}</div>
