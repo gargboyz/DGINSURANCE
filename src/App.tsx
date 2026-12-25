@@ -912,20 +912,20 @@ function App() {
       ? selectedPolicy?.installmentReceipts?.[editingInstallmentReceipt.dueDate]
       : undefined;
     const newTransactionId = editingTransactionId ?? savedInstallmentReceipt?.id ?? `tx-${Date.now()}`;
-    const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0 && paymentAccountId
+    const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0
       ? {
           id: `discount-${newTransactionId}`,
-          type: 'expense',
+          type: 'income',
           date: form.date,
           amount: discountAmount,
-          source: 'Discount / Waived',
-          accountId: paymentAccountId,
-          accountName: accountForPayment?.name || 'Cash',
+          source: 'Discount / Waived (Cash)',
+          accountId: 'cash',
+          accountName: 'Cash',
           tagType: 'policy',
           familyId: transactionCustomer.id,
           policyNumber: form.policyNumber,
           linkedTransactionId: newTransactionId,
-          note: `LIC Pay-Out ${form.transactionId.trim() || 'discount'}`,
+          note: `Late fee discount adjusted from Cash · ${form.transactionId.trim() || ''}`,
         }
       : undefined;
     const dueFrom = transactionType === 'payout' ? form.dueFrom : previousFup;
@@ -995,14 +995,25 @@ function App() {
     if (paymentAccountId) setManageData((current) => ({
       ...current,
       indirectEntries: discountEntry ? [...current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id), discountEntry] : current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id),
-      accountEntries: [...current.accountEntries.filter((entry) => entry.id !== `account-entry-${newTransaction.id}` && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`), {
-        id: `account-entry-${newTransaction.id}`,
-        accountId: paymentAccountId,
-        date: form.date,
-        direction: transactionType === 'payin' ? 'credit' : 'debit',
-        amount,
-        description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
-      }],
+      accountEntries: [
+        ...current.accountEntries.filter((entry) => entry.id !== `account-entry-${newTransaction.id}` && entry.id !== `account-entry-discount-${newTransaction.id}` && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`),
+        {
+          id: `account-entry-${newTransaction.id}`,
+          accountId: paymentAccountId,
+          date: form.date,
+          direction: transactionType === 'payin' ? 'credit' : 'debit',
+          amount: transactionType === 'payout' ? amount + discountAmount : amount,
+          description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
+        },
+        ...(transactionType === 'payout' && discountAmount > 0 ? [{
+          id: `account-entry-discount-${newTransaction.id}`,
+          accountId: 'cash',
+          date: form.date,
+          direction: 'debit' as const,
+          amount: discountAmount,
+          description: `Late fee discount adjusted from Cash · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
+        }] : []),
+      ],
     }));
     closeTransactionModal();
     setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
