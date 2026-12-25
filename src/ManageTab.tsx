@@ -1596,6 +1596,7 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   const [policyNumber, setPolicyNumber] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [showStatement, setShowStatement] = useState(false);
   const [financialYear, setFinancialYear] = useState('all');
   const [fromDate, setFromDate] = useState('');
@@ -1613,6 +1614,46 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   const indirectTotal = filteredEntries.reduce((sum, entry) => sum + entry.amount, 0);
   const selectedFamily = customers.find((customer) => customer.id === familyId);
   const policies = customers.flatMap((customer) => customer.policies.map((policy) => ({ customer, policy })));
+  const resetForm = () => {
+    setEditingEntryId(null);
+    setDate(today());
+    setAmount('');
+    setSource(categories[0] ?? '');
+    setAccountId('cash');
+    setTagType('none');
+    setFamilyId('');
+    setPolicyNumber('');
+    setNote('');
+    setError('');
+  };
+  const startEdit = (entry: IndirectEntry) => {
+    setEditingEntryId(entry.id);
+    setDate(entry.date);
+    setAmount(formatAmountInput(String(entry.amount)));
+    setSource(entry.source);
+    setAccountId(entry.accountId);
+    setTagType(entry.tagType);
+    setFamilyId(entry.familyId ?? '');
+    setPolicyNumber(entry.policyNumber ?? '');
+    setNote(entry.note ?? '');
+    setError('');
+    setShowStatement(false);
+    onPageChange(pageTitle, onExitToManage);
+  };
+  const deleteEntry = (entry: IndirectEntry) => {
+    if (!window.confirm('ਕੀ ਤੁਸੀਂ ਇਹ ਐਂਟਰੀ ਪਰਮਾਨੈਂਟ ਡਿਲੀਟ ਕਰਨਾ ਚਾਹੁੰਦੇ ਹੋ?')) return;
+    onDataChange((current) => ({
+      ...current,
+      indirectEntries: current.indirectEntries.filter((item) => item.id !== entry.id),
+      accountEntries: current.accountEntries.filter((item) => item.id !== `account-entry-${entry.id}` && (!entry.linkedTransactionId || item.id !== `account-entry-discount-${entry.linkedTransactionId}`)),
+    }));
+    onCustomersChange((current) => current.map((customer) => ({
+      ...customer,
+      indirectEntries: (customer.indirectEntries ?? []).filter((item) => item.id !== entry.id),
+    })));
+    if (editingEntryId === entry.id) resetForm();
+    onToast(`${isIncome ? 'Income' : 'Expense'} entry deleted permanently.`);
+  };
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const value = Number(amount);
@@ -1623,8 +1664,9 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
       setError('Enter a positive amount, choose a payment account, and complete the selected tag.');
       return;
     }
+    const existingEntry = editingEntryId ? data.indirectEntries.find((item) => item.id === editingEntryId) : undefined;
     const entry: IndirectEntry = {
-      id: `indirect-${Date.now()}`,
+      id: existingEntry ? existingEntry.id : `indirect-${Date.now()}`,
       type,
       date,
       amount: value,
@@ -1635,17 +1677,34 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
       familyId: targetCustomer?.id,
       policyNumber: targetPolicy?.number,
       note: note.trim() || undefined,
+      linkedTransactionId: existingEntry?.linkedTransactionId,
+    };
+    const accountEntry = {
+      id: `account-entry-${entry.id}`,
+      accountId: account.id,
+      date,
+      direction: (isIncome ? 'credit' : 'debit') as 'credit' | 'debit',
+      amount: value,
+      description: `${isIncome ? 'Indirect income' : 'Indirect expense'} · ${source}${targetPolicy ? ` · Policy ${targetPolicy.number}` : targetCustomer ? ` · ${targetCustomer.name}` : ''}`,
     };
     onDataChange((current) => ({
       ...current,
-      indirectEntries: [...current.indirectEntries, entry],
-      accountEntries: [...current.accountEntries, { id: `account-entry-${entry.id}`, accountId: account.id, date, direction: isIncome ? 'credit' : 'debit', amount: value, description: `${isIncome ? 'Indirect income' : 'Indirect expense'} · ${source}${targetPolicy ? ` · Policy ${targetPolicy.number}` : targetCustomer ? ` · ${targetCustomer.name}` : ''}` }],
+      indirectEntries: existingEntry
+        ? current.indirectEntries.map((item) => item.id === existingEntry.id ? entry : item)
+        : [...current.indirectEntries, entry],
+      accountEntries: [
+        ...current.accountEntries.filter((item) => item.id !== `account-entry-${entry.id}`),
+        accountEntry,
+      ],
     }));
-    if (targetCustomer) onCustomersChange((current) => current.map((customer) => customer.id === targetCustomer.id ? { ...customer, indirectEntries: [...(customer.indirectEntries ?? []), entry] } : customer));
-    setAmount('');
-    setNote('');
-    setError('');
-    onToast(`${isIncome ? 'Income' : 'Expense'} saved${targetCustomer ? ' and synced to the tagged account' : ''}.`);
+    onCustomersChange((current) => current.map((customer) => {
+      const remaining = (customer.indirectEntries ?? []).filter((item) => item.id !== entry.id);
+      return customer.id === targetCustomer?.id
+        ? { ...customer, indirectEntries: [...remaining, entry] }
+        : { ...customer, indirectEntries: remaining };
+    }));
+    resetForm();
+    onToast(`${isIncome ? 'Income' : 'Expense'} ${existingEntry ? 'updated' : 'saved'}${targetCustomer ? ' and synced to the tagged account' : ''}.`);
   };
   const addCategory = () => {
     const value = customSource.trim();
@@ -1680,8 +1739,8 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
       <label className="text-xs font-bold text-slate-600">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="field mt-2" /></label>
       <label className="text-xs font-bold text-slate-600">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="field mt-2" /></label>
     </div>
-    <div className="manage-print-table overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[720px] border-collapse text-left text-xs"><thead className="bg-blue-50 text-[10px] font-black uppercase text-[#003399]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Source / Category</th><th className="px-3 py-3">Account used</th><th className="px-3 py-3">Tagged Family / Policy</th><th className="px-3 py-3 text-right">Amount (₹)</th></tr></thead><tbody>
-      {filteredEntries.map((entry) => <tr key={entry.id} className="border-t border-slate-100"><td className="whitespace-nowrap px-3 py-3">{formatDate(entry.date)}</td><td className="px-3 py-3">{entry.source}</td><td className="px-3 py-3">{entry.accountName}</td><td className="px-3 py-3">{tagName(entry)}</td><td className="px-3 py-3 text-right font-black text-[#003399]">{formatCurrency(entry.amount)}</td></tr>)}
+    <div className="manage-print-table overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[760px] border-collapse text-left text-xs"><thead className="bg-blue-50 text-[10px] font-black uppercase text-[#003399]"><tr><th className="px-3 py-3">Date</th><th className="px-3 py-3">Source / Category</th><th className="px-3 py-3">Account used</th><th className="px-3 py-3">Tagged Family / Policy</th><th className="px-3 py-3 text-right">Amount (₹)</th><th className="manage-print-hide px-3 py-3 text-right">Actions</th></tr></thead><tbody>
+      {filteredEntries.map((entry) => <tr key={entry.id} className="border-t border-slate-100"><td className="whitespace-nowrap px-3 py-3">{formatDate(entry.date)}</td><td className="px-3 py-3">{entry.source}</td><td className="px-3 py-3">{entry.accountName}</td><td className="px-3 py-3">{tagName(entry)}</td><td className="px-3 py-3 text-right font-black text-[#003399]">{formatCurrency(entry.amount)}</td><td className="manage-print-hide whitespace-nowrap px-3 py-3 text-right"><div className="inline-flex items-center gap-1.5"><button type="button" onClick={() => startEdit(entry)} title="Edit entry" className="rounded-lg border border-[#003399] bg-white px-2.5 py-1 text-[11px] font-black text-[#003399] hover:bg-[#003399] hover:text-white">Edit</button><button type="button" onClick={() => deleteEntry(entry)} title="Delete entry" className="rounded-lg border border-red-300 bg-white px-2.5 py-1 text-[11px] font-black text-red-600 hover:bg-red-600 hover:text-white">Delete</button></div></td></tr>)}
       </tbody></table>{!filteredEntries.length && <p className="py-8 text-center text-sm text-slate-500">No entries in this date range.</p>}</div>
   </section>;
   return <section>
@@ -1689,14 +1748,17 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
     <form onSubmit={save} className="manage-print-hide mb-6 grid gap-4 rounded-2xl border-2 border-[#003399] bg-white p-5 sm:grid-cols-2">
       <label className="text-xs font-bold text-slate-600">Date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label>
       <label className="text-xs font-bold text-slate-600">Amount (₹)<input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} onKeyDown={(event) => formatAmountOnEnter(event, setAmount)} className="field mt-2" /></label>
-      <div className="text-xs font-bold text-slate-600">Source / Category<div className="mt-2 flex gap-2"><select value={source} onChange={(event) => { if (event.target.value === '__new') { setAddingCategory(true); return; } setSource(event.target.value); }} className="field flex-1">{categories.map((category) => <option key={category}>{category}</option>)}<option value="__new">+ Add New Source/Category</option></select></div>{addingCategory && <div className="mt-2 flex gap-2"><input autoFocus value={customSource} onChange={(event) => setCustomSource(event.target.value)} placeholder="New category" className="field min-w-0 flex-1" /><button type="button" onClick={addCategory} className="rounded-lg bg-[#003399] px-3 text-xs font-black text-white">Add</button></div>}</div>
+      <div className="text-xs font-bold text-slate-600">Source / Category<div className="mt-2 flex gap-2"><select value={source} onChange={(event) => { if (event.target.value === '__new') { setAddingCategory(true); return; } setSource(event.target.value); }} className="field flex-1">{categories.map((category) => <option key={category}>{category}</option>)}{!categories.includes(source) && source && <option value={source}>{source}</option>}<option value="__new">+ Add New Source/Category</option></select></div>{addingCategory && <div className="mt-2 flex gap-2"><input autoFocus value={customSource} onChange={(event) => setCustomSource(event.target.value)} placeholder="New category" className="field min-w-0 flex-1" /><button type="button" onClick={addCategory} className="rounded-lg bg-[#003399] px-3 text-xs font-black text-white">Add</button></div>}</div>
       <label className="text-xs font-bold text-slate-600">Payment Account<select value={accountId} onChange={(event) => setAccountId(event.target.value)} className="field mt-2">{data.accounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select></label>
       <label className="text-xs font-bold text-slate-600">Tag Account<select value={tagType} onChange={(event) => { setTagType(event.target.value as typeof tagType); setFamilyId(''); setPolicyNumber(''); }} className="field mt-2"><option value="none">None</option><option value="family">Family Account</option><option value="policy">Policy Account</option></select></label>
       {tagType !== 'none' && <label className="text-xs font-bold text-slate-600">{tagType === 'policy' ? 'Family / Policyholder' : 'Family Account'}<select required value={familyId} onChange={(event) => { setFamilyId(event.target.value); setPolicyNumber(''); }} className="field mt-2"><option value="">Select family</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>}
       {tagType === 'policy' && <label className="text-xs font-bold text-slate-600">Policy Account<select required value={policyNumber} onChange={(event) => setPolicyNumber(event.target.value)} className="field mt-2"><option value="">Select policy</option>{selectedFamily?.policies.map((policy) => <option key={policy.number} value={policy.number}>{policy.number} · {policy.holderName || selectedFamily.name}</option>)}</select></label>}
       <label className="text-xs font-bold text-slate-600 sm:col-span-2">Note (optional)<input value={note} onChange={(event) => setNote(event.target.value)} className="field mt-2" /></label>
       {error && <p role="alert" className="text-sm font-bold text-red-600 sm:col-span-2">{error}</p>}
-      <button type="submit" className="h-12 rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white sm:col-span-2">Save {isIncome ? 'Income' : 'Expense'}</button>
+      <div className="flex flex-wrap gap-2 sm:col-span-2">
+        <button type="submit" className="h-12 flex-1 rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">{editingEntryId ? 'Update' : 'Save'} {isIncome ? 'Income' : 'Expense'}</button>
+        {editingEntryId && <button type="button" onClick={resetForm} className="h-12 rounded-xl border-2 border-slate-300 bg-white px-5 text-sm font-black text-slate-700">Cancel Edit</button>}
+      </div>
     </form>
     <div className="rounded-2xl border-2 border-[#003399] bg-white p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-black">{isIncome ? 'Income' : 'Expense'} Statement</h3><p className="mt-1 text-sm text-slate-500">{entries.length} recorded entries</p></div><button onClick={openStatement} className="manage-print-hide inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileText size={16} />View {isIncome ? 'Income' : 'Expense'} Statement</button></div></div>
   </section>;

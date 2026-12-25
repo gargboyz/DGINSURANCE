@@ -990,7 +990,7 @@ function App() {
       const transactions = customer.transactions.some((transaction) => transaction.id === newTransaction.id)
         ? customer.transactions.map((transaction) => transaction.id === newTransaction.id ? newTransaction : transaction)
         : [newTransaction, ...customer.transactions];
-      return { ...customer, policies, transactions, indirectEntries: discountEntry ? [...(customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== newTransaction.id), discountEntry] : customer.indirectEntries };
+      return { ...customer, policies, transactions, indirectEntries: (customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== newTransaction.id) };
     }));
     if (paymentAccountId) setManageData((current) => ({
       ...current,
@@ -1002,17 +1002,9 @@ function App() {
           accountId: paymentAccountId,
           date: form.date,
           direction: transactionType === 'payin' ? 'credit' : 'debit',
-          amount: transactionType === 'payout' ? amount + discountAmount : amount,
+          amount: amount,
           description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
         },
-        ...(transactionType === 'payout' && discountAmount > 0 ? [{
-          id: `account-entry-discount-${newTransaction.id}`,
-          accountId: 'cash',
-          date: form.date,
-          direction: 'debit' as const,
-          amount: discountAmount,
-          description: `Late fee discount adjusted from Cash · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
-        }] : []),
       ],
     }));
     closeTransactionModal();
