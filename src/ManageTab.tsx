@@ -1817,22 +1817,35 @@ function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { 
       : report === 'indirect-expenses' ? filteredEntries.filter((entry) => entry.type === 'expense')
         : report === 'policy' ? filteredEntries.filter((entry) => entry.tagType === 'policy')
           : filteredEntries.filter((entry) => Boolean(entry.familyId));
-  const profitStatementRows: StatementRow[] = [
+  const auditRows = [
     ...statementTransactions.map(({ customer, transaction }) => ({
+      id: `tx-${transaction.id}`,
       date: transaction.date,
       party: `${customer.name} · Policy ${transaction.policyNumber || '—'}`,
       description: `${transaction.type === 'payin' ? 'Pay-In' : 'Pay-Out'} · ${transaction.remarks}${transaction.paymentMethod ? ` · ${transaction.paymentMethod}` : ''}${transaction.referenceNote ? ` · ${transaction.referenceNote}` : ''}${transaction.transactionId ? ` · Ref ${transaction.transactionId}` : ''}`,
       debit: transaction.type === 'payout' ? transaction.amount : undefined,
       credit: transaction.type === 'payin' ? transaction.amount : undefined,
+      auditPage: 'banking' as const,
+      auditLabel: 'Audit Cash/Bank',
     })),
     ...statementEntries.map((entry) => ({
+      id: `ie-${entry.id}`,
       date: entry.date,
       party: `${entry.source}${entry.policyNumber ? ` · Policy ${entry.policyNumber}` : ''}${entry.familyId ? ` · ${customers.find((customer) => customer.id === entry.familyId)?.name || 'Family account'}` : ''}`,
       description: `${entry.type === 'income' ? 'Indirect income' : 'Indirect expense / discount'} · ${entry.source} · ${entry.accountName}${entry.note ? ` · ${entry.note}` : ''}`,
       debit: entry.type === 'expense' ? entry.amount : undefined,
       credit: entry.type === 'income' ? entry.amount : undefined,
+      auditPage: (entry.type === 'income' ? 'indirect-income' : 'indirect-expenses') as 'indirect-income' | 'indirect-expenses',
+      auditLabel: 'Edit / Audit',
     })),
   ].sort((first, second) => first.date.localeCompare(second.date));
+  const profitStatementRows: StatementRow[] = auditRows.map(({ date, party, description, debit, credit }) => ({
+    date,
+    party,
+    description,
+    debit,
+    credit,
+  }));
   return <section>
     <button onClick={backToReports} className="manage-print-hide mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399]"><ArrowLeft size={17} />Back to Profit &amp; Loss</button>
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><PageHeading title={reportTitle || 'Profit & Loss'} text={`Statement period: ${formatDate(from)} – ${formatDate(to)}`} /><div className="manage-print-hide"><StatementActions title={reportTitle || 'Profit & Loss'} rows={profitStatementRows} totals={[{ label: 'Total Income', value: selectedIncome }, { label: 'Total Expenses / Discounts', value: selectedExpenses }, { label: 'Closing Net Profit / Loss', value: selectedIncome - selectedExpenses }]} /></div></div>
@@ -1842,6 +1855,50 @@ function ProfitLossPage({ customers, entries, onPageChange, onExitToManage }: { 
     </div>
     <div className="mb-5 grid gap-3 sm:grid-cols-3"><SummaryCard title={selectedReportIsBusiness ? 'Total Business Revenue' : report === 'indirect-income' ? 'Total Indirect Income' : 'Total Income'} value={selectedIncome} icon={<TrendingUp size={18} />} color="text-emerald-700" /><SummaryCard title={selectedReportIsBusiness ? 'Total Business Expenses' : report === 'indirect-expenses' ? 'Total Indirect Expenses & Discount' : 'Total Expenses'} value={selectedExpenses} icon={<TrendingDown size={18} />} color="text-red-600" /><SummaryCard title={selectedReportIsBusiness || report === 'indirect-income' || report === 'indirect-expenses' ? 'Net Profit / Loss' : 'Net Total'} value={selectedIncome - selectedExpenses} icon={<BriefcaseBusiness size={18} />} color={selectedIncome >= selectedExpenses ? 'text-emerald-700' : 'text-red-600'} /></div>
     {reportBreakdown()}
+    <div className="mt-5 overflow-hidden rounded-2xl border-2 border-[#003399] bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+        <h3 className="text-sm font-black text-slate-900">Detailed Entries &amp; Audit ({auditRows.length})</h3>
+        <span className="text-xs font-bold text-slate-500">Date-wise statement with quick audit</span>
+      </div>
+      {auditRows.length === 0 ? (
+        <p className="p-5 text-center text-sm text-slate-500">No entries found for this selected period.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[680px] text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-black uppercase text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3">Party / Source</th>
+                <th className="px-4 py-3">Description</th>
+                <th className="px-4 py-3 text-right">Income</th>
+                <th className="px-4 py-3 text-right">Expense</th>
+                <th className="manage-print-hide px-4 py-3 text-right">Audit</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {auditRows.map((row) => (
+                <tr key={row.id} className="hover:bg-blue-50/50">
+                  <td className="whitespace-nowrap px-4 py-3 font-bold text-slate-700">{formatDate(row.date)}</td>
+                  <td className="px-4 py-3 font-bold text-slate-900">{row.party}</td>
+                  <td className="px-4 py-3 text-slate-600">{row.description}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right font-black text-emerald-700">{row.credit ? formatCurrency(row.credit) : '—'}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right font-black text-red-600">{row.debit ? formatCurrency(row.debit) : '—'}</td>
+                  <td className="manage-print-hide whitespace-nowrap px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onPageChange(row.auditPage)}
+                      className="inline-flex h-8 items-center rounded-lg border border-[#003399] bg-white px-2.5 text-[11px] font-black text-[#003399] hover:bg-[#003399] hover:text-white"
+                    >
+                      {row.auditLabel}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   </section>;
 }
 

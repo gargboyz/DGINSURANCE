@@ -994,7 +994,7 @@ function App() {
     }));
     if (paymentAccountId) setManageData((current) => ({
       ...current,
-      indirectEntries: discountEntry ? [...current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id), discountEntry] : current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id),
+      indirectEntries: current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id),
       accountEntries: [
         ...current.accountEntries.filter((entry) => entry.id !== `account-entry-${newTransaction.id}` && entry.id !== `account-entry-discount-${newTransaction.id}` && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`),
         {
