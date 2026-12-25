@@ -1208,39 +1208,290 @@ function normalizeStatementAmount(value: unknown, allowNegative = false) {
   return allowNegative ? (parenthesized ? -Math.abs(amount) : amount) : Math.abs(amount);
 }
 
+function FamilySearchPicker({ label, customers, selectedId, excludeId, onSelect }: {
+  label: string;
+  customers: Customer[];
+  selectedId: string;
+  excludeId?: string;
+  onSelect: (id: string) => void;
+}) {
+  const selected = customers.find((customer) => customer.id === selectedId && customer.id !== excludeId);
+  const [query, setQuery] = useState(selected ? `${selected.name}${selected.phone ? ` · ${selected.phone}` : ''}` : '');
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (selectedId && selectedId === excludeId) {
+      onSelect('');
+      setQuery('');
+      setOpen(false);
+    } else if (selected) {
+      setQuery(`${selected.name}${selected.phone ? ` · ${selected.phone}` : ''}`);
+    } else if (!selectedId) {
+      setQuery('');
+    }
+  }, [excludeId, selectedId, selected?.id, selected?.name, selected?.phone]);
+
+  const matches = customers
+    .filter((customer) => customer.id !== excludeId
+      && `${customer.name} ${customer.phone || ''}`.toLowerCase().includes(query.trim().toLowerCase()))
+    .slice(0, 8);
+
+  return (
+    <label className="relative block text-xs font-bold text-slate-600">
+      {label}
+      <input
+        value={query}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          onSelect('');
+          setOpen(true);
+        }}
+        placeholder="Search family account name or mobile"
+        className="field mt-2"
+        autoComplete="off"
+      />
+      {open && (
+        <div className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl">
+          {matches.map((customer) => (
+            <button
+              key={customer.id}
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                onSelect(customer.id);
+                setQuery(`${customer.name}${customer.phone ? ` · ${customer.phone}` : ''}`);
+                setOpen(false);
+              }}
+              className="block w-full rounded-lg px-3 py-2 text-left text-xs font-semibold hover:bg-blue-50"
+            >
+              {customer.name}{customer.phone ? ` · ${customer.phone}` : ''}
+            </button>
+          ))}
+          {!matches.length && <p className="px-3 py-2 text-xs text-slate-500">No matching family account.</p>}
+        </div>
+      )}
+    </label>
+  );
+}
+
+type F2FRecord = {
+  baseId: string;
+  fromId: string;
+  fromName: string;
+  toId: string;
+  toName: string;
+  date: string;
+  amount: number;
+  note: string;
+};
+
 function FamilyTransferPage({ customers, onCustomersChange, onToast }: { customers: Customer[]; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onToast: (message: string) => void }) {
+  const familyCustomers = useMemo(() => customers.filter((customer) => !customer.accountHidden), [customers]);
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
   const [date, setDate] = useState(today);
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
+  const [editingBaseId, setEditingBaseId] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const value = Number(amount);
-    if (!fromId || !toId || fromId === toId || !Number.isFinite(value) || value <= 0) { setError('Choose two different family accounts and enter a positive amount.'); return; }
-    const from = customers.find((customer) => customer.id === fromId);
-    const to = customers.find((customer) => customer.id === toId);
-    if (!from || !to) { setError('The selected family account no longer exists.'); return; }
-    const timestamp = new Date().toISOString();
-    const baseId = `f2f-${Date.now()}`;
-    const fromTransaction: Transaction = { id: `${baseId}-out`, type: 'payout', amount: value, date, remarks: `F2F transfer to ${to.name}${note.trim() ? ` · ${note.trim()}` : ''}`, policyNumber: '', paymentMethod: 'Family transfer', category: 'family-transfer-out', createdAt: timestamp };
-    const toTransaction: Transaction = { id: `${baseId}-in`, type: 'payin', amount: value, date, remarks: `F2F transfer from ${from.name}${note.trim() ? ` · ${note.trim()}` : ''}`, policyNumber: '', paymentMethod: 'Family transfer', category: 'family-transfer-in', createdAt: timestamp };
-    onCustomersChange((current) => current.map((customer) => customer.id === fromId ? { ...customer, transactions: [...customer.transactions, fromTransaction] } : customer.id === toId ? { ...customer, transactions: [...customer.transactions, toTransaction] } : customer));
+
+  const f2fRecords = useMemo<F2FRecord[]>(() => {
+    const outMap = new Map<string, { customer: Customer; tx: Transaction }>();
+    const inMap = new Map<string, { customer: Customer; tx: Transaction }>();
+
+    customers.forEach((customer) => {
+      customer.transactions.forEach((tx) => {
+        if (tx.category === 'family-transfer-out' && tx.id.endsWith('-out')) {
+          outMap.set(tx.id.slice(0, -4), { customer, tx });
+        } else if (tx.category === 'family-transfer-in' && tx.id.endsWith('-in')) {
+          inMap.set(tx.id.slice(0, -3), { customer, tx });
+        }
+      });
+    });
+
+    const list: F2FRecord[] = [];
+    outMap.forEach(({ customer: fromCust, tx: outTx }, baseId) => {
+      const inEntry = inMap.get(baseId);
+      const toCust = inEntry?.customer;
+      const noteParts = outTx.remarks.split(' · ');
+      const extractedNote = noteParts.length > 1 ? noteParts.slice(1).join(' · ') : '';
+      list.push({
+        baseId,
+        fromId: fromCust.id,
+        fromName: fromCust.name,
+        toId: toCust?.id ?? '',
+        toName: toCust?.name ?? (outTx.remarks.replace(/^F2F transfer to\s*/i, '').split(' · ')[0] || '—'),
+        date: outTx.date,
+        amount: outTx.amount,
+        note: extractedNote,
+      });
+    });
+
+    return list.sort((a, b) => b.date.localeCompare(a.date) || b.baseId.localeCompare(a.baseId));
+  }, [customers]);
+
+  const resetForm = () => {
+    setFromId('');
+    setToId('');
+    setDate(today());
     setAmount('');
     setNote('');
+    setEditingBaseId(null);
     setError('');
-    onToast('Family transfer recorded in both ledgers.');
   };
-  return <section><PageHeading title="F2F Transfer" text="Move a mistakenly recorded amount between family account ledgers." />
-    <form onSubmit={save} className="max-w-2xl space-y-4 rounded-2xl border-2 border-[#003399] bg-white p-5">
-      <label className="block text-xs font-bold text-slate-600">From Family<select required value={fromId} onChange={(event) => setFromId(event.target.value)} className="field mt-2"><option value="">Select source family</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
-      <label className="block text-xs font-bold text-slate-600">To Family<select required value={toId} onChange={(event) => setToId(event.target.value)} className="field mt-2"><option value="">Select destination family</option>{customers.filter((customer) => customer.id !== fromId).map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
-      <div className="grid gap-4 sm:grid-cols-2"><label className="text-xs font-bold text-slate-600">Date<input required type="date" value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" /></label><label className="text-xs font-bold text-slate-600">Amount (₹)<input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} onKeyDown={(event) => formatAmountOnEnter(event, setAmount)} className="field mt-2" /></label></div>
-      <label className="block text-xs font-bold text-slate-600">Note (optional)<input value={note} onChange={(event) => setNote(event.target.value)} className="field mt-2" /></label>
-      {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}<button type="submit" className="h-12 w-full rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">Transfer Between Families</button>
-    </form>
-  </section>;
+
+  const startEdit = (record: F2FRecord) => {
+    setEditingBaseId(record.baseId);
+    setFromId(record.fromId);
+    setToId(record.toId);
+    setDate(record.date);
+    setAmount(formatAmountInput(String(record.amount)));
+    setNote(record.note);
+    setError('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const deleteRecord = (record: F2FRecord) => {
+    if (!window.confirm(`Delete F2F transfer of ${formatCurrency(record.amount)} from ${record.fromName} to ${record.toName}?`)) return;
+    const outId = `${record.baseId}-out`;
+    const inId = `${record.baseId}-in`;
+    onCustomersChange((current) => current.map((customer) => ({
+      ...customer,
+      transactions: customer.transactions.filter((tx) => tx.id !== outId && tx.id !== inId),
+    })));
+    if (editingBaseId === record.baseId) resetForm();
+    onToast('F2F transfer deleted from both family ledgers.');
+  };
+
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const value = Number(amount.replace(/,/g, '').trim());
+    if (!fromId || !toId || fromId === toId || !Number.isFinite(value) || value <= 0) {
+      setError('Choose two different family accounts and enter a positive amount.');
+      return;
+    }
+    const from = familyCustomers.find((customer) => customer.id === fromId);
+    const to = familyCustomers.find((customer) => customer.id === toId);
+    if (!from || !to) {
+      setError('The selected family account no longer exists.');
+      return;
+    }
+    const timestamp = new Date().toISOString();
+    const baseId = editingBaseId ?? `f2f-${Date.now()}`;
+    const outId = `${baseId}-out`;
+    const inId = `${baseId}-in`;
+    const fromTransaction: Transaction = {
+      id: outId,
+      type: 'payout',
+      amount: value,
+      date,
+      remarks: `F2F transfer to ${to.name}${note.trim() ? ` · ${note.trim()}` : ''}`,
+      policyNumber: '',
+      paymentMethod: 'Family transfer',
+      category: 'family-transfer-out',
+      createdAt: timestamp,
+    };
+    const toTransaction: Transaction = {
+      id: inId,
+      type: 'payin',
+      amount: value,
+      date,
+      remarks: `F2F transfer from ${from.name}${note.trim() ? ` · ${note.trim()}` : ''}`,
+      policyNumber: '',
+      paymentMethod: 'Family transfer',
+      category: 'family-transfer-in',
+      createdAt: timestamp,
+    };
+
+    onCustomersChange((current) => current.map((customer) => {
+      const cleaned = customer.transactions.filter((tx) => tx.id !== outId && tx.id !== inId);
+      if (customer.id === fromId) return { ...customer, transactions: [...cleaned, fromTransaction] };
+      if (customer.id === toId) return { ...customer, transactions: [...cleaned, toTransaction] };
+      return cleaned.length !== customer.transactions.length ? { ...customer, transactions: cleaned } : customer;
+    }));
+
+    const wasEditing = Boolean(editingBaseId);
+    resetForm();
+    onToast(wasEditing ? 'F2F transfer updated in both family ledgers.' : 'Family transfer recorded in both ledgers.');
+  };
+
+  return (
+    <section className="space-y-6">
+      <PageHeading title="F2F Transfer" text="Move a mistakenly recorded amount between family account ledgers." />
+      <form onSubmit={save} className="max-w-2xl space-y-4 rounded-2xl border-2 border-[#003399] bg-white p-5">
+        <FamilySearchPicker label="From Family" customers={familyCustomers} selectedId={fromId} excludeId={toId} onSelect={setFromId} />
+        <FamilySearchPicker label="To Family" customers={familyCustomers} selectedId={toId} excludeId={fromId} onSelect={setToId} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="text-xs font-bold text-slate-600">
+            Date
+            <input required type="date" value={date} onChange={(event) => setDate(event.target.value)} className="field mt-2" />
+          </label>
+          <label className="text-xs font-bold text-slate-600">
+            Amount (₹)
+            <input required type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} onBlur={(event) => setAmount(formatAmountInput(event.currentTarget.value))} onKeyDown={(event) => formatAmountOnEnter(event, setAmount)} className="field mt-2" />
+          </label>
+        </div>
+        <label className="block text-xs font-bold text-slate-600">
+          Note (optional)
+          <input value={note} onChange={(event) => setNote(event.target.value)} className="field mt-2" />
+        </label>
+        {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
+        <div className="flex gap-2">
+          <button type="submit" className="h-12 flex-1 rounded-xl border-2 border-[#FFD700] bg-[#003399] text-sm font-black text-white">
+            {editingBaseId ? 'Update Transfer' : 'Transfer Between Families'}
+          </button>
+          {editingBaseId && (
+            <button type="button" onClick={resetForm} className="h-12 rounded-xl border border-slate-300 px-4 text-sm font-bold text-slate-600 hover:bg-slate-50">
+              Cancel
+            </button>
+          )}
+        </div>
+      </form>
+
+      <div className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white shadow-sm">
+        <div className="border-b border-slate-100 px-4 py-3 sm:px-5">
+          <h3 className="text-base font-black text-slate-950">F2F Transfer Statement</h3>
+          <p className="mt-0.5 text-xs text-slate-500">{f2fRecords.length} transfer{f2fRecords.length === 1 ? '' : 's'} · swipe left/right to view all columns</p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+            <thead className="bg-blue-50 text-[10px] font-black uppercase text-[#003399]">
+              <tr>
+                <th className="px-3 py-3">From Family</th>
+                <th className="px-3 py-3">To Family</th>
+                <th className="px-3 py-3">Date</th>
+                <th className="px-3 py-3 text-right">Amount</th>
+                <th className="px-3 py-3">Note (Optional)</th>
+                <th className="px-3 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {f2fRecords.map((record) => (
+                <tr key={record.baseId}>
+                  <td className="px-3 py-3 font-bold text-slate-900">{record.fromName}</td>
+                  <td className="px-3 py-3 font-bold text-slate-900">{record.toName}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-slate-600">{formatDate(record.date)}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-right font-black text-[#003399]">{formatCurrency(record.amount)}</td>
+                  <td className="px-3 py-3 text-slate-600">{record.note || '—'}</td>
+                  <td className="px-3 py-3">
+                    <div className="flex justify-end gap-1">
+                      <button type="button" onClick={() => startEdit(record)} aria-label="Edit F2F transfer" title="Edit" className="rounded-md p-1.5 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button>
+                      <button type="button" onClick={() => deleteRecord(record)} aria-label="Delete F2F transfer" title="Delete" className="rounded-md p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {!f2fRecords.length && (
+                <tr><td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">No F2F transfers recorded yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 type PolicyChoice = { customer: Customer; policy: Policy };
