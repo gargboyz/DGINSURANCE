@@ -2338,7 +2338,57 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
     </div>
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
-      <div className="text-xs font-bold text-slate-500"><span>Late Fee / Extra Charges (₹)</span><div className="mt-2 flex items-center gap-2"><input aria-label="Late Fee / Extra Charges (₹)" type="text" inputMode="decimal" value={form.lateFee} onChange={(event) => updateForm('lateFee', event.target.value)} onBlur={(event) => commitLateFee(event.currentTarget.value)} onKeyDown={formatLateFeeOnEnter} className="field min-w-0 flex-1" /><label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]"><input type="checkbox" checked={discountOpen} onChange={(event) => updateForm('discountWaived', event.target.checked ? 'true' : 'false')} className="accent-[#003399]" />Discount</label></div></div>
+      <div className="text-xs font-bold text-slate-500">
+        <span>Late Fee / Extra Charges (₹)</span>
+        <div className="mt-2 flex items-center gap-2">
+          <input
+            aria-label="Late Fee / Extra Charges (₹)"
+            type="text"
+            inputMode="decimal"
+            value={form.lateFee}
+            onChange={(event) => updateForm('lateFee', event.target.value)}
+            onBlur={(event) => commitLateFee(event.currentTarget.value)}
+            onKeyDown={formatLateFeeOnEnter}
+            className="field min-w-0 flex-1"
+            placeholder="0"
+          />
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]">
+            <input
+              type="checkbox"
+              checked={discountOpen}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setDiscountOpen(next);
+                updateForm('discountWaived', next ? 'true' : 'false');
+                if (next) {
+                  updateForm('discountAmount', form.lateFee || '0');
+                } else {
+                  updateForm('discountAmount', '0');
+                }
+              }}
+              className="h-4 w-4 accent-[#003399]"
+            />
+            Discount
+          </label>
+        </div>
+        {discountOpen && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 p-2">
+            <span className="shrink-0 text-[11px] font-black text-[#003399]">Discount (₹):</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={form.discountAmount ?? ''}
+              onChange={(event) => updateForm('discountAmount', event.target.value)}
+              onBlur={(event) => updateForm('discountAmount', formatAmountInput(event.currentTarget.value))}
+              className="field h-9 w-28 bg-white text-xs font-black text-[#003399]"
+              placeholder="0"
+            />
+            <span className="text-[11px] font-semibold text-slate-600">
+              Net: ₹{Math.max(0, Number(String(form.lateFee || '0').replace(/,/g, '')) - Number(String(form.discountAmount || '0').replace(/,/g, ''))).toLocaleString('en-IN')}
+            </span>
+          </div>
+        )}
+      </div>
       <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
       <div className="grid grid-cols-2 gap-3 sm:col-span-2 lg:col-span-3">
         <Field label="No. of Installments"><input type="number" min="1" step="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
