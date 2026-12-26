@@ -2324,24 +2324,52 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
   const installments = Math.max(1, Number(form.installments) || 1);
   const basicPremium = Number(form.premiumAmount || 0) * installments;
   const enteredDiscount = Math.max(0, Number(String(form.discountAmount || '0').replace(/,/g, '')) || 0);
-  const payableCharges = Math.max(0, (Number(form.lateFee || 0) + Number(form.extraCharges || 0)) - (discountOpen ? enteredDiscount : (form.discountWaived === 'true' ? Number(form.lateFee || 0) + Number(form.extraCharges || 0) : 0)));
+  const payableCharges = Math.max(0, (Number(form.lateFee || 0) + Number(form.extraCharges || 0)));
   const nextDueDate = policy && form.dueTo ? advancePolicyDueDate(form.dueTo, policy.mode) : '';
   const paymentAccounts = form.paymentMethod === 'Cash' ? [] : accounts.filter((account) => account.id !== 'cash');
+  const bankAccounts = accounts.filter((account) => account.id !== 'cash');
+  const planTableTerm = policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} · ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : '—';
+
   return <div>
-   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 py-3">
-      <div className="min-w-0">
-        <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p>
-        <h3 className="mt-1 truncate text-base font-black text-slate-950">{policy?.holderName || customer.name}</h3>
+    {/* ਉੱਪਰਲਾ ਹੈਡਰ ਕਾਰਡ: ਖੱਬੇ ਨਾਮ (ਪਾਲਿਸੀ ਨੰਬਰ) + Self Pay-Out | ਸੱਜੇ Plan/Table-Term + Branch Code */}
+    <div className="mb-3 rounded-xl border-2 border-[#003399] bg-white px-3 py-3 sm:px-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p>
+          <h3 className="mt-0.5 truncate text-base font-black text-slate-950">
+            {policy?.holderName || customer.name}{' '}
+            {policy ? <span className="text-sm font-bold text-[#003399]">({policy.number})</span> : null}
+          </h3>
+          {!policy && (
+            <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field mt-2 h-9 max-w-[200px] text-xs">
+              <option value="">Choose policy</option>
+              {customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}
+            </select>
+          )}
+          <label className="mt-2 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#003399] bg-blue-50 px-2.5 py-1.5 text-[11px] font-black text-[#003399]">
+            <input
+              type="checkbox"
+              checked={form.isSelfPaid === 'true'}
+              onChange={(event) => updateForm('isSelfPaid', event.target.checked ? 'true' : 'false')}
+              className="h-3.5 w-3.5 accent-[#003399]"
+            />
+            Policyholder Self Pay-Out
+          </label>
+        </div>
+        <div className="shrink-0 text-right">
+          <p className="text-[10px] font-black uppercase tracking-[0.12em] text-slate-500">Plan / Table-Term</p>
+          <p className="mt-0.5 text-xs font-black text-[#003399]">{planTableTerm}</p>
+          <label className="mt-2 block text-[10px] font-bold text-slate-500">
+            Branch Code
+            <input
+              value={form.collectingBranchCode}
+              onChange={(event) => updateForm('collectingBranchCode', event.target.value)}
+              placeholder={defaultBranchCode || '172'}
+              className="field mt-1 h-8 w-20 px-2 text-center text-xs font-black text-[#003399]"
+            />
+          </label>
+        </div>
       </div>
-      <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-[#003399] bg-blue-50 px-3 py-2 text-xs font-black text-[#003399]">
-        <input
-          type="checkbox"
-          checked={form.isSelfPaid === 'true'}
-          onChange={(event) => updateForm('isSelfPaid', event.target.checked ? 'true' : 'false')}
-          className="h-4 w-4 accent-[#003399]"
-        />
-        Policyholder Self Pay-Out
-      </label>
     </div>
 
     {/* ਲਾਈਨ 1: Transaction ID | Payment Date */}
@@ -2389,23 +2417,13 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
       </Field>
     </div>
 
-    {/* ਲਾਈਨ 4: Policy Number | Branch Code */}
-    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <Field label="Policy Number">
-        {policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}
-      </Field>
-      <Field label="Branch Code">
-        <input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder={defaultBranchCode || '172'} className="field" />
-      </Field>
-    </div>
-
-    {/* ਲਾਈਨ 5: Total Amount (Navy Blue + Golden Border + White Text) */}
+    {/* ਲਾਈਨ 4: Total Amount (Navy Blue + Golden Border + White Text) */}
     <div className="mt-3 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-4 py-3 text-white shadow-md">
       <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100">Total Amount / Total Premium</p>
       <p className="mt-1 text-2xl font-black text-white">{formatCurrencyPrecise(basicPremium + payableCharges)}</p>
     </div>
 
-    {/* ਲਾਈਨ 6: Due From | Due To */}
+    {/* ਲਾਈਨ 5: Due From | Due To */}
     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
       <Field label="Due From (FUP)">
         <input aria-label="Due From (FUP)" type="month" value={form.dueFrom.slice(0, 7)} onChange={(event) => onDueFromMonthChange(event.target.value)} className="field" />
@@ -2415,13 +2433,13 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
       </Field>
     </div>
 
-    {/* ਲਾਈਨ 7: Next Due Date */}
+    {/* ਲਾਈਨ 6: Next Due Date */}
     <div className="mt-3 rounded-xl border border-blue-100 bg-white px-3 py-2">
       <p className="text-[11px] font-bold text-slate-500">Next Due Date</p>
       <p className="mt-1 text-sm font-black text-[#003399]">{nextDueDate ? formatDate(nextDueDate) : '—'}</p>
     </div>
 
-    {/* ਲਾਈਨ 8: Payment Method | Payment Account */}
+    {/* ਲਾਈਨ 7: Payment Method | Payment Account */}
     {form.isSelfPaid === 'true' ? (
       <div className="mt-3">
         <Field label="Reference Transaction">
@@ -2456,7 +2474,7 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
       </div>
     )}
 
-    {/* ਲਾਈਨ 9: ਨਵਾਂ Discount ਸਿਸਟਮ (By Cash / By Bank) */}
+    {/* ਲਾਈਨ 8: ਨਵਾਂ Discount ਸਿਸਟਮ (By Cash / By Bank) */}
     <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-black text-[#003399]">Discount (Indirect Expense)</span>
@@ -2522,7 +2540,7 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
                 className="field mt-1 bg-white text-xs font-bold"
               >
                 <option value="">Choose bank account</option>
-                {paymentAccounts.map((account) => (
+                {bankAccounts.map((account) => (
                   <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>
                 ))}
               </select>
@@ -2532,7 +2550,7 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
       )}
     </div>
 
-    {/* ਲਾਈਨ 10: Attach Receipt / PDF (Compact Link) */}
+    {/* ਲਾਈਨ 9: Attach Receipt / PDF (Compact Link) */}
     <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
       <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2 hover:text-[#1E3A8A]">
         <Plus size={14} />Attach Receipt / PDF
