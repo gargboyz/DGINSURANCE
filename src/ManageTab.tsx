@@ -1581,7 +1581,18 @@ function PolicyTransferPage({ customers, onDataChange, onCustomersChange, onToas
   </section>;
 }
 
-function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataChange, onToast, onPageChange, onExitToManage }: { type: 'income' | 'expense'; customers: Customer[]; data: ManageData; onCustomersChange: Dispatch<SetStateAction<Customer[]>>; onDataChange: Dispatch<SetStateAction<ManageData>>; onToast: (message: string) => void; onPageChange: Props['onPageChange']; onExitToManage: () => void }) {
+export function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataChange, onToast, onPageChange, onExitToManage, initialShowStatement = false, hideStatementCard = false }: {
+  type: 'income' | 'expense';
+  customers: Customer[];
+  data: ManageData;
+  onCustomersChange: Dispatch<SetStateAction<Customer[]>>;
+  onDataChange: Dispatch<SetStateAction<ManageData>>;
+  onToast: (message: string) => void;
+  onPageChange: Props['onPageChange'];
+  onExitToManage: () => void;
+  initialShowStatement?: boolean;
+  hideStatementCard?: boolean;
+}) {
   const isIncome = type === 'income';
   const categories = isIncome ? data.incomeCategories : data.expenseCategories;
   const [date, setDate] = useState(today);
@@ -1596,7 +1607,7 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
-  const [showStatement, setShowStatement] = useState(false);
+  const [showStatement, setShowStatement] = useState(initialShowStatement);
   const [financialYear, setFinancialYear] = useState('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -1759,7 +1770,9 @@ function IndirectEntriesPage({ type, customers, data, onCustomersChange, onDataC
         {editingEntryId && <button type="button" onClick={resetForm} className="h-12 rounded-xl border-2 border-slate-300 bg-white px-5 text-sm font-black text-slate-700">Cancel Edit</button>}
       </div>
     </form>
-    <div className="rounded-2xl border-2 border-[#003399] bg-white p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-black">{isIncome ? 'Income' : 'Expense'} Statement</h3><p className="mt-1 text-sm text-slate-500">{entries.length} recorded entries</p></div><button onClick={openStatement} className="manage-print-hide inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileText size={16} />View {isIncome ? 'Income' : 'Expense'} Statement</button></div></div>
+    {!hideStatementCard && (
+      <div className="rounded-2xl border-2 border-[#003399] bg-white p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-black">{isIncome ? 'Income' : 'Expense'} Statement</h3><p className="mt-1 text-sm text-slate-500">{entries.length} recorded entries</p></div><button onClick={openStatement} className="manage-print-hide inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#003399] px-4 text-xs font-black text-[#003399]"><FileText size={16} />View {isIncome ? 'Income' : 'Expense'} Statement</button></div></div>
+    )}
   </section>;
 }
 
