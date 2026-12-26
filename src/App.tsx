@@ -72,6 +72,8 @@ type FormState = {
   referenceNote: string;
   isSelfPaid?: string;
   discountAmount?: string;
+  discountMode?: 'cash' | 'bank';
+  discountAccountId?: string;
   dueFrom: string;
   dueTo: string;
 };
@@ -2341,76 +2343,86 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
         Policyholder Self Pay-Out
       </label>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      <Field label="Transaction ID"><input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" /></Field>
-      <div className="text-xs font-bold text-slate-500">
-        <span>Late Fee / Extra Charges (₹)</span>
-        <div className="mt-2 flex items-center gap-2">
-          <input
-            aria-label="Late Fee / Extra Charges (₹)"
-            type="text"
-            inputMode="decimal"
-            value={form.lateFee}
-            onChange={(event) => updateForm('lateFee', event.target.value)}
-            onBlur={(event) => commitLateFee(event.currentTarget.value)}
-            onKeyDown={formatLateFeeOnEnter}
-            className="field min-w-0 flex-1"
-            placeholder="0"
-          />
-          <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] font-black text-[#003399]">
-            <input
-              type="checkbox"
-              checked={discountOpen}
-              onChange={(event) => {
-                const next = event.target.checked;
-                setDiscountOpen(next);
-                updateForm('discountWaived', next ? 'true' : 'false');
-                if (next) {
-                  updateForm('discountAmount', form.lateFee || '0');
-                } else {
-                  updateForm('discountAmount', '0');
-                }
-              }}
-              className="h-4 w-4 accent-[#003399]"
-            />
-            Discount
-          </label>
-        </div>
-        {discountOpen && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 p-2">
-            <span className="shrink-0 text-[11px] font-black text-[#003399]">Discount (₹):</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              value={form.discountAmount ?? ''}
-              onChange={(event) => updateForm('discountAmount', event.target.value)}
-              onBlur={(event) => updateForm('discountAmount', formatAmountInput(event.currentTarget.value))}
-              className="field h-9 w-28 bg-white text-xs font-black text-[#003399]"
-              placeholder="0"
-            />
-            <span className="text-[11px] font-semibold text-slate-600">
-              Net: ₹{Math.max(0, Number(String(form.lateFee || '0').replace(/,/g, '')) - Number(String(form.discountAmount || '0').replace(/,/g, ''))).toLocaleString('en-IN')}
-            </span>
-          </div>
-        )}
-      </div>
-      <Field label="Payment Date"><input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" /></Field>
-      <div className="grid grid-cols-2 gap-3 sm:col-span-2 lg:col-span-3">
-        <Field label="No. of Installments"><input type="number" min="1" step="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" /></Field>
-        <Field label="Collecting Branch Code"><input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder={defaultBranchCode} className="field" /></Field>
-      </div>
-      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Basic Premium · {installments} × {formatCurrencyPrecise(Number(form.premiumAmount || 0))}</p><p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium)}</p></div>
-      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Total Amount</p><p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium + payableCharges)}</p></div>
-      <Field label="Receipt Type"><select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field"><option>First Premium</option><option>Renewal Premium</option><option>Revival Premium Receipt</option></select></Field>
-      <Field label="Due From (FUP)"><input aria-label="Due From (FUP)" type="month" value={form.dueFrom.slice(0, 7)} onChange={(event) => onDueFromMonthChange(event.target.value)} className="field" /></Field>
-      <Field label="Due To"><input aria-label="Due To" type="month" value={form.dueTo.slice(0, 7)} onChange={(event) => onDueToMonthChange(event.target.value)} className="field" /></Field>
-      <div className="rounded-xl border border-blue-100 bg-white px-3 py-2"><p className="text-[11px] font-bold text-slate-500">Next Due Date</p><p className="mt-1 text-sm font-black text-[#003399]">{nextDueDate ? formatDate(nextDueDate) : '—'}</p></div>
+
+    {/* ਲਾਈਨ 1: Transaction ID | Payment Date */}
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="Transaction ID">
+        <input value={form.transactionId} onChange={(event) => updateForm('transactionId', event.target.value)} placeholder="Reference / UTR / transaction number" className="field" />
+      </Field>
+      <Field label="Payment Date">
+        <input type="date" value={form.date} onChange={(event) => updateForm('date', event.target.value)} className="field" />
+      </Field>
     </div>
-    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-      <Field label="Policy Number">{policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}</Field>
-      <Field label="Plan &amp; PPT / Table-Term"><input value={policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} • PPT ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : ''} readOnly placeholder="Select a policy" className="field bg-slate-100" /></Field>
+
+    {/* ਲਾਈਨ 2: Late Fee / Extra Charges | Basic Premium */}
+    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="Late Fee / Extra Charges (₹)">
+        <input
+          aria-label="Late Fee / Extra Charges (₹)"
+          type="text"
+          inputMode="decimal"
+          value={form.lateFee}
+          onChange={(event) => updateForm('lateFee', event.target.value)}
+          onBlur={(event) => commitLateFee(event.currentTarget.value)}
+          onKeyDown={formatLateFeeOnEnter}
+          className="field"
+          placeholder="0"
+        />
+      </Field>
+      <div className="flex flex-col justify-center rounded-xl border border-blue-100 bg-white px-3 py-2">
+        <p className="text-[11px] font-bold text-slate-500">Basic Premium · {installments} × {formatCurrencyPrecise(Number(form.premiumAmount || 0))}</p>
+        <p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium)}</p>
+      </div>
     </div>
-   {form.isSelfPaid === 'true' ? (
+
+    {/* ਲਾਈਨ 3: No. of Installments | Receipt Type */}
+    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="No. of Installments">
+        <input type="number" min="1" step="1" value={form.installments} onChange={(event) => updateForm('installments', event.target.value)} className="field" />
+      </Field>
+      <Field label="Receipt Type">
+        <select value={form.receiptType} onChange={(event) => updateForm('receiptType', event.target.value)} className="field">
+          <option>First Premium</option>
+          <option>Renewal Premium</option>
+          <option>Revival Premium Receipt</option>
+        </select>
+      </Field>
+    </div>
+
+    {/* ਲਾਈਨ 4: Policy Number | Branch Code */}
+    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="Policy Number">
+        {policy ? <input value={policy.number} readOnly className="field bg-slate-100" /> : <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field"><option value="">Choose policy</option>{customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}</select>}
+      </Field>
+      <Field label="Branch Code">
+        <input value={form.collectingBranchCode} onChange={(event) => updateForm('collectingBranchCode', event.target.value)} placeholder={defaultBranchCode || '172'} className="field" />
+      </Field>
+    </div>
+
+    {/* ਲਾਈਨ 5: Total Amount (Navy Blue + Golden Border + White Text) */}
+    <div className="mt-3 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-4 py-3 text-white shadow-md">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-blue-100">Total Amount / Total Premium</p>
+      <p className="mt-1 text-2xl font-black text-white">{formatCurrencyPrecise(basicPremium + payableCharges)}</p>
+    </div>
+
+    {/* ਲਾਈਨ 6: Due From | Due To */}
+    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="Due From (FUP)">
+        <input aria-label="Due From (FUP)" type="month" value={form.dueFrom.slice(0, 7)} onChange={(event) => onDueFromMonthChange(event.target.value)} className="field" />
+      </Field>
+      <Field label="Due To">
+        <input aria-label="Due To" type="month" value={form.dueTo.slice(0, 7)} onChange={(event) => onDueToMonthChange(event.target.value)} className="field" />
+      </Field>
+    </div>
+
+    {/* ਲਾਈਨ 7: Next Due Date */}
+    <div className="mt-3 rounded-xl border border-blue-100 bg-white px-3 py-2">
+      <p className="text-[11px] font-bold text-slate-500">Next Due Date</p>
+      <p className="mt-1 text-sm font-black text-[#003399]">{nextDueDate ? formatDate(nextDueDate) : '—'}</p>
+    </div>
+
+    {/* ਲਾਈਨ 8: Payment Method | Payment Account */}
+    {form.isSelfPaid === 'true' ? (
       <div className="mt-3">
         <Field label="Reference Transaction">
           <input
@@ -2422,18 +2434,121 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
         </Field>
       </div>
     ) : (
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <Field label="Payment Method"><select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field"><option>Cash</option><option>UPI</option><option>Banks</option><option>Cheque</option><option>Credit / Debit Card</option></select></Field>
-        {form.paymentMethod !== 'Cash' && <Field label="Payment Account"><select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field"><option value="">Choose account</option>{paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}</select>{!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a non-cash account in Manage → Bank Accounts first.</span>}</Field>}
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Payment Method">
+          <select value={form.paymentMethod} onChange={(event) => onPaymentMethodChange(event.target.value)} className="field">
+            <option>Cash</option>
+            <option>UPI</option>
+            <option>Banks</option>
+            <option>Cheque</option>
+            <option>Credit / Debit Card</option>
+          </select>
+        </Field>
+        {form.paymentMethod !== 'Cash' && (
+          <Field label="Payment Account">
+            <select required value={form.paymentAccountId} onChange={(event) => updateForm('paymentAccountId', event.target.value)} className="field">
+              <option value="">Choose account</option>
+              {paymentAccounts.map((account) => <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>)}
+            </select>
+            {!paymentAccounts.length && <span className="mt-1 block text-[11px] text-amber-700">Add a non-cash account in Manage → Bank Accounts first.</span>}
+          </Field>
+        )}
       </div>
     )}
-    <div className="mt-3 flex flex-wrap items-end justify-end gap-3 rounded-xl border border-slate-200 bg-white p-3">
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-        <label className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] transition hover:bg-blue-50"><Plus size={15} />Attach Receipt / PDF<input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" /></label>
-        {attachment && <><input aria-label="Custom Document Name" value={attachment.customName} onChange={(event) => onAttachmentNameChange(event.target.value)} className="h-10 w-40 rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" placeholder="Custom document name" /><button onClick={() => setPreviewOpen(true)} className="max-w-48 truncate rounded-full bg-blue-50 px-3 py-2 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2">{attachment.customName || 'Receipt attachment'}</button></>}
+
+    {/* ਲਾਈਨ 9: ਨਵਾਂ Discount ਸਿਸਟਮ (By Cash / By Bank) */}
+    <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-black text-[#003399]">Discount (Indirect Expense)</span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setDiscountOpen(true);
+              updateForm('discountWaived', 'true');
+              updateForm('discountMode', 'cash');
+              updateForm('discountAccountId', 'cash');
+            }}
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-black transition ${discountOpen && (form.discountMode || 'cash') === 'cash' ? 'border-[#FFD700] bg-[#003399] text-white' : 'border-[#003399] bg-white text-[#003399]'}`}
+          >
+            By Cash
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDiscountOpen(true);
+              updateForm('discountWaived', 'true');
+              updateForm('discountMode', 'bank');
+            }}
+            className={`rounded-lg border px-2.5 py-1 text-[11px] font-black transition ${discountOpen && form.discountMode === 'bank' ? 'border-[#FFD700] bg-[#003399] text-white' : 'border-[#003399] bg-white text-[#003399]'}`}
+          >
+            By Bank
+          </button>
+          {discountOpen && (
+            <button
+              type="button"
+              onClick={() => {
+                setDiscountOpen(false);
+                updateForm('discountWaived', 'false');
+                updateForm('discountAmount', '0');
+              }}
+              className="rounded-lg border border-red-200 bg-white px-2 py-1 text-[11px] font-black text-red-600"
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </div>
+      {discountOpen && (
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="text-[11px] font-bold text-slate-600">
+            Discount Amount (₹)
+            <input
+              type="text"
+              inputMode="decimal"
+              value={form.discountAmount ?? ''}
+              onChange={(event) => updateForm('discountAmount', event.target.value)}
+              onBlur={(event) => updateForm('discountAmount', formatAmountInput(event.currentTarget.value))}
+              className="field mt-1 bg-white text-xs font-black text-[#003399]"
+              placeholder="0"
+            />
+          </label>
+          {form.discountMode === 'bank' && (
+            <label className="text-[11px] font-bold text-slate-600">
+              Select Bank Account
+              <select
+                value={form.discountAccountId ?? ''}
+                onChange={(event) => updateForm('discountAccountId', event.target.value)}
+                className="field mt-1 bg-white text-xs font-bold"
+              >
+                <option value="">Choose bank account</option>
+                {paymentAccounts.map((account) => (
+                  <option key={account.id} value={account.id}>{formatAccountDropdownLabel(account)}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
     </div>
-   <button onClick={onSave} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]"><CheckCircle2 size={18} />{isEditing ? 'Update LIC Pay-Out' : 'Save LIC Pay-Out'}</button>
+
+    {/* ਲਾਈਨ 10: Attach Receipt / PDF (Compact Link) */}
+    <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2 hover:text-[#1E3A8A]">
+        <Plus size={14} />Attach Receipt / PDF
+        <input type="file" accept="application/pdf,image/*,.pdf" onChange={onUpload} className="hidden" />
+      </label>
+      {attachment && (
+        <>
+          <input aria-label="Custom Document Name" value={attachment.customName} onChange={(event) => onAttachmentNameChange(event.target.value)} className="h-9 w-40 rounded-lg border border-slate-200 px-2 text-xs font-semibold outline-none focus:border-[#003399]" placeholder="Custom document name" />
+          <button type="button" onClick={() => setPreviewOpen(true)} className="max-w-48 truncate rounded-full bg-blue-50 px-3 py-1.5 text-xs font-black text-[#003399] underline decoration-dotted underline-offset-2">{attachment.customName || 'Receipt attachment'}</button>
+        </>
+      )}
+    </div>
+
+    <button onClick={onSave} className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-sm font-black text-white shadow-lg shadow-blue-950/15 transition hover:bg-[#1E3A8A]">
+      <CheckCircle2 size={18} />{isEditing ? 'Update LIC Pay-Out' : 'Save LIC Pay-Out'}
+    </button>
     {previewOpen && attachment && <ReceiptAttachmentPreview attachment={attachment} onClose={() => setPreviewOpen(false)} onDelete={onRemoveAttachment} />}
   </div>;
 }
