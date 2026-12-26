@@ -342,6 +342,19 @@ function App() {
   const [loginError, setLoginError] = useState('');
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [quickIndirect, setQuickIndirect] = useState<{ type: 'income' | 'expense'; showStatement: boolean } | null>(null);
+  const openQuickIndirect = (type: 'income' | 'expense', showStatement: boolean) => {
+  const title = type === 'income' ? 'Indirect Income' : 'Indirect Expenses';
+  setQuickIndirect({ type, showStatement });
+  handlePageChange(title, () => {
+    setQuickIndirect(null);
+    handlePageChange(null);
+  });
+};
+
+const closeQuickIndirect = () => {
+  setQuickIndirect(null);
+  handlePageChange(null);
+};
   const [customers, setCustomers] = useState<Customer[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -1323,14 +1336,14 @@ function App() {
                 <div className="flex flex-col items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setQuickIndirect({ type: 'income', showStatement: false })}
+                    onClick={() => openQuickIndirect('income', false)}
                     className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-emerald-600 bg-emerald-50 px-3 text-xs font-black text-emerald-700 sm:text-sm"
                   >
                     Indirect Income
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQuickIndirect({ type: 'income', showStatement: true })}
+                    onClick={() => openQuickIndirect('income', true)}
                     className="text-[11px] font-black text-[#003399] underline decoration-dotted underline-offset-2 hover:text-[#1E3A8A]"
                   >
                     View Statement
@@ -1340,14 +1353,14 @@ function App() {
                 <div className="flex flex-col items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setQuickIndirect({ type: 'expense', showStatement: false })}
+                    onClick={() => openQuickIndirect('expense', false)}
                     className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-red-500 bg-red-50 px-3 text-xs font-black text-red-700 sm:text-sm"
                   >
                     Indirect Expenses
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQuickIndirect({ type: 'expense', showStatement: true })}
+                    onClick={() => openQuickIndirect('expense', true)}
                     className="text-[11px] font-black text-[#003399] underline decoration-dotted underline-offset-2 hover:text-[#1E3A8A]"
                   >
                     View Statement
@@ -1370,6 +1383,22 @@ function App() {
             </section>
           </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} onEdit={editTransaction} onDelete={deleteTransaction} />
         )}
+        {activeTab === 'home' && quickIndirect && (
+          <div className="pb-4">
+            <IndirectEntriesPage
+              type={quickIndirect.type}
+              customers={customers}
+              data={manageData}
+              onCustomersChange={setCustomers}
+              onDataChange={setManageData}
+              onToast={setToast}
+              onPageChange={handlePageChange}
+              onExitToManage={closeQuickIndirect}
+              initialShowStatement={quickIndirect.showStatement}
+              hideStatementCard={!quickIndirect.showStatement}
+            />
+          </div>
+        )}
         {activeTab === 'home' && balanceDrilldown && <SmartBalanceDrilldown
           view={balanceDrilldown}
           customers={customers}
@@ -1390,31 +1419,6 @@ function App() {
         {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} accounts={manageData.accounts} onEdit={editTransaction} onDelete={deleteTransaction} onSaveOther={saveFamilyOtherTransaction} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onEditPaidInstallment={editPaidInstallment} onOpenLedger={() => {}} onPageChange={handlePageChange} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} onEditPaidInstallment={editPaidInstallment} />}
-        {quickIndirect && (
-          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-50 p-3 sm:p-6">
-            <div className="mx-auto max-w-4xl">
-              <button
-                type="button"
-                onClick={() => setQuickIndirect(null)}
-                className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 py-2 text-xs font-black text-[#003399]"
-              >
-                ← Back to Home
-              </button>
-              <IndirectEntriesPage
-                type={quickIndirect.type}
-                customers={customers}
-                data={manageData}
-                onCustomersChange={setCustomers}
-                onDataChange={setManageData}
-                onToast={setToast}
-                onPageChange={handlePageChange}
-                onExitToManage={() => setQuickIndirect(null)}
-                initialShowStatement={quickIndirect.showStatement}
-                hideStatementCard={!quickIndirect.showStatement}
-              />
-            </div>
-          </div>
-        )}
       </main>
 
       <BottomNav activeTab={activeTab} onChange={(tab) => { setActiveTab(tab); setSubPage(null); setProfileCustomerId(null); setLedgerCustomerId(null); if (tab === 'home') setHomeView('dashboard'); }} />
