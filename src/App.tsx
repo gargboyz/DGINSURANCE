@@ -1291,7 +1291,7 @@ const closeQuickIndirect = () => {
       {updateAvailable && <button type="button" onClick={() => void applyAppUpdate()} className="sticky top-14 z-20 flex w-full items-center justify-center gap-2 border-b-2 border-[#FFD700] bg-[#0f144a] px-4 py-3 text-center text-sm font-black text-[#FFD700] shadow-md">New Update Available — Tap to Update</button>}
 
       <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8 lg:px-8">
-        {activeTab === 'home' && (
+        {activeTab === 'home' && !quickIndirect && (
           balanceDrilldown ? null : profileCustomer ? <ProfileView customer={profileCustomer} onBack={() => setProfileCustomerId(null)} /> : homeView === 'dashboard' ? <>
             <section className="mb-6">
               <div className="mb-4 flex items-end justify-between gap-4"><div><p className="mb-1 text-xs font-bold tracking-[0.18em] text-[#003399]">{getGreeting(currentDate.getHours())}</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Your Business At A Glance</h2></div><div className="hidden rounded-2xl bg-amber-50 p-3 text-amber-700 sm:block"><Activity size={22} /></div></div>
