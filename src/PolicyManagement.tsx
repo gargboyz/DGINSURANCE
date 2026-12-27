@@ -1226,11 +1226,19 @@ function PolicyCard({ record, onOpen, selectMode = false, selected = false, onSe
   const { customer, policy } = record;
   const lapsed = policyIsLapsed(policy);
   const mobile = policy.mobile || customer.phone || '';
+  const dob = policy.dob || customer.dob || '';
   return <article className="overflow-hidden rounded-2xl border-2 border-[#003399] bg-white shadow-sm transition hover:shadow-md">
     <div className="flex items-stretch">
     {selectMode && <label className="flex cursor-pointer items-center pl-4 sm:pl-5" aria-label={`Select policy ${policy.number}`}><input type="checkbox" checked={selected} onChange={onSelect} className="h-4 w-4 accent-[#003399]" /></label>}
     <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center justify-between gap-4 p-4 text-left transition hover:bg-blue-50 sm:p-5">
-      <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className={`text-xs font-black ${lapsed ? 'text-red-600' : 'text-emerald-700'}`}>({lapsed ? 'Lapsed' : 'Inforce'})</span></span><span className="mt-2 block truncate text-sm font-bold text-slate-900">{policy.holderName || customer.name}</span></span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span>
+          <span className={`text-xs font-black ${lapsed ? 'text-red-600' : 'text-emerald-700'}`}>({lapsed ? 'Lapsed' : 'Inforce'})</span>
+        </span>
+        <span className="mt-2 block truncate text-sm font-bold text-slate-900">{policy.holderName || customer.name}</span>
+        {dob && <span className="mt-0.5 block text-[11px] font-semibold text-slate-500">DOB: {formatShortDate(dob)}</span>}
+      </span>
       <span className="shrink-0 text-right"><span className="block text-lg font-black text-slate-950 sm:text-xl">{formatCurrency(policy.premium)}</span><span className="mt-1 block text-[11px] font-semibold text-slate-500">{modeCodes[policy.mode] || policy.mode || '—'} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}</span></span>
     </button>
     </div>
