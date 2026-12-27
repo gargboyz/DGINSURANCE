@@ -174,9 +174,20 @@ export function PolicyFormPage({ customers, policy, family, directEntry = false,
 
   return <section className="mx-auto max-w-4xl">
     <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-7">
-      <p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">{policy ? 'Update policy details' : 'Create a policy record'}</p>
-      <h2 className="mt-1 text-xl font-black text-slate-950">{policy ? 'Edit Policy' : 'Add New Policy'}</h2>
-      <form onSubmit={save} className="mt-5 space-y-6">
+      <form onSubmit={save} className="space-y-6">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-black uppercase tracking-[0.18em] text-[#003399]">{policy ? 'Update policy details' : 'Create a policy record'}</p>
+            <h2 className="mt-1 text-xl font-black text-slate-950">{policy ? 'Edit Policy' : 'Add New Policy'}</h2>
+          </div>
+          <button
+            type="submit"
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] hover:bg-[#1E3A8A]"
+          >
+            <Save size={15} />
+            Save
+          </button>
+        </div>
         {!family && !directEntry && <section className="grid gap-4 rounded-2xl bg-blue-50 p-4 sm:grid-cols-2">
           <label className="block text-xs font-bold text-slate-600 sm:col-span-2">Family account<select value={familyId} onChange={(event) => selectFamily(event.target.value)} className="field mt-2"><option value="">Create a new family account</option>{customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name} · {customer.phone || 'No mobile'}</option>)}</select></label>
           {!familyId && <>

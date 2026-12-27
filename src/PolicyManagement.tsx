@@ -652,8 +652,21 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
       <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under: {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div>
     </div>}
   </>;
+  const profileIsValid = Boolean(form.name.trim()) && (personalOnly || Boolean(form.phone.trim()));
   const personalFields = <section>
-    <SectionHeading number="01" title="Family profile details" text="Enter the family address and postal details manually." />
+    <div className="mb-4 flex items-start justify-between gap-3">
+      <div className="min-w-0 flex-1">
+        <SectionHeading number="01" title="Family profile details" text="Enter the family address and postal details manually." />
+      </div>
+      <button
+        type="button"
+        disabled={!profileIsValid}
+        onClick={save}
+        className="mt-1 inline-flex h-10 shrink-0 items-center justify-center rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {personalOnly ? 'Save Profile' : 'Save'}
+      </button>
+    </div>
     <div className="grid gap-4 sm:grid-cols-2">
       <Field label="Main Party Name"><input value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Head of family" className="field" /></Field>
       <Field label="Date of Birth (DOB)"><input type="date" value={form.dob} onChange={(event) => update('dob', event.target.value)} className="field" /></Field>
@@ -689,7 +702,6 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     <div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div>
     <button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button>
   </section>;
-  const profileIsValid = Boolean(form.name.trim()) && (personalOnly || Boolean(form.phone.trim()));
   const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button type="button" disabled={!profileIsValid} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
