@@ -274,7 +274,7 @@ function installmentReceipt(policy: Policy, installment: ScheduledInstallment): 
       paymentMethod: 'Cash',
       dueFrom: installment.dueDate,
       dueTo: installment.dueDate,
-      updatedFup: installment.dueDate,
+      updatedFup: advancePolicyDueDate(installment.dueDate, normalizedModes[policy.mode] || policy.mode || 'Yearly', 1),
     };
   return {
     ...transaction,
