@@ -284,11 +284,12 @@ export function FamilyAccountsView({ customers, onUpdate, manageData, onManageDa
       setFamilyImportBusy(false);
     }
   };
-  const importFamilyAccounts = () => {
-    if (!familyImportBatch?.rows.length) return;
-    const result = mergeFamilyImportRows(customers, familyImportBatch.rows);
-    onUpdate((current) => mergeFamilyImportRows(current, familyImportBatch.rows).customers);
-    onToast(`${result.added} family account${result.added === 1 ? '' : 's'} added; ${result.updated} updated; ${familyImportBatch.skippedCloth} Cloth rows excluded.`);
+  const importFamilyAccounts = (selectedRows?: typeof familyImportBatch extends null ? never : NonNullable<typeof familyImportBatch>['rows']) => {
+    const rowsToImport = selectedRows ?? familyImportBatch?.rows ?? [];
+    if (!rowsToImport.length) return;
+    const result = mergeFamilyImportRows(customers, rowsToImport);
+    onUpdate((current) => mergeFamilyImportRows(current, rowsToImport).customers);
+    onToast(`${result.added} family account${result.added === 1 ? '' : 's'} added; ${result.updated} updated; ${familyImportBatch?.skippedCloth ?? 0} Cloth rows excluded.`);
     setFamilyImportOpen(false);
     setFamilyImportBatch(null);
   };
@@ -416,17 +417,65 @@ function FamilyCard({ customer, onOpen, selectMode, selected, onSelect }: { cust
   </article>;
 }
 
-function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImport }: { fileName: string; batch: FamilyImportBatch | null; error: string; busy: boolean; onClose: () => void; onImport: () => void }) {
+function FamilyImportPreviewModal({ fileName, batch, error, busy, onClose, onImport }: { fileName: string; batch: FamilyImportBatch | null; error: string; busy: boolean; onClose: () => void; onImport: (selectedRows: FamilyImportBatch['rows']) => void }) {
+  const [selectedIndexes, setSelectedIndexes] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (!batch?.rows.length) {
+      setSelectedIndexes([]);
+      return;
+    }
+    setSelectedIndexes(batch.rows.map((_, index) => index));
+  }, [batch]);
+
+  const allSelected = Boolean(batch?.rows.length) && selectedIndexes.length === batch?.rows.length;
+  const toggleAll = () => {
+    if (!batch?.rows.length) return;
+    setSelectedIndexes(allSelected ? [] : batch.rows.map((_, index) => index));
+  };
+  const toggleRow = (index: number) => {
+    setSelectedIndexes((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index]);
+  };
+  const selectedRows = batch ? batch.rows.filter((_, index) => selectedIndexes.includes(index)) : [];
+
   return <ModalShell title="Import Family Accounts" eyebrow="Review before importing" onClose={onClose} wide>
     <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">{fileName || 'Family account file'}</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Only Name, Phone / Phone Number / Mobile Number / Mobile, Billing Address 1/2, District / City, State, Pincode, Country, and optional DOB columns are read. District, State, Pincode, and Country support Billing-prefixed or unprefixed headers; other columns are ignored.</p></div>
     {busy && <p className="mt-4 text-sm font-bold text-[#003399]">Reading file…</p>}
     {error && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{error}</p>}
-    {batch && <div className="mt-4 grid gap-3 sm:grid-cols-3"><SummaryCount label="Accounts to import" value={batch.rows.length} color="text-emerald-700" /><SummaryCount label="Cloth rows excluded" value={batch.skippedCloth} color="text-amber-700" /><SummaryCount label="Rows without a name" value={batch.skippedInvalid} color="text-slate-600" /></div>}
-    {!!batch?.rows.length && <div className="mt-4 overflow-auto rounded-xl border border-slate-200"><table className="w-full min-w-[900px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr>{['Main Party Name', 'Phone Number', 'DOB', 'Full Address', 'District', 'State', 'Pincode', 'Country'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{batch.rows.slice(0, 5).map((row, index) => <tr key={`${row.name}-${row.phone}-${index}`}><td className="px-3 py-2 font-bold">{row.name}</td><td className="px-3 py-2">{row.phone || '—'}</td><td className="px-3 py-2">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-2">{row.address || '—'}</td><td className="px-3 py-2">{row.district || '—'}</td><td className="px-3 py-2">{row.state || '—'}</td><td className="px-3 py-2">{row.pinCode || '—'}</td><td className="px-3 py-2">{row.country || '—'}</td></tr>)}</tbody></table>{batch.rows.length > 5 && <p className="border-t border-slate-100 px-3 py-2 text-right text-[11px] text-slate-500">Showing 5 of {batch.rows.length} accounts; all eligible rows will be imported.</p>}</div>}
-    <ModalActions onClose={onClose} onPrimary={onImport} primary={`Import ${batch?.rows.length ?? 0} Accounts`} disabled={busy || !batch?.rows.length} />
+    {batch && <div className="mt-4 grid gap-3 sm:grid-cols-3"><SummaryCount label={`Accounts selected (of ${batch.rows.length})`} value={selectedRows.length} color="text-emerald-700" /><SummaryCount label="Cloth rows excluded" value={batch.skippedCloth} color="text-amber-700" /><SummaryCount label="Rows without a name" value={batch.skippedInvalid} color="text-slate-600" /></div>}
+    {!!batch?.rows.length && <div className="mt-4 max-h-72 overflow-auto rounded-xl border border-slate-200">
+      <table className="w-full min-w-[950px] text-left text-xs">
+        <thead className="sticky top-0 z-10 bg-blue-50 text-[#003399]">
+          <tr>
+            <th className="w-10 px-3 py-2">
+              <input type="checkbox" aria-label="Select all accounts" checked={allSelected} onChange={toggleAll} className="h-4 w-4 cursor-pointer accent-[#003399]" />
+            </th>
+            {['Main Party Name', 'Phone Number', 'DOB', 'Full Address', 'District', 'State', 'Pincode', 'Country'].map((label) => <th key={label} className="px-3 py-2 font-black">{label}</th>)}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {batch.rows.map((row, index) => {
+            const isSelected = selectedIndexes.includes(index);
+            return <tr key={`${row.name}-${row.phone}-${index}`} onClick={() => toggleRow(index)} className={`cursor-pointer transition ${isSelected ? 'bg-blue-50/40' : 'hover:bg-slate-50'}`}>
+              <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+                <input type="checkbox" aria-label={`Select ${row.name}`} checked={isSelected} onChange={() => toggleRow(index)} className="h-4 w-4 cursor-pointer accent-[#003399]" />
+              </td>
+              <td className="px-3 py-2 font-bold">{row.name}</td>
+              <td className="px-3 py-2">{row.phone || '—'}</td>
+              <td className="px-3 py-2">{row.dob ? formatShortDate(row.dob) : '—'}</td>
+              <td className="px-3 py-2">{row.address || '—'}</td>
+              <td className="px-3 py-2">{row.district || '—'}</td>
+              <td className="px-3 py-2">{row.state || '—'}</td>
+              <td className="px-3 py-2">{row.pinCode || '—'}</td>
+              <td className="px-3 py-2">{row.country || '—'}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>}
+    <ModalActions onClose={onClose} onPrimary={() => onImport(selectedRows)} primary={`Import ${selectedRows.length} Selected`} disabled={busy || !selectedRows.length} />
   </ModalShell>;
 }
-
 function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate, onBack, onToast, onUpdate, onSaveFamily, onDeleteAccount, onStartTransaction, onEditPaidInstallment, onOpenLedger, onPageChange }: { customer: Customer; customers: Customer[]; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onToast: (message: string) => void; onUpdate: UpdateCustomers; onSaveFamily: (form: FamilyForm, mergeNumbers: string[]) => void; onDeleteAccount: (customer: Customer, policyNumbers: string[]) => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; onEditPaidInstallment: ViewProps['onEditPaidInstallment']; onOpenLedger: (customerId: string) => void; onPageChange?: PolicyPageChange }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
