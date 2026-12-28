@@ -1102,7 +1102,7 @@ const closeQuickIndirect = () => {
     setToast('Customer payment recorded, receipt is available in Manage → Receipt Printing, and FUP advanced.');
   };
 
-  const editTransaction = (customer: Customer, transaction: Transaction, installmentEdit?: { policyNumber: string; dueDate: string; calculatedOnly: boolean }) => {
+ const editTransaction = (customer: Customer, transaction: Transaction, installmentEdit?: { policyNumber: string; dueDate: string; calculatedOnly: boolean }) => {
     if (!transaction.policyNumber) {
       setEditingOtherTransaction({ customer, transaction });
       return;
@@ -1118,6 +1118,15 @@ const closeQuickIndirect = () => {
       ? transaction.paymentAccountId!
       : matchingPaymentAccounts(paymentMethod, manageData.accounts)[0]?.id ?? (paymentMethod === 'Cash' ? 'cash' : '');
     const installments = Math.max(1, transaction.installments || 1);
+    const premiumAmountValue = transaction.premiumAmount ?? Math.max(0, (transaction.amount - (transaction.lateFee ?? 0) - (transaction.extraCharges ?? 0)) / installments);
+    const savedBankEntry = manageData.accountEntries.find((entry) => entry.id === `account-entry-${transaction.id}`);
+    const wasRoundedOff = transaction.type === 'payout'
+      && !!savedBankEntry
+      && Math.abs(savedBankEntry.amount - transaction.amount) > 0.001;
+    const restoredLateFee = wasRoundedOff
+      ? Math.max(0, savedBankEntry.amount - premiumAmountValue * installments - (transaction.extraCharges ?? 0))
+      : (transaction.lateFee ?? 0);
+
     setForm({
       ...emptyForm(manageData.settings.defaultCollectingBranchCode),
       amount: formatAmountInput(String(transaction.amount)),
@@ -1133,9 +1142,11 @@ const closeQuickIndirect = () => {
       referenceNote: transaction.referenceNote || '',
       isSelfPaid: transaction.category === 'customer-self-paid' ? 'true' : 'false',
       installments: String(installments),
-      premiumAmount: formatAmountInput(String(transaction.premiumAmount ?? Math.max(0, (transaction.amount - (transaction.lateFee ?? 0) - (transaction.extraCharges ?? 0)) / installments))),
-      lateFee: formatAmountInput(String(transaction.lateFee ?? transaction.discountAmount ?? 0)),
+      premiumAmount: formatAmountInput(String(premiumAmountValue)),
+      lateFee: formatAmountInput(String(restoredLateFee)),
       extraCharges: formatAmountInput(String(transaction.extraCharges ?? 0)),
+      roundOffCharges: wasRoundedOff ? 'true' : 'false',
+      discountAmount: formatAmountInput(String(transaction.discountAmount ?? 0)),
       discountWaived: transaction.discountAmount ? 'true' : 'false',
       dueFrom: transaction.dueFrom || '',
       dueTo: transaction.dueTo || '',
