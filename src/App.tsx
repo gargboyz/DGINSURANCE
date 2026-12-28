@@ -45,6 +45,7 @@ import {
   UsersRound,
   WalletCards,
   X,
+  Filter,
 } from 'lucide-react';
 
 type AppTab = 'home' | 'policies' | 'list' | 'manage';
@@ -400,6 +401,10 @@ const closeQuickIndirect = () => {
   const [form, setForm] = useState<FormState>(emptyForm);
   const [receiptAttachment, setReceiptAttachment] = useState<ReceiptAttachment | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [dueCardFilter, setDueCardFilter] = useState<'month' | 'fy-current' | 'fy-prev' | 'all'>('month');
+  const [showDueFilter, setShowDueFilter] = useState(false);
+  const [txCardFilter, setTxCardFilter] = useState<'month' | 'fy-current' | 'fy-prev' | 'all'>('month');
+  const [showTxFilter, setShowTxFilter] = useState(false);
 
   appStateRef.current = { customers, manageData };
 
@@ -740,6 +745,45 @@ const closeQuickIndirect = () => {
   const netBalance = totals.payin - totals.payout;
   const monthDuePremium = monthDuePolicies.reduce((sum, { policy }) => sum + policy.premium, 0);
   const monthTransactionTotal = monthTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
+ const currentFyStart = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+  const currentFyLabel = `FY ${currentFyStart}-${String(currentFyStart + 1).slice(-2)}`;
+  const prevFyLabel = `FY ${currentFyStart - 1}-${String(currentFyStart).slice(-2)}`;
+  const getFyFromDate = (dateStr?: string) => {
+    if (!dateStr || dateStr.length < 7) return '';
+    const year = Number(dateStr.slice(0, 4));
+    const month = Number(dateStr.slice(5, 7));
+    if (!year || !month) return '';
+    const fyStart = month >= 4 ? year : year - 1;
+    return `FY ${fyStart}-${String(fyStart + 1).slice(-2)}`;
+  };
+
+  const filteredDuePolicies = useMemo(() => {
+    if (dueCardFilter === 'month') return monthDuePolicies.map((item) => item.policy);
+    const allPolicies = customers.flatMap((c) => c.policies);
+    if (dueCardFilter === 'fy-current') return allPolicies.filter((p) => getFyFromDate(p.nextDue) === currentFyLabel);
+    if (dueCardFilter === 'fy-prev') return allPolicies.filter((p) => getFyFromDate(p.nextDue) === prevFyLabel);
+    return allPolicies;
+  }, [dueCardFilter, monthDuePolicies, customers, currentFyLabel, prevFyLabel]);
+
+  const filteredDuePremium = useMemo(() => {
+    if (dueCardFilter === 'month') return monthDuePremium;
+    return filteredDuePolicies.reduce((sum, p) => sum + Number(p.premium || 0), 0);
+  }, [dueCardFilter, monthDuePremium, filteredDuePolicies]);
+
+  const filteredHomeTransactions = useMemo(() => {
+    if (txCardFilter === 'month') return monthTransactions;
+    if (txCardFilter === 'fy-current') return allTransactions.filter((t) => getFyFromDate(t.date) === currentFyLabel);
+    if (txCardFilter === 'fy-prev') return allTransactions.filter((t) => getFyFromDate(t.date) === prevFyLabel);
+    return allTransactions;
+  }, [txCardFilter, monthTransactions, allTransactions, currentFyLabel, prevFyLabel]);
+
+  const filteredHomeTxTotal = useMemo(() => {
+    if (txCardFilter === 'month') return monthTransactionTotal;
+    return filteredHomeTransactions.reduce((sum, t) => sum + Number(t.amount || 0), 0);
+  }, [txCardFilter, monthTransactionTotal, filteredHomeTransactions]);
+
+  const filterLabelText = (f: 'month' | 'fy-current' | 'fy-prev' | 'all') =>
+    f === 'month' ? 'This Month' : f === 'fy-current' ? currentFyLabel : f === 'fy-prev' ? prevFyLabel : 'All Time';
   const saveSmartBalanceDefault = (selection: FilterState) => {
     try {
       localStorage.setItem(SMART_BALANCE_DEFAULT_KEY, JSON.stringify(selection));
