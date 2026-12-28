@@ -401,10 +401,9 @@ const closeQuickIndirect = () => {
   const [form, setForm] = useState<FormState>(emptyForm);
   const [receiptAttachment, setReceiptAttachment] = useState<ReceiptAttachment | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [dueCardFilter, setDueCardFilter] = useState<'month' | 'fy-current' | 'fy-prev' | 'all'>('month');
-  const [showDueFilter, setShowDueFilter] = useState(false);
-  const [txCardFilter, setTxCardFilter] = useState<'month' | 'fy-current' | 'fy-prev' | 'all'>('month');
-  const [showTxFilter, setShowTxFilter] = useState(false);
+  const [duePeriod, setDuePeriod] = useState<DateFilterState>(() => currentDateFilter());
+  const [txPeriod, setTxPeriod] = useState<DateFilterState>(() => currentDateFilter());
+  const [txTypeFilter, setTxTypeFilter] = useState<'all' | 'payin' | 'payout'>('all');
 
   appStateRef.current = { customers, manageData };
 
@@ -757,33 +756,27 @@ const closeQuickIndirect = () => {
     return `FY ${fyStart}-${String(fyStart + 1).slice(-2)}`;
   };
 
-  const filteredDuePolicies = useMemo(() => {
-    if (dueCardFilter === 'month') return monthDuePolicies.map((item) => item.policy);
-    const allPolicies = customers.flatMap((c) => c.policies);
-    if (dueCardFilter === 'fy-current') return allPolicies.filter((p) => getFyFromDate(p.nextDue) === currentFyLabel);
-    if (dueCardFilter === 'fy-prev') return allPolicies.filter((p) => getFyFromDate(p.nextDue) === prevFyLabel);
-    return allPolicies;
-  }, [dueCardFilter, monthDuePolicies, customers, currentFyLabel, prevFyLabel]);
+ const filteredDuePolicies = useMemo(() => {
+    return duePolicies.filter(({ dueDate }) => dueDate >= duePeriod.from && dueDate <= duePeriod.to);
+  }, [duePolicies, duePeriod.from, duePeriod.to]);
 
   const filteredDuePremium = useMemo(() => {
-    if (dueCardFilter === 'month') return monthDuePremium;
-    return filteredDuePolicies.reduce((sum, p) => sum + Number(p.premium || 0), 0);
-  }, [dueCardFilter, monthDuePremium, filteredDuePolicies]);
+    return filteredDuePolicies.reduce((sum, { policy }) => sum + Number(policy.premium || 0), 0);
+  }, [filteredDuePolicies]);
 
   const filteredHomeTransactions = useMemo(() => {
-    if (txCardFilter === 'month') return monthTransactions;
-    if (txCardFilter === 'fy-current') return allTransactions.filter((t) => getFyFromDate(t.date) === currentFyLabel);
-    if (txCardFilter === 'fy-prev') return allTransactions.filter((t) => getFyFromDate(t.date) === prevFyLabel);
-    return allTransactions;
-  }, [txCardFilter, monthTransactions, allTransactions, currentFyLabel, prevFyLabel]);
+    return allTransactions.filter((t) => {
+      if (t.category === 'customer-self-paid') return false;
+      if (t.date < txPeriod.from || t.date > txPeriod.to) return false;
+      if (txTypeFilter !== 'all' && t.type !== txTypeFilter) return false;
+      return true;
+    });
+  }, [allTransactions, txPeriod.from, txPeriod.to, txTypeFilter]);
 
   const filteredHomeTxTotal = useMemo(() => {
-    if (txCardFilter === 'month') return monthTransactionTotal;
     return filteredHomeTransactions.reduce((sum, t) => sum + Number(t.amount || 0), 0);
-  }, [txCardFilter, monthTransactionTotal, filteredHomeTransactions]);
+  }, [filteredHomeTransactions]);
 
-  const filterLabelText = (f: 'month' | 'fy-current' | 'fy-prev' | 'all') =>
-    f === 'month' ? 'This Month' : f === 'fy-current' ? currentFyLabel : f === 'fy-prev' ? prevFyLabel : 'All Time';
   const saveSmartBalanceDefault = (selection: FilterState) => {
     try {
       localStorage.setItem(SMART_BALANCE_DEFAULT_KEY, JSON.stringify(selection));
@@ -1464,77 +1457,67 @@ const closeQuickIndirect = () => {
             </section>
 
            <section className="grid gap-4 sm:grid-cols-2">
-              <div className="relative rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:bg-blue-50">
-                <div className="flex items-start justify-between gap-2">
-                  <button type="button" onClick={() => setHomeView('due-list')} className="min-w-0 flex-1 text-left">
-                    <h3 className="text-sm font-black text-slate-900">Current Month &amp; Upcoming Due List</h3>
-                    <p className="mt-0.5 text-[11px] font-bold text-[#003399]/80">{filterLabelText(dueCardFilter)}</p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowDueFilter((v) => !v); setShowTxFilter(false); }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-[#003399] hover:bg-blue-100"
-                    title="Filter by Financial Year"
-                  >
-                    <Filter className="h-4 w-4" />
-                  </button>
-                </div>
-                {showDueFilter && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl border border-blue-100 bg-blue-50/60 p-2">
-                    {(['month', 'fy-current', 'fy-prev', 'all'] as const).map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => { setDueCardFilter(opt); setShowDueFilter(false); }}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${dueCardFilter === opt ? 'bg-[#003399] text-white' : 'bg-white text-slate-700 hover:bg-blue-100'}`}
-                      >
-                        {filterLabelText(opt)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <button type="button" onClick={() => setHomeView('due-list')} className="mt-2 block w-full text-left">
-                  <p className="text-lg font-black text-[#003399]">{filteredDuePolicies.length} {filteredDuePolicies.length === 1 ? 'Policy Due' : 'Policies Due'}</p>
-                  <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(filteredDuePremium)}</p>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setHomeView('due-list')}
+                className="rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:bg-blue-50"
+              >
+                <h3 className="text-sm font-black text-slate-900">Upcoming Due List</h3>
+                <p className="mt-0.5 text-[11px] font-bold text-[#003399]/80">
+                  {duePeriod.from === duePeriod.to
+                    ? formatDate(duePeriod.from)
+                    : `${formatDate(duePeriod.from)} – ${formatDate(duePeriod.to)}`}
+                </p>
+                <p className="mt-2 text-lg font-black text-[#003399]">
+                  {filteredDuePolicies.length} {filteredDuePolicies.length === 1 ? 'Policy Due' : 'Policies Due'}
+                </p>
+                <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(filteredDuePremium)}</p>
+              </button>
 
-              <div className="relative rounded-2xl border-2 border-[#FFD700] bg-white p-4 text-left shadow-sm transition hover:bg-amber-50">
+              <div className="rounded-2xl border-2 border-[#FFD700] bg-white p-4 text-left shadow-sm transition hover:bg-amber-50">
                 <div className="flex items-start justify-between gap-2">
-                  <button type="button" onClick={() => setHomeView('transactions')} className="min-w-0 flex-1 text-left">
-                    <h3 className="text-sm font-black text-slate-900">Recent Transactions &amp; Last Activity</h3>
-                    <p className="mt-0.5 text-[11px] font-bold text-amber-700">{filterLabelText(txCardFilter)}</p>
-                  </button>
                   <button
                     type="button"
-                    onClick={() => { setShowTxFilter((v) => !v); setShowDueFilter(false); }}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
-                    title="Filter by Financial Year"
+                    onClick={() => setHomeView('transactions')}
+                    className="min-w-0 flex-1 text-left"
                   >
-                    <Filter className="h-4 w-4" />
+                    <h3 className="text-sm font-black text-slate-900">Recent Transactions</h3>
+                    <p className="mt-0.5 text-[11px] font-bold text-amber-700">
+                      {txPeriod.from === txPeriod.to
+                        ? formatDate(txPeriod.from)
+                        : `${formatDate(txPeriod.from)} – ${formatDate(txPeriod.to)}`}
+                    </p>
                   </button>
-                </div>
-                {showTxFilter && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl border border-amber-100 bg-amber-50/70 p-2">
-                    {(['month', 'fy-current', 'fy-prev', 'all'] as const).map((opt) => (
+                  <div className="flex shrink-0 overflow-hidden rounded-lg border border-amber-300 bg-amber-50 text-[10px] font-black">
+                    {([['all', 'All'], ['payin', 'In'], ['payout', 'Out']] as const).map(([key, label]) => (
                       <button
-                        key={opt}
+                        key={key}
                         type="button"
-                        onClick={() => { setTxCardFilter(opt); setShowTxFilter(false); }}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${txCardFilter === opt ? 'bg-amber-500 text-white' : 'bg-white text-slate-700 hover:bg-amber-100'}`}
+                        onClick={() => setTxTypeFilter(key)}
+                        className={`px-2 py-1 transition ${
+                          txTypeFilter === key
+                            ? 'bg-[#003399] text-white'
+                            : 'text-slate-700 hover:bg-amber-100'
+                        }`}
                       >
-                        {filterLabelText(opt)}
+                        {label}
                       </button>
                     ))}
                   </div>
-                )}
-                <button type="button" onClick={() => setHomeView('transactions')} className="mt-2 block w-full text-left">
-                  <p className="text-lg font-black text-[#003399]">{filteredHomeTransactions.length} {filteredHomeTransactions.length === 1 ? 'Transaction' : 'Transactions'}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHomeView('transactions')}
+                  className="mt-2 block w-full text-left"
+                >
+                  <p className="text-lg font-black text-[#003399]">
+                    {filteredHomeTransactions.length} {filteredHomeTransactions.length === 1 ? 'Transaction' : 'Transactions'}
+                  </p>
                   <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(filteredHomeTxTotal)}</p>
                 </button>
               </div>
             </section>
-          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} onEdit={editTransaction} onDelete={deleteTransaction} />
+          </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} period={duePeriod} onPeriodChange={setDuePeriod} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} period={txPeriod} onPeriodChange={setTxPeriod} typeFilter={txTypeFilter} onTypeFilterChange={setTxTypeFilter} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} onEdit={editTransaction} onDelete={deleteTransaction} />
         )}
         {activeTab === 'home' && quickIndirect && (
           <div className="pb-4">
@@ -1612,8 +1595,7 @@ function DateRangeFilter({ value, onChange }: { value: DateFilterState; onChange
   </div>;
 }
 
-function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Customer[]; today: string; onBack: () => void; onMarkPaid: (customerId: string, policyNumber: string, details: { amount: number; date: string; lateFee: number; transactionId: string }) => void }) {
-  const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
+function DueListView({ customers, today, period, onPeriodChange, onBack, onMarkPaid }: { customers: Customer[]; today: string; period: DateFilterState; onPeriodChange: (value: DateFilterState) => void; onBack: () => void; onMarkPaid: (customerId: string, policyNumber: string, details: { amount: number; date: string; lateFee: number; transactionId: string }) => void }) {
   const [selectedPolicy, setSelectedPolicy] = useState<{ customer: Customer; policy: Policy } | null>(null);
   const [paidAmount, setPaidAmount] = useState('');
   const [paymentDate, setPaymentDate] = useState(toLocalDateString(new Date()));
@@ -1630,7 +1612,7 @@ function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Cust
   return <section>
     <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Home</button>
     <div className="mb-5 flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-[#003399]"><CalendarDays size={21} /></span><div><h2 className="text-2xl font-black text-slate-950">Due List</h2><p className="mt-1 text-sm text-slate-500">Upcoming and overdue policy installments</p></div></div>
-    <DateRangeFilter value={period} onChange={setPeriod} />
+    <DateRangeFilter value={period} onChange={onPeriodChange} />
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-white"><span className="text-sm font-bold">{policies.length} {policies.length === 1 ? 'Policy' : 'Policies'} Due</span><span className="text-sm font-black">{formatCurrency(dueTotal)}</span></div>
     <div className="space-y-3">
       {policies.map(({ customer, policy, dueDate }) => {
@@ -1675,10 +1657,15 @@ function DueListView({ customers, today, onBack, onMarkPaid }: { customers: Cust
   </section>;
 }
 
-function TransactionHistoryView({ transactions, customers, onBack, receiptSettings, onEdit, onDelete }: { transactions: JoinedTransaction[]; customers: Customer[]; onBack: () => void; receiptSettings: ManageData['settings']; onEdit: (customer: Customer, transaction: Transaction) => void; onDelete: (customerId: string, transaction: Transaction) => void }) {
-  const [period, setPeriod] = useState<DateFilterState>(currentDateFilter);
+function TransactionHistoryView({ transactions, customers, period, onPeriodChange, typeFilter, onTypeFilterChange, onBack, receiptSettings, onEdit, onDelete }: { transactions: JoinedTransaction[]; customers: Customer[]; period: DateFilterState; onPeriodChange: (value: DateFilterState) => void; typeFilter: 'all' | 'payin' | 'payout'; onTypeFilterChange: (value: 'all' | 'payin' | 'payout') => void; onBack: () => void; receiptSettings: ManageData['settings']; onEdit: (customer: Customer, transaction: Transaction) => void; onDelete: (customerId: string, transaction: Transaction) => void }) {
   const [receiptSelection, setReceiptSelection] = useState<{ customer: Customer; transaction: Transaction } | null>(null);
-  const filteredTransactions = useMemo(() => transactions.filter(({ date, category }) => category !== 'customer-self-paid' && date >= period.from && date <= period.to).sort((first, second) => second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')), [transactions, period.from, period.to]);
+  const filteredTransactions = useMemo(
+    () =>
+      transactions
+        .filter(({ date, category, type }) => category !== 'customer-self-paid' && date >= period.from && date <= period.to && (typeFilter === 'all' || type === typeFilter))
+        .sort((first, second) => second.date.localeCompare(first.date) || (second.createdAt || '').localeCompare(first.createdAt || '')),
+    [transactions, period.from, period.to, typeFilter],
+  );
   const total = filteredTransactions.filter((transaction) => transaction.category !== 'customer-self-paid').reduce((sum, transaction) => sum + transaction.amount, 0);
   const receiptPolicy = receiptSelection
     ? customers.find((customer) => customer.id === receiptSelection.customer.id)?.policies.find((policy) => policy.number === receiptSelection.transaction.policyNumber) ?? {
@@ -1694,7 +1681,23 @@ function TransactionHistoryView({ transactions, customers, onBack, receiptSettin
   return <section>
     <button onClick={onBack} className="mb-5 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Home</button>
     <div className="mb-5 flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-[#003399]"><Clock3 size={21} /></span><div><h2 className="text-2xl font-black text-slate-950">Transaction History</h2><p className="mt-1 text-sm text-slate-500">Pay-In and Pay-Out activity</p></div></div>
-    <DateRangeFilter value={period} onChange={setPeriod} />
+    <DateRangeFilter value={period} onChange={onPeriodChange} />
+    <div className="mb-4 flex gap-2">
+      {([['all', 'All'], ['payin', 'Pay-In'], ['payout', 'Pay-Out']] as const).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => onTypeFilterChange(key)}
+          className={`flex-1 rounded-xl border-2 py-2 text-xs font-black transition ${
+            typeFilter === key
+              ? 'border-[#FFD700] bg-[#003399] text-white'
+              : 'border-[#003399] bg-white text-[#003399] hover:bg-blue-50'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#003399] px-4 py-3 text-white"><span className="text-sm font-bold">{filteredTransactions.length} {filteredTransactions.length === 1 ? 'Transaction' : 'Transactions'}</span><span className="text-sm font-black">{formatCurrency(total)}</span></div>
     <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
       {filteredTransactions.map((transaction) => <article key={`${transaction.customer.id}-${transaction.id}`} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
