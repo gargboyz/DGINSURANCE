@@ -982,7 +982,11 @@ const closeQuickIndirect = () => {
 
     // Indirect Expense: ਪਾਲਿਸੀ ਹੋਲਡਰ ਦੇ ਨਾਮ ਤੇ ਪਾਲਿਸੀ ਨੰਬਰ ਦੇ ਨਾਲ ਵੱਖਰੀ ਡਿਸਕਾਊਂਟ ਐਂਟਰੀ
     const holderLabel = selectedPolicy?.holderName || transactionCustomer.name;
-    const discountAccount = accountForPayment ?? manageData.accounts.find((account) => account.id === 'cash');
+    const cashAccount = manageData.accounts.find((account) => account.id === 'cash');
+    const selectedDiscountAccount = form.discountMode === 'bank' && form.discountAccountId
+      ? manageData.accounts.find((account) => account.id === form.discountAccountId)
+      : cashAccount;
+    const discountAccount = selectedDiscountAccount ?? cashAccount;
     const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0
       ? {
           id: `discount-${newTransactionId}`,
@@ -1460,16 +1464,75 @@ const closeQuickIndirect = () => {
             </section>
 
            <section className="grid gap-4 sm:grid-cols-2">
-              <button onClick={() => setHomeView('due-list')} className="rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:bg-blue-50">
-                <h3 className="text-sm font-black text-slate-900">Current Month &amp; Upcoming Due List</h3>
-                <p className="mt-2 text-lg font-black text-[#003399]">{monthDuePolicies.length} {monthDuePolicies.length === 1 ? 'Policy Due' : 'Policies Due'}</p>
-                <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(monthDuePremium)}</p>
-              </button>
-              <button onClick={() => setHomeView('transactions')} className="rounded-2xl border-2 border-[#FFD700] bg-white p-4 text-left shadow-sm transition hover:bg-amber-50">
-                <h3 className="text-sm font-black text-slate-900">Recent Transactions &amp; Last Activity</h3>
-                <p className="mt-2 text-lg font-black text-[#003399]">{monthTransactions.length} {monthTransactions.length === 1 ? 'Transaction' : 'Transactions'}</p>
-                <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(monthTransactionTotal)}</p>
-              </button>
+              <div className="relative rounded-2xl border-2 border-[#003399] bg-white p-4 text-left shadow-sm transition hover:bg-blue-50">
+                <div className="flex items-start justify-between gap-2">
+                  <button type="button" onClick={() => setHomeView('due-list')} className="min-w-0 flex-1 text-left">
+                    <h3 className="text-sm font-black text-slate-900">Current Month &amp; Upcoming Due List</h3>
+                    <p className="mt-0.5 text-[11px] font-bold text-[#003399]/80">{filterLabelText(dueCardFilter)}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowDueFilter((v) => !v); setShowTxFilter(false); }}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-[#003399] hover:bg-blue-100"
+                    title="Filter by Financial Year"
+                  >
+                    <Filter className="h-4 w-4" />
+                  </button>
+                </div>
+                {showDueFilter && (
+                  <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl border border-blue-100 bg-blue-50/60 p-2">
+                    {(['month', 'fy-current', 'fy-prev', 'all'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => { setDueCardFilter(opt); setShowDueFilter(false); }}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${dueCardFilter === opt ? 'bg-[#003399] text-white' : 'bg-white text-slate-700 hover:bg-blue-100'}`}
+                      >
+                        {filterLabelText(opt)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button type="button" onClick={() => setHomeView('due-list')} className="mt-2 block w-full text-left">
+                  <p className="text-lg font-black text-[#003399]">{filteredDuePolicies.length} {filteredDuePolicies.length === 1 ? 'Policy Due' : 'Policies Due'}</p>
+                  <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(filteredDuePremium)}</p>
+                </button>
+              </div>
+
+              <div className="relative rounded-2xl border-2 border-[#FFD700] bg-white p-4 text-left shadow-sm transition hover:bg-amber-50">
+                <div className="flex items-start justify-between gap-2">
+                  <button type="button" onClick={() => setHomeView('transactions')} className="min-w-0 flex-1 text-left">
+                    <h3 className="text-sm font-black text-slate-900">Recent Transactions &amp; Last Activity</h3>
+                    <p className="mt-0.5 text-[11px] font-bold text-amber-700">{filterLabelText(txCardFilter)}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowTxFilter((v) => !v); setShowDueFilter(false); }}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                    title="Filter by Financial Year"
+                  >
+                    <Filter className="h-4 w-4" />
+                  </button>
+                </div>
+                {showTxFilter && (
+                  <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl border border-amber-100 bg-amber-50/70 p-2">
+                    {(['month', 'fy-current', 'fy-prev', 'all'] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => { setTxCardFilter(opt); setShowTxFilter(false); }}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${txCardFilter === opt ? 'bg-amber-500 text-white' : 'bg-white text-slate-700 hover:bg-amber-100'}`}
+                      >
+                        {filterLabelText(opt)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button type="button" onClick={() => setHomeView('transactions')} className="mt-2 block w-full text-left">
+                  <p className="text-lg font-black text-[#003399]">{filteredHomeTransactions.length} {filteredHomeTransactions.length === 1 ? 'Transaction' : 'Transactions'}</p>
+                  <p className="mt-1 text-sm font-bold text-slate-700">{formatCurrency(filteredHomeTxTotal)}</p>
+                </button>
+              </div>
             </section>
           </> : homeView === 'due-list' ? <DueListView customers={customers} today={localToday} onBack={() => setHomeView('dashboard')} onMarkPaid={markPolicyPaid} /> : <TransactionHistoryView transactions={allTransactions} customers={customers} onBack={() => setHomeView('dashboard')} receiptSettings={manageData.settings} onEdit={editTransaction} onDelete={deleteTransaction} />
         )}
@@ -2554,20 +2617,32 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
     </div>
 
     {/* ਲਾਈਨ 2: Late Fee / Extra Charges | Basic Premium */}
-    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <Field label="Late Fee / Extra Charges (₹)">
-        <input
-          aria-label="Late Fee / Extra Charges (₹)"
-          type="text"
-          inputMode="decimal"
-          value={form.lateFee}
-          onChange={(event) => updateForm('lateFee', event.target.value)}
-          onBlur={(event) => commitLateFee(event.currentTarget.value)}
-          onKeyDown={formatLateFeeOnEnter}
-          className="field"
-          placeholder="0"
-        />
-      </Field>
+   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="block text-xs font-bold text-slate-500">
+        <span>Late Fee / Extra Charges (₹)</span>
+        <div className="mt-2 flex items-center gap-2">
+          <input
+            aria-label="Late Fee / Extra Charges (₹)"
+            type="text"
+            inputMode="decimal"
+            value={form.lateFee}
+            onChange={(event) => updateForm('lateFee', event.target.value)}
+            onBlur={(event) => commitLateFee(event.currentTarget.value)}
+            onKeyDown={formatLateFeeOnEnter}
+            className="field min-w-0 flex-1"
+            placeholder="0"
+          />
+          <label className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-black text-[#003399] hover:bg-blue-50">
+            <input
+              type="checkbox"
+              checked={form.roundOffCharges === 'true'}
+              onChange={(event) => updateForm('roundOffCharges', event.target.checked ? 'true' : 'false')}
+              className="h-4 w-4 accent-[#003399]"
+            />
+            R/O
+          </label>
+        </div>
+      </div>
       <div className="flex flex-col justify-center rounded-xl border border-blue-100 bg-white px-3 py-2">
         <p className="text-[11px] font-bold text-slate-500">Basic Premium · {installments} × {formatCurrencyPrecise(Number(form.premiumAmount || 0))}</p>
         <p className="mt-1 text-base font-black text-[#003399]">{formatCurrencyPrecise(basicPremium)}</p>
