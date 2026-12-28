@@ -341,7 +341,8 @@ function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customer
   const [multipleOpen, setMultipleOpen] = useState(false);
   const [multipleQuery, setMultipleQuery] = useState('');
   const [selectedReceiptKeys, setSelectedReceiptKeys] = useState<string[]>([]);
-
+  const [visibleCount, setVisibleCount] = useState(30);
+  const [multipleVisibleCount, setMultipleVisibleCount] = useState(30);
   const allRecords = useMemo<ReceiptListRecord[]>(() => {
     const manualRecords: ReceiptListRecord[] = customers.flatMap((customer) => customer.transactions
       .filter((transaction) => transaction.type === 'payout' && Boolean(transaction.policyNumber) && (!transaction.category || transaction.category === 'customer-self-paid'))
@@ -465,7 +466,7 @@ function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customer
       {dateFilter === 'financial-year' && <label className="text-xs font-bold text-slate-600">Financial Year<select value={receiptFinancialYear} onChange={(event) => setReceiptFinancialYear(event.target.value)} className="field mt-2">{financialYearOptions().map((year) => <option key={year.value} value={year.value}>{year.label}</option>)}</select></label>}
     </div>}
     <div className="divide-y divide-slate-100 rounded-2xl border-2 border-[#003399] bg-white px-4">
-      {records.map((record) => <article key={record.key} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+      {records.slice(0, visibleCount).map((record) => <article key={record.key} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div><p className="text-sm font-black text-slate-900">Policy {record.transaction.policyNumber} · {record.policy.holderName || record.customer.name}</p><p className="mt-1 text-xs text-slate-500">{formatDate(record.transaction.date)} · Transaction ID: {record.transaction.transactionId || '—'}</p></div>
         <div className="flex items-center justify-between gap-2 sm:justify-end">
           <strong className="mr-2 text-base font-black text-[#003399]">{formatCurrency(record.transaction.amount)}</strong>
@@ -473,6 +474,13 @@ function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customer
           {onEditPaidInstallment && <button type="button" onClick={() => onEditPaidInstallment(record.customer, record.policy, record.installmentEdit)} aria-label={`Edit receipt for policy ${record.transaction.policyNumber}`} title="Edit" className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-2 border-[#003399] bg-white text-[#003399] hover:bg-blue-50"><Pencil size={15} /></button>}
         </div>
       </article>)}
+      {records.length > visibleCount && (
+        <div className="py-4 text-center">
+          <button type="button" onClick={() => setVisibleCount((c) => c + 30)} className="rounded-xl border-2 border-[#003399] bg-blue-50 px-5 py-2.5 text-xs font-black text-[#003399] hover:bg-blue-100">
+            Load More ({records.length - visibleCount} remaining)
+          </button>
+        </div>
+      )}
       {!records.length && <p className="py-10 text-center text-sm text-slate-500">No LIC Pay-Out receipts match this search.</p>}
     </div>
     {multipleOpen && <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/60 p-3 sm:p-6">
@@ -483,7 +491,7 @@ function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customer
           <p className="mt-2 text-xs font-semibold text-slate-500">{selectedEntries.length} receipt{selectedEntries.length === 1 ? '' : 's'} selected</p>
         </div>
         <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto px-4">
-          {multipleRecords.map((record) => {
+          {multipleRecords.slice(0, multipleVisibleCount).map((record) => {
             const policyholder = record.policy.holderName || record.customer.name;
             return <label key={record.key} className="flex cursor-pointer items-center gap-3 py-3">
               <input type="checkbox" checked={selectedReceiptKeys.includes(record.key)} onChange={(event) => setSelectedReceiptKeys((current) => event.target.checked ? [...current, record.key] : current.filter((value) => value !== record.key))} className="h-5 w-5 shrink-0 accent-[#003399]" />
@@ -491,6 +499,13 @@ function ReceiptsPage({ customers, settings, onEditPaidInstallment }: { customer
               <strong className="shrink-0 text-sm font-black text-[#003399]">{formatCurrency(record.transaction.amount)}</strong>
             </label>;
           })}
+          {multipleRecords.length > multipleVisibleCount && (
+            <div className="py-3 text-center">
+              <button type="button" onClick={() => setMultipleVisibleCount((c) => c + 30)} className="rounded-xl border border-[#003399] bg-blue-50 px-4 py-2 text-xs font-black text-[#003399]">
+                Load More ({multipleRecords.length - multipleVisibleCount} remaining)
+              </button>
+            </div>
+          )}
           {!multipleRecords.length && <p className="py-8 text-center text-sm text-slate-500">No paid policy receipts match this search.</p>}
         </div>
         {selectedEntries.length > 0 && <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50 p-4 sm:flex-row sm:justify-end">
