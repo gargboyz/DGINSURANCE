@@ -1569,7 +1569,7 @@ const closeQuickIndirect = () => {
           setLedgerCustomerId(customerId);
           setSubPage({ title: 'Account Ledger Statement', onBack: () => { setLedgerCustomerId(null); setSubPage(familyPage); } });
         }} onPageChange={handlePageChange} /></div>}
-        {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} accounts={manageData.accounts} onEdit={editTransaction} onDelete={deleteTransaction} onSaveOther={saveFamilyOtherTransaction} />}
+       {activeTab === 'policies' && ledgerCustomer && <FamilyLedgerPage customer={ledgerCustomer} allCustomers={customers} onBack={() => { setLedgerCustomerId(null); setSubPage(ledgerReturnPageRef.current); }} onStartTransaction={openTransaction} receiptSettings={manageData.settings} accounts={manageData.accounts} onEdit={editTransaction} onDelete={deleteTransaction} onSaveOther={saveFamilyOtherTransaction} />}
         {activeTab === 'list' && <PolicyListView customers={customers} onUpdate={(updater) => setCustomers(updater)} manageData={manageData} onManageDataUpdate={setManageData} onToast={setToast} onOpenCustomer={openCustomerProfile} onStartTransaction={openTransaction} onEditPaidInstallment={editPaidInstallment} onOpenLedger={() => {}} onPageChange={handlePageChange} />}
         {activeTab === 'manage' && <ManageTab customers={customers} onCustomersChange={setCustomers} data={manageData} onDataChange={setManageData} onToast={setToast} onPageChange={handlePageChange} onLogout={logoutApp} cloudSyncStatus={cloudSyncStatus} onForceCloudSync={forceCloudSync} onEditPaidInstallment={editPaidInstallment} />}
       </main>
@@ -1720,7 +1720,7 @@ type FamilyLedgerRecord =
   | { kind: 'transaction'; id: string; date: string; createdAt?: string; amount: number; direction: 'credit' | 'debit'; transaction: Transaction }
   | { kind: 'indirect'; id: string; date: string; createdAt?: string; amount: number; direction: 'credit' | 'debit'; entry: IndirectEntry };
 
-function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSettings, accounts, onEdit, onDelete, onSaveOther }: { customer: Customer; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; receiptSettings: ManageData['settings']; accounts: FinancialAccount[]; onEdit: (customer: Customer, transaction: Transaction) => void; onDelete: (customerId: string, transaction: Transaction) => void; onSaveOther: (customerId: string, type: TransactionType, input: FamilyOtherTransactionInput) => boolean }) {
+function FamilyLedgerPage({ customer, allCustomers, onBack, onStartTransaction, receiptSettings, accounts, onEdit, onDelete, onSaveOther }: { customer: Customer; allCustomers: Customer[]; onBack: () => void; onStartTransaction: (type: TransactionType, customerId?: string, policyNumber?: string) => void; receiptSettings: ManageData['settings']; accounts: FinancialAccount[]; onEdit: (customer: Customer, transaction: Transaction) => void; onDelete: (customerId: string, transaction: Transaction) => void; onSaveOther: (customerId: string, type: TransactionType, input: FamilyOtherTransactionInput) => boolean }) {
   const [period, setPeriod] = useState<'all' | 'this-month' | 'last-month' | 'financial-year' | 'custom'>('all');
   const [financialYear, setFinancialYear] = useState('2026-27');
   const [fromDate, setFromDate] = useState('');
@@ -1730,8 +1730,32 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
   const [otherType, setOtherType] = useState<TransactionType | null>(null);
   const [editingOther, setEditingOther] = useState<Transaction | null>(null);
   const sorted = useMemo(() => {
+    const linkedPolicyNumbers = new Set(customer.policies.map((p) => p.number));
+    const seenTxIds = new Set<string>();
+
+    const allRelevantTransactions: Transaction[] = [];
+    // 1. ਇਸ ਫੈਮਿਲੀ ਅਕਾਊਂਟ ਦੀਆਂ ਆਪਣੀਆਂ ਸਾਰੀਆਂ ਟਰਾਂਜੈਕਸ਼ਨਾਂ (Self-Paid ਛੱਡ ਕੇ)
+    for (const tx of customer.transactions) {
+      if (tx.category === 'customer-self-paid') continue;
+      seenTxIds.add(tx.id);
+      allRelevantTransactions.push(tx);
+    }
+    // 2. ਇਸ ਫੈਮਿਲੀ ਨਾਲ ਲਿੰਕਡ ਪਾਲਿਸੀਆਂ ਦੀਆਂ ਟਰਾਂਜੈਕਸ਼ਨਾਂ (ਜੇ ਕਿਤੇ ਹੋਰ ਸੇਵ ਹੋਈਆਂ ਹੋਣ)
+    if (linkedPolicyNumbers.size > 0) {
+      for (const other of allCustomers) {
+        if (other.id === customer.id) continue;
+        for (const tx of other.transactions) {
+          if (tx.category === 'customer-self-paid') continue;
+          if (tx.policyNumber && linkedPolicyNumbers.has(tx.policyNumber) && !seenTxIds.has(tx.id)) {
+            seenTxIds.add(tx.id);
+            allRelevantTransactions.push(tx);
+          }
+        }
+      }
+    }
+
     const records: FamilyLedgerRecord[] = [
-      ...customer.transactions.filter((transaction) => transaction.category !== 'customer-self-paid').map((transaction) => ({
+      ...allRelevantTransactions.map((transaction) => ({
         kind: 'transaction' as const,
         id: transaction.id,
         date: transaction.date,
@@ -1754,7 +1778,7 @@ function FamilyLedgerPage({ customer, onBack, onStartTransaction, receiptSetting
       const secondKey = `${second.date}T${second.createdAt ?? '00:00:00.000Z'}-${second.id}`;
       return firstKey < secondKey ? -1 : firstKey > secondKey ? 1 : 0;
     });
-  }, [customer.transactions, customer.indirectEntries]);
+  }, [customer, allCustomers]);
   const todayDate = toLocalDateString(new Date());
   const dateBounds = useMemo(() => {
     if (period === 'this-month') return { from: `${todayDate.slice(0, 7)}-01`, to: todayDate };
