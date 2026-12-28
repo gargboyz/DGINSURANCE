@@ -68,6 +68,7 @@ type FormState = {
   lateFee: string;
   extraCharges: string;
   discountWaived: string;
+  roundOffCharges: string;
   taxGst: string;
   referenceNote: string;
   isSelfPaid?: string;
@@ -151,7 +152,7 @@ const seedCustomers: Customer[] = [
 ];
 
 const emptyForm = (branchCode = '164'): FormState => ({
-  amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', discountWaived: 'false', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '',
+  amount: '', date: toLocalDateString(new Date()), paymentTime: '00:00', remarks: 'Payment received', policyNumber: '', transactionId: '', collectingBranchCode: branchCode, receiptType: 'Renewal Premium', paymentMethod: 'Google Pay / UPI', paymentAccountId: '', installments: '1', premiumAmount: '', lateFee: '0.00', extraCharges: '0.00', discountWaived: 'false', taxGst: '0', referenceNote: '', dueFrom: '', dueTo: '', roundOffCharges: 'false',
 });
 
 function payoutMethodOption(method?: string) {
@@ -887,12 +888,18 @@ const closeQuickIndirect = () => {
     const enteredExtraCharges = Number(form.extraCharges || 0);
     const discountWaived = form.discountWaived === 'true';
     const enteredDiscount = Math.max(0, Number(String(form.discountAmount || '0').replace(/,/g, '')) || 0);
-    const discountAmount = Math.min(enteredLateFee + enteredExtraCharges, enteredDiscount > 0 ? enteredDiscount : (discountWaived ? enteredLateFee + enteredExtraCharges : 0));
-    const customerLateFee = Math.max(0, enteredLateFee - discountAmount);
-    const remainingDiscount = Math.max(0, discountAmount - enteredLateFee);
-    const customerExtraCharges = Math.max(0, enteredExtraCharges - remainingDiscount);
-    const lateFee = customerLateFee;
-    const extraCharges = customerExtraCharges;
+
+   // 1. Late Fee ਤੇ Extra Charges (R/O ਟਿੱਕ ਹੋਣ 'ਤੇ Round Off)
+    const shouldRoundOff = form.roundOffCharges === 'true';
+    const lateFee = shouldRoundOff ? Math.round(enteredLateFee) : enteredLateFee;
+    const extraCharges = shouldRoundOff ? Math.round(enteredExtraCharges) : enteredExtraCharges;
+    const bankAmount = premiumAmount * installments + enteredLateFee + enteredExtraCharges;
+
+    // 2. Discount (Indirect Expense) ਬਿਲਕੁਲ ਵੱਖਰੀ ਐਂਟਰੀ ਰਹੇਗੀ
+    const discountAmount = enteredDiscount > 0
+      ? enteredDiscount
+      : (discountWaived ? enteredLateFee + enteredExtraCharges : 0);
+
     if (transactionType === 'payout' && [premiumAmount, enteredLateFee, enteredExtraCharges].some((value) => !Number.isFinite(value) || value < 0)) {
       setToast('Premium, late fee, and extra charges must be non-negative amounts.');
       return;
@@ -928,20 +935,24 @@ const closeQuickIndirect = () => {
       ? selectedPolicy?.installmentReceipts?.[editingInstallmentReceipt.dueDate]
       : undefined;
     const newTransactionId = editingTransactionId ?? savedInstallmentReceipt?.id ?? `tx-${Date.now()}`;
-   const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0
+
+    // Indirect Expense: ਪਾਲਿਸੀ ਹੋਲਡਰ ਦੇ ਨਾਮ ਤੇ ਪਾਲਿਸੀ ਨੰਬਰ ਦੇ ਨਾਲ ਵੱਖਰੀ ਡਿਸਕਾਊਂਟ ਐਂਟਰੀ
+    const holderLabel = selectedPolicy?.holderName || transactionCustomer.name;
+    const discountAccount = accountForPayment ?? manageData.accounts.find((account) => account.id === 'cash');
+    const discountEntry: IndirectEntry | undefined = transactionType === 'payout' && discountAmount > 0
       ? {
           id: `discount-${newTransactionId}`,
           type: 'expense',
           date: form.date,
           amount: discountAmount,
-          source: 'Discount / Waived (Cash)',
-          accountId: 'cash',
-          accountName: 'Cash',
+          source: `Discount / Waived (${discountAccount?.name || 'Cash'})`,
+          accountId: discountAccount?.id || 'cash',
+          accountName: discountAccount?.name || 'Cash',
           tagType: 'policy',
           familyId: transactionCustomer.id,
           policyNumber: form.policyNumber,
           linkedTransactionId: newTransactionId,
-          note: `Late fee discount adjusted from Cash · ${form.transactionId.trim() || ''}`,
+          note: `Discount via ${holderLabel}${form.policyNumber ? ` · Policy ${form.policyNumber}` : ''}${form.transactionId.trim() ? ` · Ref ${form.transactionId.trim()}` : ''}`,
         }
       : undefined;
     const dueFrom = transactionType === 'payout' ? form.dueFrom : previousFup;
@@ -1006,23 +1017,47 @@ const closeQuickIndirect = () => {
       const transactions = customer.transactions.some((transaction) => transaction.id === newTransaction.id)
         ? customer.transactions.map((transaction) => transaction.id === newTransaction.id ? newTransaction : transaction)
         : [newTransaction, ...customer.transactions];
-      return { ...customer, policies, transactions, indirectEntries: (customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== newTransaction.id) };
+      const nextIndirectEntries = (customer.indirectEntries ?? []).filter((entry) => entry.linkedTransactionId !== newTransaction.id);
+      return {
+        ...customer,
+        policies,
+        transactions,
+        indirectEntries: discountEntry ? [discountEntry, ...nextIndirectEntries] : nextIndirectEntries,
+      };
     }));
-    if (paymentAccountId) setManageData((current) => ({
-      ...current,
-      indirectEntries: current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id),
-      accountEntries: [
-        ...current.accountEntries.filter((entry) => entry.id !== `account-entry-${newTransaction.id}` && entry.id !== `account-entry-discount-${newTransaction.id}` && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`),
-        {
+    if (paymentAccountId || discountEntry) setManageData((current) => {
+      const nextIndirectEntries = current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id);
+      const nextAccountEntries = current.accountEntries.filter((entry) =>
+        entry.id !== `account-entry-${newTransaction.id}`
+        && entry.id !== `account-entry-discount-${newTransaction.id}`
+        && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`
+      );
+      if (paymentAccountId) {
+        nextAccountEntries.push({
           id: `account-entry-${newTransaction.id}`,
           accountId: paymentAccountId,
           date: form.date,
           direction: transactionType === 'payin' ? 'credit' : 'debit',
-          amount: amount,
+          amount: transactionType === 'payin' ? amount : bankAmount,
           description: `${transactionType === 'payin' ? 'Pay-In' : 'LIC Pay-Out'} · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
-        },
-      ],
-    }));
+        });
+      }
+      if (discountEntry) {
+        nextAccountEntries.push({
+          id: `account-entry-discount-${newTransaction.id}`,
+          accountId: discountEntry.accountId,
+          date: discountEntry.date,
+          direction: 'debit',
+          amount: discountEntry.amount,
+          description: `${discountEntry.source} · ${discountEntry.note}`,
+        });
+      }
+      return {
+        ...current,
+        indirectEntries: discountEntry ? [discountEntry, ...nextIndirectEntries] : nextIndirectEntries,
+        accountEntries: nextAccountEntries,
+      };
+    });
     closeTransactionModal();
     setToast(transactionType === 'payin' ? 'Pay-In saved and balance updated.' : 'LIC Pay-Out saved successfully.');
   };
@@ -2269,6 +2304,15 @@ function TransactionForm({ type, customer, form, updateForm, onSave, fileName, o
               className="field min-w-0 flex-1"
               placeholder="0"
             />
+            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-black text-[#003399] hover:bg-blue-50">
+              <input
+                type="checkbox"
+                checked={form.roundOffCharges === 'true'}
+                onChange={(event) => updateForm('roundOffCharges', event.target.checked ? 'true' : 'false')}
+                className="h-4 w-4 accent-[#003399]"
+              />
+              R/O
+            </label>
             <button
               type="button"
               onClick={() => {
