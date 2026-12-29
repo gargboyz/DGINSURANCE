@@ -2216,10 +2216,19 @@ function toImportRow(record: Record<string, unknown>, mainPolicyImport = false):
       && value !== null
       && String(value).trim();
   });
+
+  const rawHolderName = text(['customername', 'customer', 'policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']);
+  const explicitSa = normalizeImportAmount(text(['sumassured', 'sa', 'insurance', 'sassured', 'assured']));
+  const mergedSaMatch = !explicitSa ? /([\d,]{4,}(?:\.\d{1,2})?)\s*$/.exec(rawHolderName) : null;
+  const cleanHolderName = mergedSaMatch
+    ? rawHolderName.slice(0, mergedSaMatch.index).trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '')
+    : rawHolderName;
+  const cleanSumAssured = explicitSa || (mergedSaMatch ? normalizeImportAmount(mergedSaMatch[1]) : '');
+
   return {
     number: text(['policynumber', 'policyno', 'policy', 'number']),
-    holderName: text(['customername', 'customer', 'policyholdername', 'holdername', 'policyholder', 'nameofassured', 'assuredname', 'name']),
-    sumAssured: normalizeImportAmount(text(['sumassured', 'sa', 'insurance', 'sassured', 'assured'])),
+    holderName: cleanHolderName,
+    sumAssured: cleanSumAssured,
     planNumber: planTerm?.[1] || planValue.replace(/^plan\s*/i, ''),
     term,
     ppt,
@@ -2342,7 +2351,23 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   const premiumValue = labeledPremium?.[1] || fallbackPremium?.[0] || '';
   const anchors = [fullDates[0]?.index, planMatch?.index, modeIndex, monthYearDates[0]?.index, premiumIndex].filter((index): index is number => index !== undefined);
   const nameEnd = anchors.length ? Math.min(...anchors) : afterNumber.length;
-  const holderName = afterNumber.slice(0, nameEnd).replace(/(?:s\.?\s*no\.?|serial\s*(?:no|number))\s*[:#-]?\s*\d{1,3}/gi, ' ').replace(/\b\d{1,3}\b/g, ' ').replace(/[|\t]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+  const rawNameChunk = afterNumber
+    .slice(0, nameEnd)
+    .replace(/(?:s\.?\s*no\.?|serial\s*(?:no|number))\s*[:#-]?\s*\d{1,3}/gi, ' ')
+    .replace(/[|\t]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (/branch|due\s*month|lic04877172|lic04878172/i.test(rawNameChunk)) return null;
+
+  const saMatch = /([\d,]{4,8}(?:\.\d{1,2})?)\s*$/.exec(rawNameChunk);
+  const nameWithoutSa = saMatch ? rawNameChunk.slice(0, saMatch.index) : rawNameChunk;
+  const holderName = nameWithoutSa
+    .replace(/\b\d{1,3}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+
   const nextDueToken = monthYearDates.length ? monthYearDates[0][0] : fullDates.length > 1 ? fullDates[fullDates.length - 1][0] : '';
   const doc = fullDates.length ? normalizeImportDate(fullDates[0][0]) : '';
   const nextDue = nextDueToken ? normalizeFupDate(nextDueToken, doc) : '';
@@ -2352,6 +2377,7 @@ function parseLicDueListRow(raw: string): PolicyImportRow | null {
   return {
     number,
     holderName,
+    sumAssured: saMatch ? normalizeImportAmount(saMatch[1]) : '',
     planNumber,
     term,
     ppt: term,
