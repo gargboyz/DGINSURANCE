@@ -1016,149 +1016,152 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     closeAdd();
     onToast('Policy added to the master list.');
   };
+
   const importPolicies = async (
-  batch: PolicyImportBatch,
-  reportProgress: (current: number, total: number) => void,
-  selectedFields?: string[],
-): Promise<PolicyImportSummary> => {
-  const fields = selectedFields?.length ? new Set(selectedFields) : null;
-  const shouldUpdate = (field: string) => !fields || fields.has(field);
+    batch: PolicyImportBatch,
+    reportProgress: (current: number, total: number) => void,
+    selectedFields?: string[],
+  ): Promise<PolicyImportSummary> => {
+    const fields = selectedFields?.length ? new Set(selectedFields) : null;
+    const isColumnOnlyMode = Boolean(fields && !fields.has('all'));
+    const shouldUpdate = (field: string) => !fields || fields.has('all') || fields.has(field);
 
-  const invalidRows = [...batch.invalidRows];
-  const rowsByNumber = new Map<string, { row: PolicyImportRow; index: number }>();
-  batch.rows.forEach((row, index) => {
-    const number = row.number.trim();
-    const holderName = row.holderName.trim();
-    if (!number || !holderName) {
-      invalidRows.push(`Import row ${index + 1}: ${!number ? 'missing policy number' : 'missing policyholder name'}.`);
-      return;
-    }
-    rowsByNumber.set(number, { row: { ...row, number, holderName }, index });
-  });
-
-  const importRows = [...rowsByNumber.values()].sort((first, second) => first.index - second.index);
-  const existingByNumber = new Map<string, { customerId: string; policy: Policy }>();
-  allPolicies.forEach(({ customer, policy }) => {
-    const number = policy.number.trim();
-    if (number && !existingByNumber.has(number)) existingByNumber.set(number, { customerId: customer.id, policy });
-  });
-
-  const updates = importRows.filter(({ row }) => existingByNumber.has(row.number));
-  const additions = importRows.filter(({ row }) => !existingByNumber.has(row.number));
-
-  const total = batch.rows.length + batch.invalidRows.length;
-  const chunkSize = 25;
-  let processed = 0;
-  const importedAt = new Date().toISOString();
-
-  for (let start = 0; start < batch.rows.length; start += chunkSize) {
-    const end = Math.min(start + chunkSize, batch.rows.length);
-    const chunk = importRows.filter(({ index }) => index >= start && index < end);
-    if (chunk.length) {
-      const updatesByCustomer = new Map<string, Map<string, PolicyImportRow>>();
-      chunk.forEach(({ row }) => {
-        const existing = existingByNumber.get(row.number);
-        if (!existing) return;
-        const customerUpdates = updatesByCustomer.get(existing.customerId) ?? new Map<string, PolicyImportRow>();
-        customerUpdates.set(row.number, row);
-        updatesByCustomer.set(existing.customerId, customerUpdates);
-      });
-      const newRows = chunk.filter(({ row }) => !existingByNumber.has(row.number));
-
-      onUpdate((current) => {
-        const next = current.map((customer) => {
-          const customerUpdates = updatesByCustomer.get(customer.id);
-          if (!customerUpdates) return customer;
-          return {
-            ...customer,
-            policies: customer.policies.map((policy) => {
-              const row = customerUpdates.get(policy.number.trim());
-              if (!row) return policy;
-
-              // Selective update: only overwrite selected fields
-              const nextPolicy: Policy = { ...policy };
-              if (shouldUpdate('all')) {
-                const full = createImportedMasterPolicy(row, batch.branchCode, policy);
-                return {
-                  ...full,
-                  ...(row.sumAssured ? { sumAssured: Number(row.sumAssured) || policy.sumAssured } : {}),
-                };
-              }
-              if (shouldUpdate('sumAssured') && row.sumAssured) {
-                nextPolicy.sumAssured = Number(row.sumAssured) || (row.sumAssured as unknown as number);
-              }
-              if (shouldUpdate('holderName') && row.holderName) nextPolicy.holderName = row.holderName;
-              if (shouldUpdate('planNumber') && row.planNumber) {
-                nextPolicy.plan = row.planNumber;
-               if (row.term) nextPolicy.term = Number(row.term) || policy.term;
-               if (row.ppt) nextPolicy.ppt = Number(row.ppt) || policy.ppt;
-              }
-              if (shouldUpdate('doc') && row.doc) nextPolicy.doc = row.doc;
-              if (shouldUpdate('nextDue') && row.nextDue) nextPolicy.nextDue = row.nextDue;
-              if (shouldUpdate('mode') && row.mode) nextPolicy.mode = row.mode;
-              if (shouldUpdate('basicPremium') && row.basicPremium) {
-                nextPolicy.premium = Number(row.basicPremium) || policy.premium;
-              }
-              if (shouldUpdate('dob') && row.dob) nextPolicy.dob = row.dob;
-              return nextPolicy;
-            }),
-          };
-        });
-
-        newRows.forEach(({ row, index }) => {
-          const importedPolicy = createImportedMasterPolicy(row, batch.branchCode);
-          if (row.sumAssured) {
-            importedPolicy.sumAssured = Number(row.sumAssured) || (row.sumAssured as unknown as number);
-          }
-          next.push({
-            id: `family-import-${Date.now()}-${index}-${importedPolicy.number}`,
-            name: row.holderName || 'Policyholder',
-            phone: row.mobile || '',
-            city: '',
-            address: '',
-            pinCode: '',
-            email: '',
-            accountHidden: true,
-            policies: [importedPolicy],
-            transactions: [],
-          });
-        });
-        return next;
-      });
-    }
-    processed = end;
-    reportProgress(processed, total);
-    await new Promise((resolve) => window.setTimeout(resolve, 16));
-  }
-
-  if (batch.invalidRows.length) {
-    processed += batch.invalidRows.length;
-    reportProgress(processed, total);
-  }
-  if (importRows.length) {
-    const previousPolicies = updates.flatMap(({ row }) => {
-      const existing = existingByNumber.get(row.number);
-      return existing ? [{ customerId: existing.customerId, policy: existing.policy }] : [];
+    const invalidRows = [...batch.invalidRows];
+    const rowsByNumber = new Map<string, { row: PolicyImportRow; index: number }>();
+    batch.rows.forEach((row, index) => {
+      const number = row.number.trim();
+      const holderName = row.holderName.trim();
+      if (!number || !holderName) {
+        invalidRows.push(`Import row ${index + 1}: ${!number ? 'missing policy number' : 'missing policyholder name'}.`);
+        return;
+      }
+      rowsByNumber.set(number, { row: { ...row, number, holderName }, index });
     });
-    onManageDataUpdate((current) => ({
-      ...current,
-      importedPolicyBatches: [...current.importedPolicyBatches, {
-        id: `master-import-${Date.now()}`,
-        kind: 'master',
-        label: 'Active / Master Import',
-        importedAt,
-        policyNumbers: importRows.map(({ row }) => row.number),
-        previousPolicies,
-        locked: false,
-      }],
-    }));
-  }
-  return {
-    added: additions.length,
-    updated: updates.map(({ row }) => ({ number: row.number, holderName: row.holderName })),
-    invalidRows,
+
+    const importRows = [...rowsByNumber.values()].sort((first, second) => first.index - second.index);
+    const existingByNumber = new Map<string, { customerId: string; policy: Policy }>();
+    allPolicies.forEach(({ customer, policy }) => {
+      const number = policy.number.trim();
+      if (number && !existingByNumber.has(number)) existingByNumber.set(number, { customerId: customer.id, policy });
+    });
+
+    const updates = importRows.filter(({ row }) => existingByNumber.has(row.number));
+    const additions = isColumnOnlyMode ? [] : importRows.filter(({ row }) => !existingByNumber.has(row.number));
+
+    const total = batch.rows.length + batch.invalidRows.length;
+    const chunkSize = 25;
+    let processed = 0;
+    const importedAt = new Date().toISOString();
+
+    for (let start = 0; start < batch.rows.length; start += chunkSize) {
+      const end = Math.min(start + chunkSize, batch.rows.length);
+      const chunk = importRows.filter(({ index }) => index >= start && index < end);
+      if (chunk.length) {
+        const updatesByCustomer = new Map<string, Map<string, PolicyImportRow>>();
+        chunk.forEach(({ row }) => {
+          const existing = existingByNumber.get(row.number);
+          if (!existing) return;
+          const customerUpdates = updatesByCustomer.get(existing.customerId) ?? new Map<string, PolicyImportRow>();
+          customerUpdates.set(row.number, row);
+          updatesByCustomer.set(existing.customerId, customerUpdates);
+        });
+        const newRows = isColumnOnlyMode ? [] : chunk.filter(({ row }) => !existingByNumber.has(row.number));
+
+        onUpdate((current) => {
+          const next = current.map((customer) => {
+            const customerUpdates = updatesByCustomer.get(customer.id);
+            if (!customerUpdates) return customer;
+            return {
+              ...customer,
+              policies: customer.policies.map((policy) => {
+                const row = customerUpdates.get(policy.number.trim());
+                if (!row) return policy;
+
+                const nextPolicy: Policy = { ...policy };
+                if (shouldUpdate('all')) {
+                  const full = createImportedMasterPolicy(row, batch.branchCode, policy);
+                  return {
+                    ...full,
+                    ...(row.sumAssured ? { sumAssured: Number(row.sumAssured) || policy.sumAssured } : {}),
+                  };
+                }
+                if (shouldUpdate('sumAssured') && row.sumAssured) {
+                  nextPolicy.sumAssured = Number(row.sumAssured) || policy.sumAssured;
+                }
+                if (shouldUpdate('holderName') && row.holderName) nextPolicy.holderName = row.holderName;
+                if (shouldUpdate('planNumber') && row.planNumber) {
+                  nextPolicy.plan = `Plan ${row.planNumber}`;
+                  nextPolicy.planNumber = row.planNumber;
+                  if (row.term) nextPolicy.term = Number(row.term) || policy.term;
+                  if (row.ppt) nextPolicy.ppt = Number(row.ppt) || policy.ppt;
+                }
+                if (shouldUpdate('doc') && row.doc) nextPolicy.doc = row.doc;
+                if (shouldUpdate('nextDue') && row.nextDue) nextPolicy.nextDue = row.nextDue;
+                if (shouldUpdate('mode') && row.mode) nextPolicy.mode = importModeNames[row.mode] || row.mode;
+                if (shouldUpdate('basicPremium') && row.basicPremium) {
+                  nextPolicy.premium = Number(row.basicPremium) || policy.premium;
+                }
+                if (shouldUpdate('dob') && row.dob) nextPolicy.dob = row.dob;
+                return nextPolicy;
+              }),
+            };
+          });
+
+          newRows.forEach(({ row, index }) => {
+            const importedPolicy = createImportedMasterPolicy(row, batch.branchCode);
+            if (row.sumAssured) {
+              importedPolicy.sumAssured = Number(row.sumAssured) || undefined;
+            }
+            next.push({
+              id: `family-import-${Date.now()}-${index}-${importedPolicy.number}`,
+              name: row.holderName || 'Policyholder',
+              phone: row.mobile || '',
+              city: '',
+              address: '',
+              pinCode: '',
+              email: '',
+              accountHidden: true,
+              policies: [importedPolicy],
+              transactions: [],
+            });
+          });
+          return next;
+        });
+      }
+      processed = end;
+      reportProgress(processed, total);
+      await new Promise((resolve) => window.setTimeout(resolve, 16));
+    }
+
+    if (batch.invalidRows.length) {
+      processed += batch.invalidRows.length;
+      reportProgress(processed, total);
+    }
+    if (importRows.length) {
+      const previousPolicies = updates.flatMap(({ row }) => {
+        const existing = existingByNumber.get(row.number);
+        return existing ? [{ customerId: existing.customerId, policy: existing.policy }] : [];
+      });
+      onManageDataUpdate((current) => ({
+        ...current,
+        importedPolicyBatches: [...current.importedPolicyBatches, {
+          id: `master-import-${Date.now()}`,
+          kind: 'master',
+          label: isColumnOnlyMode ? 'Selective Column Update' : 'Active / Master Import',
+          importedAt,
+          policyNumbers: (isColumnOnlyMode ? updates : importRows).map(({ row }) => row.number),
+          previousPolicies,
+          locked: false,
+        }],
+      }));
+    }
+    return {
+      added: additions.length,
+      updated: updates.map(({ row }) => ({ number: row.number, holderName: row.holderName })),
+      invalidRows,
+    };
   };
-};
+
   if (selectedLapsedRecord) return <LapsedPolicyDetailPage customers={customers} customer={selectedLapsedRecord.customer} policy={selectedLapsedRecord.policy} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedLapsedKey(null); onPageChange?.('Lapsed Policies', () => { setIsLapsedView(false); onPageChange?.(null); }); }} onUpdate={onUpdate} onToast={onToast} onStartTransaction={onStartTransaction} onPageChange={onPageChange} />;
   if (isLapsedView) return <section>
     <button onClick={() => { setIsLapsedView(false); setSelectPolicies(false); setSelectedPolicyKeys([]); setPolicyMenuOpen(false); onPageChange?.(null); }} className="mb-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><ArrowLeft size={17} />Back to Policy List</button>
@@ -1674,18 +1677,19 @@ function PolicyImportModal({
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedRows, setSelectedRows] = useState<number[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [updateMode, setUpdateMode] = useState<'all' | 'custom'>('all');
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [columnMenuOpen, setColumnMenuOpen] = useState(false);
   const [selectedFields, setSelectedFields] = useState<string[]>(['sumAssured']);
 
   const fieldOptions = [
     { key: 'sumAssured', label: 'SUM ASSURED' },
-    { key: 'holderName', label: 'Holder Name' },
+    { key: 'holderName', label: 'Name of Assured' },
+    { key: 'dob', label: 'DOB' },
     { key: 'planNumber', label: 'Plan / Term' },
     { key: 'doc', label: 'DOC' },
-    { key: 'nextDue', label: 'FUP' },
     { key: 'mode', label: 'Mode' },
+    { key: 'nextDue', label: 'FUP' },
     { key: 'basicPremium', label: 'InstPrem' },
-    { key: 'dob', label: 'DOB' },
   ];
 
   const indexedRows = useMemo(
@@ -1723,6 +1727,8 @@ function PolicyImportModal({
     setCurrentPage(1);
     setError('');
     setSummary(null);
+    setModeMenuOpen(false);
+    setColumnMenuOpen(false);
     setProgress(4);
     setPhase('parsing');
     try {
@@ -1737,7 +1743,7 @@ function PolicyImportModal({
       setBatch(parsed);
       setProgress(0);
       if (!parsed.rows.length && !parsed.invalidRows.length) {
-        setError('No policy rows were found. Include Policy Number and Policyholder Name; other fields are optional.');
+        setError('No policy rows were found. Include Policy Number and Name of Assured; other fields are optional.');
       }
     } catch (reason) {
       console.error('Policy import failed.', reason);
@@ -1754,18 +1760,20 @@ function PolicyImportModal({
     );
   };
 
-  const startImport = async (onlyIndices?: number[]) => {
+  const startImport = async (onlyIndices?: number[], customFields?: string[]) => {
     if (!batch) return;
     const targetBatch = onlyIndices?.length
       ? { ...batch, rows: batch.rows.filter((_, index) => onlyIndices.includes(index)), invalidRows: [] }
       : batch;
     if (!targetBatch.rows.length) return;
-    const fieldsToUpdate = updateMode === 'all' ? ['all'] : selectedFields;
-    if (updateMode === 'custom' && !fieldsToUpdate.length) {
-      setError('Please select at least one column to update.');
+    const fieldsToUpdate = customFields ?? ['all'];
+    if (!fieldsToUpdate.length) {
+      setError('Please tick at least one column in By Column Select.');
       return;
     }
     setError('');
+    setModeMenuOpen(false);
+    setColumnMenuOpen(false);
     setPhase('importing');
     setProgress(0);
     setProgressCount(0);
@@ -1803,6 +1811,7 @@ function PolicyImportModal({
     const rows = batch.rows.filter((_, index) => !selected.has(index));
     setBatch({ ...batch, rows });
     setSelectedRows([]);
+    setModeMenuOpen(false);
   };
 
   return <ModalShell title={summary ? 'Import Summary' : 'Bulk Import Policies'} eyebrow={summary ? 'Completed' : 'Preview before adding'} onClose={onClose} wide>
@@ -1816,51 +1825,95 @@ function PolicyImportModal({
       {summary.invalidRows.length > 0 && <details className="mt-3 rounded-2xl border border-red-200 bg-red-50 p-4"><summary className="cursor-pointer text-sm font-black text-red-700">Invalid rows ({summary.invalidRows.length})</summary><div className="mt-3 max-h-40 space-y-2 overflow-y-auto">{summary.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-red-700">{row}</p>)}</div></details>}
       <div className="mt-6 flex justify-end"><button onClick={onClose} className="rounded-xl border-2 border-[#FFD700] bg-[#003399] px-6 py-3 text-sm font-black text-white hover:bg-[#1E3A8A]">Done</button></div>
     </> : <>
-      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy Number and Policyholder Name are required. SUM ASSURED, Plan, DOC, FUP, Mode, InstPrem, Branch, and DOB are optional.</p></div>
+      <div className="rounded-2xl bg-blue-50 p-4 text-sm text-[#003399]"><p className="font-black">CSV, Excel (.xlsx / .xls), TXT, and PDF policy lists</p><p className="mt-1 text-xs leading-5 text-blue-800/70">Policy No. and Name of Assured are required. SUM ASSURED, DOB, Plan / Term, DOC, Mode, FUP, and InstPrem are optional.</p></div>
       <label className={`mt-5 flex cursor-pointer items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[#003399] bg-white px-4 py-6 text-sm font-black text-[#003399] transition hover:bg-blue-50 ${busy ? 'pointer-events-none opacity-60' : ''}`}><UploadCloud size={20} />{fileName || 'Choose import file'}<input type="file" accept=".csv,.xlsx,.xls,.txt,.pdf" onChange={handleFile} disabled={busy} className="hidden" /></label>
       {phase === 'parsing' && <ImportProgress progress={progress} label="Reading import file..." />}
       {phase === 'importing' && <ImportProgress progress={progress} label={`Importing policies... ${progressCount} / ${progressTotal}`} />}
       {error && <p role="alert" className="mt-3 text-xs font-bold text-red-600">{error}</p>}
-      {batch && <div className="mt-4 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">{batch.rows.length} valid policy rows{selectedRows.length ? ` · ${selectedRows.length} selected` : ''}{batch.invalidRows.length ? ` · ${batch.invalidRows.length} invalid rows` : ''}{batch.branchCode ? ` · Branch Code ${batch.branchCode}` : ''}</div>}
+      {batch && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">
+        <span>{batch.rows.length} valid policy rows{selectedRows.length ? ` · ${selectedRows.length} selected` : ''}{batch.invalidRows.length ? ` · ${batch.invalidRows.length} invalid rows` : ''}{batch.branchCode ? ` · Branch Code ${batch.branchCode}` : ''}</span>
+
+        {!!batch.rows.length && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setModeMenuOpen((open) => !open)}
+              disabled={busy}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3.5 text-xs font-black text-[#003399] transition hover:bg-blue-50 disabled:opacity-50"
+            >
+              Select Mode
+              <ChevronDown size={14} />
+            </button>
+
+            {modeMenuOpen && (
+              <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-64 rounded-2xl border-2 border-[#003399] bg-white p-1.5 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, ['all'])}
+                  disabled={busy || !selectedRows.length}
+                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-slate-800 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Import Selected ({selectedRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={removeSelectedRows}
+                  disabled={busy || !selectedRows.length}
+                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Remove Selected ({selectedRows.length})
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  onClick={() => setColumnMenuOpen((open) => !open)}
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs font-black text-[#003399] hover:bg-blue-50"
+                >
+                  <span>By Column Select</span>
+                  <ChevronRight size={14} className={`transition-transform ${columnMenuOpen ? 'rotate-90' : ''}`} />
+                </button>
+
+                {columnMenuOpen && (
+                  <div className="mt-1 space-y-1 rounded-xl border border-[#003399]/20 bg-blue-50/40 p-2">
+                    <p className="px-1 text-[10px] font-bold text-slate-500">Tick columns to update (no new accounts):</p>
+                    {fieldOptions.map((option) => (
+                      <label key={option.key} className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-blue-50">
+                        <input
+                          type="checkbox"
+                          checked={selectedFields.includes(option.key)}
+                          onChange={() => toggleField(option.key)}
+                          disabled={busy}
+                          className="h-3.5 w-3.5 accent-[#003399]"
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, selectedFields)}
+                      disabled={busy || !selectedFields.length}
+                      className="mt-2 h-9 w-full rounded-lg border-2 border-[#FFD700] bg-[#003399] text-xs font-black text-white hover:bg-[#1E3A8A] disabled:opacity-40"
+                    >
+                      {selectedRows.length
+                        ? `Update ${selectedRows.length} Selected`
+                        : `Update All (${batch.rows.length})`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>}
+
       {!!batch?.invalidRows.length && <details className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3"><summary className="cursor-pointer text-xs font-black text-amber-800">{batch.invalidRows.length} rows missing a policy number or holder name</summary><div className="mt-2 max-h-32 space-y-1 overflow-y-auto">{batch.invalidRows.map((row, index) => <p key={`${row}-${index}`} className="text-xs text-amber-800">{row}</p>)}</div></details>}
       {!!batch?.rows.length && <>
-        <div className="mt-4 rounded-2xl border border-[#003399]/30 bg-blue-50/40 p-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="text-xs font-black text-[#003399]">Update Mode:</label>
-            <select
-              value={updateMode}
-              onChange={(event) => setUpdateMode(event.target.value as 'all' | 'custom')}
-              disabled={busy}
-              className="h-9 rounded-lg border border-[#003399] bg-white px-2.5 text-xs font-bold text-slate-800"
-            >
-              <option value="all">All Columns (Full Update)</option>
-              <option value="custom">Only Selected Columns (Keep Old Data Safe)</option>
-            </select>
-          </div>
-          {updateMode === 'custom' && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {fieldOptions.map((option) => (
-                <label key={option.key} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#003399]/40 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={selectedFields.includes(option.key)}
-                    onChange={() => toggleField(option.key)}
-                    disabled={busy}
-                    className="h-3.5 w-3.5 accent-[#003399]"
-                  />
-                  {option.label}
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
-
         <div className="mt-3 relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#003399]" size={16} />
           <input
             value={searchQuery}
             onChange={(event) => { setSearchQuery(event.target.value); setCurrentPage(1); }}
-            placeholder="Search policy number or holder name in preview..."
+            placeholder="Search policy number or Name of Assured in preview..."
             className="h-10 w-full rounded-xl border-2 border-[#003399] bg-white pl-9 pr-3 text-xs font-medium outline-none focus:ring-2 focus:ring-blue-100"
           />
         </div>
@@ -1872,15 +1925,12 @@ function PolicyImportModal({
             <span className="min-w-20 text-center text-xs font-bold text-slate-600">Page {currentPage} of {pageCount}</span>
             <button type="button" onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))} disabled={busy || currentPage >= pageCount} className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#003399] px-3 text-xs font-black text-[#003399] enabled:hover:bg-blue-50 disabled:opacity-40">Next<ChevronRight size={14} /></button>
           </div>
-          {!!selectedRows.length && <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => void startImport(selectedRows)} disabled={busy} className="inline-flex h-10 items-center justify-center rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white transition hover:bg-[#1E3A8A] disabled:opacity-50">Import Selected ({selectedRows.length})</button>
-            <button type="button" onClick={removeSelectedRows} disabled={busy} className="inline-flex h-10 items-center justify-center rounded-xl border-2 border-red-600 bg-red-600 px-4 text-xs font-black text-white transition hover:bg-red-700 disabled:opacity-50">Remove Selected ({selectedRows.length})</button>
-          </div>}
         </div>
-        <div className="mt-3 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[980px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={isPageSelected} onChange={togglePageSelection} disabled={busy || !pageIndices.length} className="h-4 w-4 accent-[#003399]" />Select Page</label></th><th className="px-3 py-3 font-black">Policy number</th><th className="px-3 py-3 font-black">Holder</th><th className="px-3 py-3 font-black">SUM ASSURED</th><th className="px-3 py-3 font-black">DOB</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}><td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3 font-bold text-[#003399]">{row.sumAssured || '—'}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div>
+
+        <div className="mt-3 overflow-x-auto rounded-2xl border-2 border-[#003399] bg-white"><table className="w-full min-w-[1040px] text-left text-xs"><thead className="bg-blue-50 text-[#003399]"><tr><th className="px-3 py-3 font-black"><label className="flex items-center gap-2"><input type="checkbox" checked={isPageSelected} onChange={togglePageSelection} disabled={busy || !pageIndices.length} className="h-4 w-4 accent-[#003399]" />Select Page</label></th><th className="px-3 py-3 font-black">S.No.</th><th className="px-3 py-3 font-black">Policy No.</th><th className="px-3 py-3 font-black">Name of Assured</th><th className="px-3 py-3 font-black">SUM ASSURED</th><th className="px-3 py-3 font-black">DOB</th><th className="px-3 py-3 font-black">Plan / Term</th><th className="px-3 py-3 font-black">DOC</th><th className="px-3 py-3 font-black">Mode</th><th className="px-3 py-3 font-black">FUP</th><th className="px-3 py-3 font-black">InstPrem</th></tr></thead><tbody className="divide-y divide-slate-100">{pageRows.map(({ row, index }) => <tr key={`${row.number}-${index}`}><td className="px-3 py-3"><input type="checkbox" aria-label={`Select policy ${row.number}`} checked={selectedRows.includes(index)} onChange={() => setSelectedRows((current) => current.includes(index) ? current.filter((selected) => selected !== index) : [...current, index])} disabled={busy} className="h-4 w-4 accent-[#003399]" /></td><td className="px-3 py-3 font-bold text-slate-500">{index + 1}</td><td className="px-3 py-3 font-mono font-bold">{row.number}</td><td className="px-3 py-3 font-bold">{row.holderName}</td><td className="px-3 py-3 font-bold text-[#003399]">{row.sumAssured || '—'}</td><td className="px-3 py-3">{row.dob ? formatShortDate(row.dob) : '—'}</td><td className="px-3 py-3">{row.planNumber ? `${row.planNumber} / ${row.term || '—'}` : '—'}</td><td className="px-3 py-3">{row.doc ? formatShortDate(row.doc) : '—'}</td><td className="px-3 py-3">{modeCodes[row.mode] || row.mode || 'YLY'}</td><td className="px-3 py-3">{row.nextDue ? formatShortDate(row.nextDue) : '—'}</td><td className="px-3 py-3">{row.basicPremium || '—'}</td></tr>)}</tbody></table></div>
         <p className="mt-2 text-right text-xs text-slate-500">Showing {pageRows.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageRows.length, filteredRows.length)} of {filteredRows.length} matching rows</p>
       </>}
-      <ModalActions onClose={onClose} primary={phase === 'importing' ? 'Importing...' : selectedRows.length ? `Import ${selectedRows.length} Selected` : `Import ${batch?.rows.length || ''} Policies`} onPrimary={() => void startImport(selectedRows.length ? selectedRows : undefined)} disabled={busy || !batch || total === 0} />
+      <ModalActions onClose={onClose} primary={phase === 'importing' ? 'Importing...' : selectedRows.length ? `Import ${selectedRows.length} Selected` : `Import ${batch?.rows.length || ''} Policies`} onPrimary={() => void startImport(selectedRows.length ? selectedRows : undefined, ['all'])} disabled={busy || !batch || total === 0} />
     </>}
   </ModalShell>;
 }
@@ -2343,7 +2393,10 @@ function parsePremduePdfText(text: string): PolicyImportBatch | null {
     const afterFup = fupMatch ? afterMode.slice(fupMatch.index + fupMatch[0].length) : '';
     const premiumMatch = /\b\d[\d,]*\.\d{1,2}\b/.exec(afterFup);
     const nameEnd = docMatch?.index ?? (planStart || modeMatch?.index || chunk.length);
-    const holderName = chunk.slice(0, nameEnd)
+    const beforeDoc = chunk.slice(0, nameEnd);
+    const saMatch = /([\d,]{4,}(?:\.\d{1,2})?)\s*$/.exec(beforeDoc.trim());
+    const rawName = saMatch ? beforeDoc.trim().slice(0, saMatch.index) : beforeDoc;
+    const holderName = rawName
       .replace(/\b\d{1,3}\b/g, ' ')
       .replace(/\b(?:s\.?\s*no\.?|policy\s*no\.?)\b/gi, ' ')
       .replace(/[|\t]/g, ' ')
@@ -2355,6 +2408,7 @@ function parsePremduePdfText(text: string): PolicyImportBatch | null {
     rows.push({
       number,
       holderName,
+      sumAssured: saMatch ? normalizeImportAmount(saMatch[1]) : '',
       planNumber: planMatch?.[1] || '',
       term,
       ppt: term,
@@ -2407,13 +2461,14 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
     reportProgress(pageNumber, document.numPages);
   }
   const text = pages.join('\n');
-  const hasDobOrSumAssuredHeader = text.split('\n').some((line) => {
-    const headers = splitDelimitedLine(line, detectDelimiter(line)).map(normalizeHeader);
-    return headers.some((header) => ['policyno', 'policynumber'].includes(header))
-      && headers.some((header) => /nameofassured|holdername|policyholder|assuredname|name/.test(header))
-      && headers.some((header) => dobHeaderAliases.includes(header) || ['sumassured', 'sa', 'insurance', 'sassured', 'assured'].includes(header));
+  const hasStructuredHeader = text.split('\n').some((line) => {
+    const normalized = normalizeHeader(line);
+    return /policyno|policynumber/.test(normalized)
+      && /nameofassured|holdername|policyholder|assuredname|name/.test(normalized)
+      && (dobHeaderAliases.some((alias) => normalized.includes(alias))
+        || ['sumassured', 'sassured', 'insurance', 'assured'].some((alias) => normalized.includes(alias)));
   });
-  if (hasDobOrSumAssuredHeader) return parseDelimitedText(text);
+  if (hasStructuredHeader) return parseDelimitedText(text);
   return parsePremduePdfText(text) ?? parseDelimitedText(text);
 }
 
