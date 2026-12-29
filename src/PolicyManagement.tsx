@@ -1935,7 +1935,7 @@ function parseDelimitedText(text: string): PolicyImportBatch {
   const headers = splitDelimitedLine(headerLine, delimiter).map(normalizeHeader);
   if (/(?:sno|serialnumber)/.test(normalizedHeader) && /plntm/.test(normalizedHeader) && /instprem/.test(normalizedHeader)
     && !/(?:estimatedcommission|estcomm|commission)/.test(normalizedHeader)
-    && !headers.some((header) => dobHeaderAliases.includes(header))) {
+    && !headers.some((header) => dobHeaderAliases.includes(header) || ['sumassured', 'sa', 'insurance', 'sassured', 'assured'].includes(header))) {
     return parseLicDueListText(source, branchCode);
   }
   const rows = lines.slice(headerIndex + 1).filter((line) => !isSummaryOrHeader(line)).map((line) => {
@@ -2407,13 +2407,13 @@ async function parsePdf(buffer: ArrayBuffer, reportProgress: (current: number, t
     reportProgress(pageNumber, document.numPages);
   }
   const text = pages.join('\n');
-  const hasDobColumnHeader = text.split('\n').some((line) => {
+  const hasDobOrSumAssuredHeader = text.split('\n').some((line) => {
     const headers = splitDelimitedLine(line, detectDelimiter(line)).map(normalizeHeader);
     return headers.some((header) => ['policyno', 'policynumber'].includes(header))
-      && headers.some((header) => /nameofassured|holdername|policyholder|assuredname/.test(header))
-      && headers.some((header) => dobHeaderAliases.includes(header));
+      && headers.some((header) => /nameofassured|holdername|policyholder|assuredname|name/.test(header))
+      && headers.some((header) => dobHeaderAliases.includes(header) || ['sumassured', 'sa', 'insurance', 'sassured', 'assured'].includes(header));
   });
-  if (hasDobColumnHeader) return parseDelimitedText(text);
+  if (hasDobOrSumAssuredHeader) return parseDelimitedText(text);
   return parsePremduePdfText(text) ?? parseDelimitedText(text);
 }
 
