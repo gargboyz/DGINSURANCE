@@ -1023,9 +1023,9 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     selectedFields?: string[],
   ): Promise<PolicyImportSummary> => {
     const fields = selectedFields?.length ? new Set(selectedFields) : null;
-    const isColumnOnlyMode = Boolean(fields && !fields.has('all'));
+    const isOnlyNewMode = Boolean(fields && fields.has('onlyNew'));
+    const isColumnOnlyMode = Boolean(fields && !fields.has('all') && !isOnlyNewMode);
     const shouldUpdate = (field: string) => !fields || fields.has('all') || fields.has(field);
-
     const invalidRows = [...batch.invalidRows];
     const rowsByNumber = new Map<string, { row: PolicyImportRow; index: number }>();
     batch.rows.forEach((row, index) => {
@@ -1045,7 +1045,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       if (number && !existingByNumber.has(number)) existingByNumber.set(number, { customerId: customer.id, policy });
     });
 
-    const updates = importRows.filter(({ row }) => existingByNumber.has(row.number));
+    const updates = isOnlyNewMode ? [] : importRows.filter(({ row }) => existingByNumber.has(row.number));
     const additions = isColumnOnlyMode ? [] : importRows.filter(({ row }) => !existingByNumber.has(row.number));
 
     const total = batch.rows.length + batch.invalidRows.length;
@@ -1060,7 +1060,7 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
         const updatesByCustomer = new Map<string, Map<string, PolicyImportRow>>();
         chunk.forEach(({ row }) => {
           const existing = existingByNumber.get(row.number);
-          if (!existing) return;
+          if (!existing || isOnlyNewMode) return;
           const customerUpdates = updatesByCustomer.get(existing.customerId) ?? new Map<string, PolicyImportRow>();
           customerUpdates.set(row.number, row);
           updatesByCustomer.set(existing.customerId, customerUpdates);
@@ -1844,64 +1844,6 @@ function PolicyImportModal({
               Select Mode
               <ChevronDown size={14} />
             </button>
-
-            {modeMenuOpen && (
-              <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-64 rounded-2xl border-2 border-[#003399] bg-white p-1.5 shadow-xl">
-                <button
-                  type="button"
-                  onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, ['all'])}
-                  disabled={busy || !selectedRows.length}
-                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-slate-800 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Import Selected ({selectedRows.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={removeSelectedRows}
-                  disabled={busy || !selectedRows.length}
-                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Remove Selected ({selectedRows.length})
-                </button>
-                <div className="my-1 border-t border-slate-100" />
-                <button
-                  type="button"
-                  onClick={() => setColumnMenuOpen((open) => !open)}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs font-black text-[#003399] hover:bg-blue-50"
-                >
-                  <span>By Column Select</span>
-                  <ChevronRight size={14} className={`transition-transform ${columnMenuOpen ? 'rotate-90' : ''}`} />
-                </button>
-
-                {columnMenuOpen && (
-                  <div className="mt-1 space-y-1 rounded-xl border border-[#003399]/20 bg-blue-50/40 p-2">
-                    <p className="px-1 text-[10px] font-bold text-slate-500">Tick columns to update (no new accounts):</p>
-                    {fieldOptions.map((option) => (
-                      <label key={option.key} className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-blue-50">
-                        <input
-                          type="checkbox"
-                          checked={selectedFields.includes(option.key)}
-                          onChange={() => toggleField(option.key)}
-                          disabled={busy}
-                          className="h-3.5 w-3.5 accent-[#003399]"
-                        />
-                        {option.label}
-                      </label>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, selectedFields)}
-                      disabled={busy || !selectedFields.length}
-                      className="mt-2 h-9 w-full rounded-lg border-2 border-[#FFD700] bg-[#003399] text-xs font-black text-white hover:bg-[#1E3A8A] disabled:opacity-40"
-                    >
-                      {selectedRows.length
-                        ? `Update ${selectedRows.length} Selected`
-                        : `Update All (${batch.rows.length})`}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
       </div>}
