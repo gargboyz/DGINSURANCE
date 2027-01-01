@@ -1430,7 +1430,8 @@ function BulkWhatsAppPage({
   const [customTo, setCustomTo] = useState('');
   const [addingTarget, setAddingTarget] = useState<{ customerId: string; policyNumber: string; holderName: string } | null>(null);
   const [newMobile, setNewMobile] = useState('');
-
+  const [statusFilter, setStatusFilter] = useState<'all' | 'inforce' | 'grace' | 'lapsed'>('all');
+ 
   if (!open) return null;
 
   const now = new Date();
@@ -1469,11 +1470,33 @@ function BulkWhatsAppPage({
       }
     }
 
-    if (dateFilter !== 'all') {
+   if (dateFilter !== 'all') {
       const fup = policy.nextDue || policy.lpd || '';
       if (!fup) return false;
       if (rangeStart && fup < rangeStart) return false;
       if (rangeEnd && fup > rangeEnd) return false;
+    }
+
+    // Policy Status Filter (Inforce / Grace / Lapsed)
+    if (statusFilter !== 'all') {
+      const fupStr = policy.nextDue || policy.lpd || '';
+      const isMarkedLapsed = policyIsLapsed(policy);
+      const graceDays = policy.mode === 'Monthly' ? 15 : 30;
+
+      let diffDays: number | null = null;
+      if (fupStr) {
+        const fupDate = new Date(`${fupStr}T00:00:00`);
+        const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        diffDays = Math.floor((todayDate.getTime() - fupDate.getTime()) / (1000 * 60 * 60 * 24));
+      }
+
+      const inGrace = !isMarkedLapsed && diffDays !== null && diffDays > 0 && diffDays <= graceDays;
+      const isLapsedNow = isMarkedLapsed || (diffDays !== null && diffDays > graceDays);
+      const isInforceNow = !isLapsedNow && !inGrace;
+
+      if (statusFilter === 'inforce' && !isInforceNow) return false;
+      if (statusFilter === 'grace' && !inGrace) return false;
+      if (statusFilter === 'lapsed' && !isLapsedNow) return false;
     }
 
     return true;
@@ -1566,7 +1589,6 @@ function BulkWhatsAppPage({
           </button>
         </div>
 
-        {/* Filter Panel */}
         {filterOpen && (
           <div className="mx-auto mt-2.5 max-w-4xl rounded-2xl border-2 border-[#FFD700] bg-white p-3 text-slate-900 shadow-lg">
             <p className="text-[11px] font-black uppercase tracking-wide text-[#003399]">Date Filter (FUP)</p>
@@ -1617,6 +1639,42 @@ function BulkWhatsAppPage({
                 </label>
               </div>
             )}
+
+            {/* Policy Status Filter Buttons */}
+            <div className="mt-3 border-t border-slate-100 pt-2.5">
+              <p className="text-[11px] font-black uppercase tracking-wide text-[#003399]">
+                Policy Status
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['inforce', 'Inforce'],
+                    ['grace', 'Grace Period'],
+                    ['lapsed', 'Lapsed'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setStatusFilter(key)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                      statusFilter === key
+                        ? key === 'lapsed'
+                          ? 'bg-red-600 text-white'
+                          : key === 'grace'
+                          ? 'bg-amber-500 text-white'
+                          : key === 'inforce'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-[#003399] text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-blue-50'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {mode === 'search' && (
               <div className="mt-3 border-t border-slate-100 pt-2.5">
