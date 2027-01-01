@@ -26,6 +26,12 @@ import {
 import * as XLSX from 'xlsx';
 import { Capacitor } from '@capacitor/core';
 import { Contacts } from '@capacitor/contacts';
+import {
+  buildPolicyWhatsAppUrl,
+  buildWhatsAppQueue,
+  downloadContactsVcf,
+  type WhatsAppPolicyInput,
+} from './policyWhatsApp';
 import { addMonthsPreservingDay, advancePolicyDueDate, calculatePolicyDates, type Customer, type CustomerDocument, type Policy, type TransactionType } from '@/appTypes';
 import { formatAmountInput, formatCurrency } from '@/lib/money';
 import { ImportPasswordError, readImportFile } from '@/lib/importFiles';
@@ -775,6 +781,9 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [isLapsedImportOpen, setIsLapsedImportOpen] = useState(false);
   const [lapsedQuery, setLapsedQuery] = useState('');
   const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
+  const [waMenuOpen, setWaMenuOpen] = useState(false);
+  const [waQueue, setWaQueue] = useState<ReturnType<typeof buildWhatsAppQueue>>([]);
+  const [waQueueIndex, setWaQueueIndex] = useState(0);
   const [selectPolicies, setSelectPolicies] = useState(false);
   const [selectedPolicyKeys, setSelectedPolicyKeys] = useState<string[]>([]);
   const allPolicies = useMemo(() => {
@@ -1173,14 +1182,80 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   if (selectedRecord) return <PolicyProfileView customer={selectedRecord.customer} policy={selectedRecord.policy} customers={customers} manageData={manageData} onManageDataUpdate={onManageDataUpdate} onBack={() => { setSelectedKey(null); onPageChange?.(null); }} onUpdate={onUpdate} onToast={onToast} onPageChange={onPageChange} onStartTransaction={onStartTransaction} onEditPaidInstallment={onEditPaidInstallment} />;
   if (isAdding) return <PolicyFormPage customers={customers} directEntry onCancel={closeAdd} onSave={saveNewPolicy} />;
 
-  return <section>
-    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p><h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2></div><div className="grid w-full grid-cols-3 gap-1.5 sm:w-auto">
-      <button type="button" onClick={openLapsedPolicies} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#FFD700] bg-[#003399] px-2 text-[10px] font-medium text-white transition hover:bg-[#1E3A8A] sm:text-xs"><FileText size={13} className="shrink-0" /><span className="truncate">Lapsed Policies</span></button>
-      <button type="button" onClick={() => setIsImportOpen(true)} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 text-[10px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><UploadCloud size={13} className="shrink-0" /><span className="truncate">Bulk Import</span></button>
-      <PolicySelectionMenu open={policyMenuOpen} onToggle={() => setPolicyMenuOpen((open) => !open)} onAll={() => beginPolicySelection(filtered, true)} onOneByOne={() => beginPolicySelection(filtered, false)} />
-    </div></div>
+ return <section>
+    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p className="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-[#003399]">Master register</p>
+        <h2 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Master Policy List</h2>
+      </div>
+      <div className="grid w-full grid-cols-2 gap-1.5 sm:w-auto sm:grid-cols-4">
+        <button type="button" onClick={openLapsedPolicies} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#FFD700] bg-[#003399] px-2 text-[10px] font-medium text-white transition hover:bg-[#1E3A8A] sm:text-xs"><FileText size={13} className="shrink-0" /><span className="truncate">Lapsed Policies</span></button>
+        <button type="button" onClick={() => setIsImportOpen(true)} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 text-[10px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><UploadCloud size={13} className="shrink-0" /><span className="truncate">Bulk Import</span></button>
+        <PolicySelectionMenu open={policyMenuOpen} onToggle={() => { setWaMenuOpen(false); setPolicyMenuOpen((open) => !open); }} onAll={() => beginPolicySelection(filtered, true)} onOneByOne={() => beginPolicySelection(filtered, false)} />
+        <BulkWhatsAppMenu
+          open={waMenuOpen}
+          onToggle={() => { setPolicyMenuOpen(false); setWaMenuOpen((open) => !open); }}
+          records={filtered}
+          onStartQueue={() => {
+            const q = buildWhatsAppQueue(
+              filtered.map(({ customer, policy }) => ({
+                phone: policy.mobile || customer.phone || '',
+                policy,
+              }))
+            );
+            setWaQueue(q);
+            setWaQueueIndex(0);
+          }}
+        />
+      </div>
+    </div>
+
+    {waQueue.length > 0 && (
+      <div className="mb-4 rounded-2xl border-2 border-emerald-600 bg-emerald-50 p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-black uppercase tracking-wide text-emerald-800">
+              WhatsApp Send Queue ({Math.min(waQueueIndex + 1, waQueue.length)} / {waQueue.length})
+            </p>
+            <p className="mt-0.5 text-sm font-black text-slate-900">
+              {waQueue[waQueueIndex]?.holderName} · <span className="font-mono text-[#003399]">{waQueue[waQueueIndex]?.policyNumber}</span>
+            </p>
+            <p className="text-xs font-bold text-slate-600">
+              +{waQueue[waQueueIndex]?.phone} · {waQueue[waQueueIndex]?.mode} · FUP {waQueue[waQueueIndex]?.fup}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={waQueue[waQueueIndex]?.url || '#'}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => {
+                if (waQueueIndex + 1 < waQueue.length) {
+                  setWaQueueIndex((idx) => idx + 1);
+                } else {
+                  setWaQueue([]);
+                  setWaQueueIndex(0);
+                }
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-black text-white hover:bg-emerald-700"
+            >
+              <MessageCircle size={14} />
+              {waQueueIndex + 1 < waQueue.length ? 'Send & Next' : 'Send Last'}
+            </a>
+            <button
+              type="button"
+              onClick={() => setWaQueue([])}
+              className="inline-flex h-9 items-center rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
     <SelectionDeleteButton visible={selectPolicies} count={selectedPolicyKeys.length} onDelete={() => deleteSelectedPolicies(allPolicies)} />
-   <div className="mb-3 rounded-2xl border-2 border-[#003399] bg-white p-3 shadow-sm sm:p-4">
+    <div className="mb-3 rounded-2xl border-2 border-[#003399] bg-white p-3 shadow-sm sm:p-4">
       <div className="grid grid-cols-3 gap-2 sm:gap-3">
         <SummaryCount label="Total Policies" value={allPolicies.length} />
         <SummaryCount label="Inforce" value={inforceCount} color="text-emerald-700" />
@@ -1329,6 +1404,75 @@ function SelectionDeleteButton({ visible, count, onDelete }: { visible: boolean;
   return <button type="button" onClick={onDelete} disabled={!count} className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-3 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({count})</button>;
 }
 
+function BulkWhatsAppMenu({
+  open,
+  onToggle,
+  records,
+  onStartQueue,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  records: PolicyRecord[];
+  onStartQueue: () => void;
+}) {
+  const items = records.map(({ customer, policy }) => ({
+    phone: policy.mobile || customer.phone || '',
+    policy,
+  }));
+  const withPhoneCount = items.filter((item) => item.phone.replace(/\D/g, '').length >= 10).length;
+
+  return (
+    <div className="relative min-w-0">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-emerald-600 bg-emerald-600 px-2.5 py-2 text-[10px] font-black text-white transition hover:bg-emerald-700 sm:text-xs"
+      >
+        <MessageCircle size={13} className="shrink-0" />
+        <span className="truncate">Bulk WhatsApp ({withPhoneCount})</span>
+        <ChevronDown size={13} className="shrink-0" />
+      </button>
+
+      {open && (
+        <div role="menu" className="absolute right-0 z-30 mt-2 w-60 overflow-hidden rounded-xl border border-emerald-200 bg-white p-1.5 shadow-xl">
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!withPhoneCount}
+            onClick={() => {
+              onStartQueue();
+              onToggle();
+            }}
+            className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Send Next Queue ({withPhoneCount})
+            <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
+              ਇੱਕ-ਇੱਕ ਕਰਕੇ ਪਰਸਨਲ ਮੈਸੇਜ ਭੇਜੋ
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!withPhoneCount}
+            onClick={() => {
+              downloadContactsVcf(items, 'LIC_WhatsApp_Contacts.vcf');
+              onToggle();
+            }}
+            className="mt-1 block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-[#003399] hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Download Contacts (.vcf)
+            <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
+              Broadcast List ਲਈ ਫ਼ੋਨਬੁੱਕ ਫਾਈਲ
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PolicyCard({ record, onOpen, selectMode = false, selected = false, onSelect }: { record: PolicyRecord; onOpen: () => void; selectMode?: boolean; selected?: boolean; onSelect?: () => void }) {
   const { customer, policy } = record;
   const lapsed = policyIsLapsed(policy);
@@ -1349,8 +1493,7 @@ function PolicyCard({ record, onOpen, selectMode = false, selected = false, onSe
       <span className="shrink-0 text-right"><span className="block text-lg font-black text-slate-950 sm:text-xl">{formatCurrency(policy.premium)}</span><span className="mt-1 block text-[11px] font-semibold text-slate-500">{modeCodes[policy.mode] || policy.mode || '—'} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}</span></span>
     </button>
     </div>
-    {lapsed && <div className="border-t border-blue-100 bg-blue-50/50 px-4 py-3 sm:px-5"><MobileContactActions mobile={mobile} /></div>}
-  </article>;
+{mobile && <div className="border-t border-blue-100 bg-blue-50/50 px-4 py-3 sm:px-5"><MobileContactActions mobile={mobile} policy={policy} /></div>}  </article>;
 }
 
 function LapsedPolicyDetailPage({ customers, customer, policy, manageData, onManageDataUpdate, onBack, onUpdate, onToast, onStartTransaction, onPageChange }: { customers: Customer[]; customer: Customer; policy: Policy; manageData: ManageData; onManageDataUpdate: UpdateManageData; onBack: () => void; onUpdate: UpdateCustomers; onToast: (message: string) => void; onStartTransaction: ViewProps['onStartTransaction']; onPageChange?: PolicyPageChange }) {
@@ -1421,8 +1564,7 @@ function LapsedPolicyDetailPage({ customers, customer, policy, manageData, onMan
         <PolicyDetailField label="FUP (Stopped)" value={formatShortDate(policy.nextDue || policy.lpd || '')} />
         <PolicyDetailField label="Basic Premium" value={formatCurrency(policy.premium)} />
       </div>
-      <div className="mt-4 border-t border-slate-100 pt-4"><MobileContactActions mobile={mobile} /></div>
-    </section>
+    <div className="mt-4 border-t border-slate-100 pt-4"><MobileContactActions mobile={mobile} policy={policy} /></div>    </section>
     <section className="rounded-3xl border-2 border-[#FFD700] bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-[0.16em] text-red-600">Revival estimate</p><h3 className="mt-1 text-lg font-black text-slate-950">Lapsed &amp; Revival Calculation</h3></div><span className="rounded-full bg-amber-50 px-3 py-1.5 text-xs font-black text-amber-800">Simple interest · 1% monthly</span></div>
       {!calculation.valid && <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-bold text-amber-900">A valid DOC, FUP, PPT, and payment mode are required to calculate missed premiums.</p>}
@@ -1443,13 +1585,17 @@ function PolicyDetailField({ label, value }: { label: string; value: string }) {
   return <div className="min-w-0"><p className="text-slate-400">{label}</p><p className="mt-1 break-words font-bold text-slate-800">{value}</p></div>;
 }
 
-function MobileContactActions({ mobile }: { mobile: string }) {
+function MobileContactActions({ mobile, policy }: { mobile: string; policy?: WhatsAppPolicyInput }) {
   const normalizedMobile = normalizeIndianMobile(mobile);
+  const whatsappUrl =
+    (policy ? buildPolicyWhatsAppUrl(normalizedMobile || mobile, policy) : null) ||
+    (normalizedMobile ? `https://wa.me/91${normalizedMobile}` : '');
+
   return <div className="flex flex-wrap items-center justify-between gap-3">
     <p className="text-xs font-bold text-slate-700"><span className="mr-2 text-[10px] font-black uppercase tracking-wide text-[#003399]">Mobile Number</span>{mobile || 'Not available'}</p>
     {normalizedMobile && <div className="flex flex-wrap gap-2">
       <a href={`tel:+91${normalizedMobile}`} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#003399] bg-white px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Phone size={14} />Call</a>
-      <a href={`https://wa.me/91${normalizedMobile}`} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white hover:bg-[#1E3A8A]"><MessageCircle size={14} />WhatsApp</a>
+      <a href={whatsappUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[#FFD700] bg-[#003399] px-3 text-xs font-black text-white hover:bg-[#1E3A8A]"><MessageCircle size={14} />WhatsApp</a>
     </div>}
   </div>;
 }
