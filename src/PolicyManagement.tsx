@@ -781,9 +781,9 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [isLapsedImportOpen, setIsLapsedImportOpen] = useState(false);
   const [lapsedQuery, setLapsedQuery] = useState('');
   const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
-  const [waMenuOpen, setWaMenuOpen] = useState(false);
-  const [waQueue, setWaQueue] = useState<ReturnType<typeof buildWhatsAppQueue>>([]);
-  const [waQueueIndex, setWaQueueIndex] = useState(0);
+const [waPageOpen, setWaPageOpen] = useState(false);
+  const [waMode, setWaMode] = useState<'queue' | 'bulk'>('queue');
+  const [waSentPolicies, setWaSentPolicies] = useState<string[]>([]);
   const [selectPolicies, setSelectPolicies] = useState(false);
   const [selectedPolicyKeys, setSelectedPolicyKeys] = useState<string[]>([]);
   const allPolicies = useMemo(() => {
@@ -1191,68 +1191,21 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
       <div className="grid w-full grid-cols-2 gap-1.5 sm:w-auto sm:grid-cols-4">
         <button type="button" onClick={openLapsedPolicies} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#FFD700] bg-[#003399] px-2 text-[10px] font-medium text-white transition hover:bg-[#1E3A8A] sm:text-xs"><FileText size={13} className="shrink-0" /><span className="truncate">Lapsed Policies</span></button>
         <button type="button" onClick={() => setIsImportOpen(true)} className="inline-flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-[#003399] bg-white px-2 text-[10px] font-medium text-[#003399] transition hover:bg-blue-50 sm:text-xs"><UploadCloud size={13} className="shrink-0" /><span className="truncate">Bulk Import</span></button>
-        <PolicySelectionMenu open={policyMenuOpen} onToggle={() => { setWaMenuOpen(false); setPolicyMenuOpen((open) => !open); }} onAll={() => beginPolicySelection(filtered, true)} onOneByOne={() => beginPolicySelection(filtered, false)} />
-        <BulkWhatsAppMenu
-          open={waMenuOpen}
-          onToggle={() => { setPolicyMenuOpen(false); setWaMenuOpen((open) => !open); }}
-          records={filtered}
-          onStartQueue={() => {
-            const q = buildWhatsAppQueue(
-              filtered.map(({ customer, policy }) => ({
-                phone: policy.mobile || customer.phone || '',
-                policy,
-              }))
-            );
-            setWaQueue(q);
-            setWaQueueIndex(0);
+        <PolicySelectionMenu open={policyMenuOpen} onToggle={() => setPolicyMenuOpen((open) => !open)} onAll={() => beginPolicySelection(filtered, true)} onOneByOne={() => beginPolicySelection(filtered, false)} />
+        <button
+          type="button"
+          onClick={() => {
+            setPolicyMenuOpen(false);
+            setWaMode('queue');
+            setWaPageOpen(true);
           }}
-        />
+          className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-emerald-600 bg-emerald-600 px-2.5 py-2 text-[10px] font-black text-white transition hover:bg-emerald-700 sm:text-xs"
+        >
+          <MessageCircle size={13} className="shrink-0" />
+          <span className="truncate">Bulk WhatsApp</span>
+        </button>
       </div>
     </div>
-
-    {waQueue.length > 0 && (
-      <div className="mb-4 rounded-2xl border-2 border-emerald-600 bg-emerald-50 p-4 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] font-black uppercase tracking-wide text-emerald-800">
-              WhatsApp Send Queue ({Math.min(waQueueIndex + 1, waQueue.length)} / {waQueue.length})
-            </p>
-            <p className="mt-0.5 text-sm font-black text-slate-900">
-              {waQueue[waQueueIndex]?.holderName} · <span className="font-mono text-[#003399]">{waQueue[waQueueIndex]?.policyNumber}</span>
-            </p>
-            <p className="text-xs font-bold text-slate-600">
-              +{waQueue[waQueueIndex]?.phone} · {waQueue[waQueueIndex]?.mode} · FUP {waQueue[waQueueIndex]?.fup}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={waQueue[waQueueIndex]?.url || '#'}
-              target="_blank"
-              rel="noreferrer"
-              onClick={() => {
-                if (waQueueIndex + 1 < waQueue.length) {
-                  setWaQueueIndex((idx) => idx + 1);
-                } else {
-                  setWaQueue([]);
-                  setWaQueueIndex(0);
-                }
-              }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-black text-white hover:bg-emerald-700"
-            >
-              <MessageCircle size={14} />
-              {waQueueIndex + 1 < waQueue.length ? 'Send & Next' : 'Send Last'}
-            </a>
-            <button
-              type="button"
-              onClick={() => setWaQueue([])}
-              className="inline-flex h-9 items-center rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
-            >
-              Close
-            </button>
-          </div>
-        </div>
-      </div>
-    )}
 
     <SelectionDeleteButton visible={selectPolicies} count={selectedPolicyKeys.length} onDelete={() => deleteSelectedPolicies(allPolicies)} />
     <div className="mb-3 rounded-2xl border-2 border-[#003399] bg-white p-3 shadow-sm sm:p-4">
@@ -1348,7 +1301,20 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
     <p className="mb-3 text-sm font-bold text-slate-500">{filtered.length} matching {filtered.length === 1 ? 'policy' : 'policies'}</p>
     <div className="space-y-3">{filtered.map((record) => <PolicyCard key={`${record.customer.id}-${record.policy.number}`} record={record} selectMode={selectPolicies} selected={selectedPolicyKeys.includes(policySelectionKey(record))} onSelect={() => togglePolicySelection(record)} onOpen={() => openProfile(record)} />)}{!filtered.length && <EmptyState icon={<FileText size={28} />} title="No policies match these filters" text="Try changing the search or filters, or add a new policy." />}</div>
     <button onClick={openAdd} aria-label="Add New Policy" title="Add New Policy" className="fixed bottom-24 right-5 z-20 grid h-14 w-14 place-items-center rounded-full border-2 border-[#FFD700] bg-[#003399] text-white shadow-[0_0_16px_rgba(250,204,21,0.5)] transition hover:scale-105 hover:bg-[#1E3A8A] sm:right-8"><Plus size={27} /></button>
-    {isImportOpen && <PolicyImportModal onClose={() => setIsImportOpen(false)} onImport={importPolicies} />}
+{isImportOpen && <PolicyImportModal onClose={() => setIsImportOpen(false)} onImport={importPolicies} />}
+    <BulkWhatsAppPage
+      open={waPageOpen}
+      onClose={() => setWaPageOpen(false)}
+      mode={waMode}
+      onModeChange={setWaMode}
+      records={filtered}
+      sentPolicies={waSentPolicies}
+      onMarkSent={(policyNumber) =>
+        setWaSentPolicies((prev) =>
+          prev.includes(policyNumber) ? prev : [...prev, policyNumber]
+        )
+      }
+    />
   </section>;
 }
 
@@ -1404,71 +1370,165 @@ function SelectionDeleteButton({ visible, count, onDelete }: { visible: boolean;
   return <button type="button" onClick={onDelete} disabled={!count} className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl border-2 border-red-600 bg-red-600 px-3 text-xs font-black text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"><Trash2 size={15} />Delete Selected ({count})</button>;
 }
 
-function BulkWhatsAppMenu({
+function BulkWhatsAppPage({
   open,
-  onToggle,
+  onClose,
+  mode,
+  onModeChange,
   records,
-  onStartQueue,
+  sentPolicies,
+  onMarkSent,
 }: {
   open: boolean;
-  onToggle: () => void;
+  onClose: () => void;
+  mode: 'queue' | 'bulk';
+  onModeChange: (mode: 'queue' | 'bulk') => void;
   records: PolicyRecord[];
-  onStartQueue: () => void;
+  sentPolicies: string[];
+  onMarkSent: (policyNumber: string) => void;
 }) {
+  if (!open) return null;
+
   const items = records.map(({ customer, policy }) => ({
     phone: policy.mobile || customer.phone || '',
     policy,
   }));
-  const withPhoneCount = items.filter((item) => item.phone.replace(/\D/g, '').length >= 10).length;
+  const queue = buildWhatsAppQueue(items);
 
   return (
-    <div className="relative min-w-0">
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="inline-flex h-10 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 border-emerald-600 bg-emerald-600 px-2.5 py-2 text-[10px] font-black text-white transition hover:bg-emerald-700 sm:text-xs"
-      >
-        <MessageCircle size={13} className="shrink-0" />
-        <span className="truncate">Bulk WhatsApp ({withPhoneCount})</span>
-        <ChevronDown size={13} className="shrink-0" />
-      </button>
-
-      {open && (
-        <div role="menu" className="absolute right-0 z-30 mt-2 w-60 overflow-hidden rounded-xl border border-emerald-200 bg-white p-1.5 shadow-xl">
+    <div className="fixed inset-0 z-50 flex flex-col bg-slate-50">
+      {/* Header */}
+      <div className="border-b-2 border-[#FFD700] bg-[#003399] px-4 py-4 text-white shadow-md sm:px-6">
+        <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#FFD700]">
+              DGINSURANCE · WhatsApp
+            </p>
+            <h2 className="mt-0.5 text-lg font-black sm:text-xl">
+              Send WhatsApp Messages ({queue.length})
+            </h2>
+          </div>
           <button
             type="button"
-            role="menuitem"
-            disabled={!withPhoneCount}
-            onClick={() => {
-              onStartQueue();
-              onToggle();
-            }}
-            className="block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-slate-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"
+            onClick={onClose}
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border-2 border-[#FFD700] bg-white/10 px-3.5 text-xs font-black text-white transition hover:bg-white/20"
           >
-            Send Next Queue ({withPhoneCount})
-            <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
-              ਇੱਕ-ਇੱਕ ਕਰਕੇ ਪਰਸਨਲ ਮੈਸੇਜ ਭੇਜੋ
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!withPhoneCount}
-            onClick={() => {
-              downloadContactsVcf(items, 'LIC_WhatsApp_Contacts.vcf');
-              onToggle();
-            }}
-            className="mt-1 block w-full rounded-lg px-3 py-2.5 text-left text-xs font-bold text-[#003399] hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Download Contacts (.vcf)
-            <span className="mt-0.5 block text-[10px] font-medium text-slate-500">
-              Broadcast List ਲਈ ਫ਼ੋਨਬੁੱਕ ਫਾਈਲ
-            </span>
+            <ArrowLeft size={15} />
+            Back
           </button>
         </div>
-      )}
+
+        {/* Dropdown Selector */}
+        <div className="mx-auto mt-3 max-w-4xl">
+          <select
+            value={mode}
+            onChange={(e) => onModeChange(e.target.value as 'queue' | 'bulk')}
+            className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-white px-3 text-sm font-black text-[#003399] outline-none sm:w-80"
+          >
+            <option value="queue">One by One</option>
+            <option value="bulk">Download Contacts (.vcf)</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+        <div className="mx-auto max-w-4xl">
+          {mode === 'bulk' ? (
+            <div className="rounded-2xl border-2 border-[#003399] bg-white p-6 text-center shadow-sm">
+              <div className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-emerald-100 text-emerald-700">
+                <MessageCircle size={28} />
+              </div>
+              <h3 className="text-lg font-black text-slate-950">
+                Download Contacts (.vcf)
+              </h3>
+              <p className="mx-auto mt-1.5 max-w-md text-xs font-semibold leading-5 text-slate-600">
+                ਫਿਲਟਰ ਕੀਤੀਆਂ ਹੋਈਆਂ <strong>{queue.length}</strong> ਪਾਲਿਸੀਆਂ (ਜਿਨ੍ਹਾਂ ਦੇ ਮੋਬਾਈਲ ਨੰਬਰ ਐਡ ਹਨ) ਦੀ .vcf ਫ਼ੋਨਬੁੱਕ ਫਾਈਲ ਡਾਊਨਲੋਡ ਕਰੋ ਅਤੇ ਫ਼ੋਨ ਵਿੱਚ ਇੰਪੋਰਟ ਕਰਕੇ WhatsApp Broadcast List ਬਣਾਓ।
+              </p>
+              <button
+                type="button"
+                disabled={!queue.length}
+                onClick={() => downloadContactsVcf(items, 'LIC_WhatsApp_Contacts.vcf')}
+                className="mt-5 inline-flex h-11 items-center gap-2 rounded-xl border-2 border-emerald-600 bg-emerald-600 px-6 text-sm font-black text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Download Contacts (.vcf)
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {queue.length === 0 ? (
+                <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center">
+                  <p className="text-sm font-black text-slate-700">
+                    ਕਿਸੇ ਵੀ ਫਿਲਟਰ ਕੀਤੀ ਪਾਲਿਸੀ ਵਿੱਚ ਮੋਬਾਈਲ ਨੰਬਰ ਨਹੀਂ ਮਿਲਿਆ।
+                  </p>
+                </div>
+              ) : (
+                queue.map((item) => {
+                  const isSent = sentPolicies.includes(item.policyNumber);
+                  const badgeClass =
+                    item.statusType === 'lapsed'
+                      ? 'bg-red-100 text-red-700'
+                      : item.statusType === 'grace'
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-emerald-100 text-emerald-700';
+                  const badgeLabel =
+                    item.statusType === 'lapsed'
+                      ? 'Lapsed'
+                      : item.statusType === 'grace'
+                      ? 'Grace (30d)'
+                      : 'Upcoming';
+
+                  return (
+                    <div
+                      key={`${item.policyNumber}-${item.phone}`}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 bg-white p-4 shadow-sm transition ${
+                        isSent ? 'border-emerald-300 bg-emerald-50/40' : 'border-[#003399]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-black text-[#003399]">
+                            {item.policyNumber}
+                          </span>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${badgeClass}`}>
+                            {badgeLabel}
+                          </span>
+                          {isSent && (
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white">
+                              Sent ✓
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 truncate text-sm font-black text-slate-900">
+                          {item.holderName}
+                        </p>
+                        <p className="mt-0.5 text-xs font-bold text-slate-600">
+                          +{item.phone} · {item.mode} · FUP {item.fup}
+                        </p>
+                      </div>
+
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() => onMarkSent(item.policyNumber)}
+                        className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-black text-white transition ${
+                          isSent
+                            ? 'bg-emerald-700 hover:bg-emerald-800'
+                            : 'bg-emerald-600 hover:bg-emerald-700'
+                        }`}
+                      >
+                        <MessageCircle size={15} />
+                        {isSent ? 'Send Again' : 'Send'}
+                      </a>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
