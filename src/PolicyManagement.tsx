@@ -1348,7 +1348,24 @@ function createImportedMasterPolicy(row: PolicyImportRow, branchCode: string, ex
   const doc = row.doc || existing?.doc || '';
   const schedule = calculatePolicyDates(doc, term, ppt, mode);
   const importedPremium = row.basicPremium.trim() ? Number(row.basicPremium.replace(/,/g, '')) : Number.NaN;
-  const nextDue = row.nextDue || existing?.nextDue || schedule.lpd;
+
+  const alignFupWithDocDay = (docDate?: string, fupDate?: string): string => {
+    if (!docDate || !fupDate) return fupDate || '';
+    const docParts = docDate.split('-').map(Number);
+    const fupParts = fupDate.split('-').map(Number);
+    if (docParts.length !== 3 || fupParts.length !== 3) return fupDate;
+    const day = docParts[2];
+    const year = fupParts[0];
+    const month = fupParts[1];
+    if (!day || !year || !month) return fupDate;
+    const maxDay = new Date(year, month, 0).getDate();
+    const safeDay = Math.min(day, maxDay);
+    return `${year}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+  };
+
+  const rawNextDue = row.nextDue || existing?.nextDue || schedule.lpd;
+  const nextDue = alignFupWithDocDay(doc, rawNextDue);
+
   return {
     ...existing,
     number: row.number,
@@ -1359,7 +1376,7 @@ function createImportedMasterPolicy(row: PolicyImportRow, branchCode: string, ex
     doc,
     premium: Number.isFinite(importedPremium) ? importedPremium : existing?.premium ?? 0,
     nextDue,
-    lpd: row.nextDue || existing?.lpd || nextDue,
+    lpd: nextDue,
     dom: existing?.dom || schedule.dom,
     term,
     ppt,
@@ -1983,7 +2000,27 @@ function LapsedPolicyImportModal({ onClose, onImport }: { onClose: () => void; o
     setError('');
     try {
       const content = await readImportFile(file, password);
-      const parsed = parseLapsedImportRows(content.rows, content.text);
+      const parsedRaw = parseLapsedImportRows(content.rows, content.text);
+      const alignFupWithDocDay = (doc?: string, fup?: string) => {
+        if (!doc || !fup) return fup || '';
+        const docParts = doc.split('-').map(Number);
+        const fupParts = fup.split('-').map(Number);
+        if (docParts.length !== 3 || fupParts.length !== 3) return fup;
+        const day = docParts[2];
+        const year = fupParts[0];
+        const month = fupParts[1];
+        if (!day || !year || !month) return fup;
+        const maxDay = new Date(year, month, 0).getDate();
+        const safeDay = Math.min(day, maxDay);
+        return `${year}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+      };
+      const parsed = {
+        ...parsedRaw,
+        rows: parsedRaw.rows.map((row) => ({
+          ...row,
+          nextDue: alignFupWithDocDay(row.doc, row.nextDue),
+        })),
+      };
       setBatch(parsed);
       setSelectedRows(parsed.rows.map((_, index) => index));
       setCurrentPage(1);
