@@ -781,8 +781,8 @@ export function PolicyListView({ customers, onUpdate, manageData, onManageDataUp
   const [isLapsedImportOpen, setIsLapsedImportOpen] = useState(false);
   const [lapsedQuery, setLapsedQuery] = useState('');
   const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
-const [waPageOpen, setWaPageOpen] = useState(false);
-  const [waMode, setWaMode] = useState<'queue' | 'bulk'>('queue');
+  const [waPageOpen, setWaPageOpen] = useState(false);
+  const [waMode, setWaMode] = useState<'queue' | 'bulk' | 'search'>('queue');
   const [waSentPolicies, setWaSentPolicies] = useState<string[]>([]);
   const [selectPolicies, setSelectPolicies] = useState(false);
   const [selectedPolicyKeys, setSelectedPolicyKeys] = useState<string[]>([]);
@@ -1307,13 +1307,29 @@ const [waPageOpen, setWaPageOpen] = useState(false);
       onClose={() => setWaPageOpen(false)}
       mode={waMode}
       onModeChange={setWaMode}
-      records={filtered}
+      records={allPolicies}
       sentPolicies={waSentPolicies}
       onMarkSent={(policyNumber) =>
         setWaSentPolicies((prev) =>
           prev.includes(policyNumber) ? prev : [...prev, policyNumber]
         )
       }
+      onSaveMobile={(customerId, policyNumber, phone) => {
+        onUpdate((current) =>
+          current.map((item) =>
+            item.id === customerId
+              ? {
+                  ...item,
+                  phone,
+                  policies: item.policies.map((p) =>
+                    p.number === policyNumber ? { ...p, mobile: phone } : p
+                  ),
+                }
+              : item
+          )
+        );
+        onToast('Mobile number saved.');
+      }}
     />
   </section>;
 }
@@ -1378,34 +1394,100 @@ function BulkWhatsAppPage({
   records,
   sentPolicies,
   onMarkSent,
+  onSaveMobile,
 }: {
   open: boolean;
   onClose: () => void;
-  mode: 'queue' | 'bulk';
-  onModeChange: (mode: 'queue' | 'bulk') => void;
+  mode: 'queue' | 'bulk' | 'search';
+  onModeChange: (mode: 'queue' | 'bulk' | 'search') => void;
   records: PolicyRecord[];
   sentPolicies: string[];
   onMarkSent: (policyNumber: string) => void;
+  onSaveMobile: (customerId: string, policyNumber: string, phone: string) => void;
 }) {
+  const [searchText, setSearchText] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [dateFilter, setDateFilter] = useState<'all' | 'last' | 'this' | 'next' | 'custom'>('all');
+  const [mobileFilter, setMobileFilter] = useState<'all' | 'with' | 'without'>('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const [addingTarget, setAddingTarget] = useState<{ customerId: string; policyNumber: string; holderName: string } | null>(null);
+  const [newMobile, setNewMobile] = useState('');
+
   if (!open) return null;
 
-  const items = records.map(({ customer, policy }) => ({
-    phone: policy.mobile || customer.phone || '',
-    policy,
-  }));
-  const queue = buildWhatsAppQueue(items);
+  const now = new Date();
+  const formatYmd = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  let rangeStart = '';
+  let rangeEnd = '';
+  if (dateFilter === 'last') {
+    rangeStart = formatYmd(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    rangeEnd = formatYmd(new Date(now.getFullYear(), now.getMonth(), 0));
+  } else if (dateFilter === 'this') {
+    rangeStart = formatYmd(new Date(now.getFullYear(), now.getMonth(), 1));
+    rangeEnd = formatYmd(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+  } else if (dateFilter === 'next') {
+    rangeStart = formatYmd(new Date(now.getFullYear(), now.getMonth() + 1, 1));
+    rangeEnd = formatYmd(new Date(now.getFullYear(), now.getMonth() + 2, 0));
+  } else if (dateFilter === 'custom') {
+    rangeStart = customFrom;
+    rangeEnd = customTo;
+  }
+
+  const q = searchText.trim().toLowerCase();
+  const visibleRecords = records.filter(({ customer, policy }) => {
+    const rawPhone = (policy.mobile || customer.phone || '').replace(/\D/g, '');
+    const hasPhone = rawPhone.length >= 10;
+
+    if (mode === 'queue' && !hasPhone) return false;
+    if (mode === 'search') {
+      if (mobileFilter === 'with' && !hasPhone) return false;
+      if (mobileFilter === 'without' && hasPhone) return false;
+      if (q) {
+        const holder = (policy.holderName || customer.name || '').toLowerCase();
+        const num = (policy.number || '').toLowerCase();
+        if (!holder.includes(q) && !num.includes(q)) return false;
+      }
+    }
+
+    if (dateFilter !== 'all') {
+      const fup = policy.nextDue || policy.lpd || '';
+      if (!fup) return false;
+      if (rangeStart && fup < rangeStart) return false;
+      if (rangeEnd && fup > rangeEnd) return false;
+    }
+
+    return true;
+  });
+
+  const itemsWithPhone = visibleRecords
+    .map(({ customer, policy }) => ({
+      phone: policy.mobile || customer.phone || '',
+      policy,
+    }))
+    .filter((item) => item.phone.replace(/\D/g, '').length >= 10);
+
+  const handleSaveMobile = () => {
+    const digits = newMobile.replace(/\D/g, '').slice(-10);
+    if (digits.length < 10 || !addingTarget) return;
+    onSaveMobile(addingTarget.customerId, addingTarget.policyNumber, digits);
+    setAddingTarget(null);
+    setNewMobile('');
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-slate-50">
+    <div className="fixed inset-x-0 top-0 bottom-16 z-40 flex flex-col bg-slate-50">
       {/* Header */}
-      <div className="border-b-2 border-[#FFD700] bg-[#003399] px-4 py-4 text-white shadow-md sm:px-6">
+      <div className="border-b-2 border-[#FFD700] bg-[#003399] px-4 py-3 text-white shadow-md sm:px-6">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">
           <div>
             <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#FFD700]">
               DGINSURANCE · WhatsApp
             </p>
             <h2 className="mt-0.5 text-lg font-black sm:text-xl">
-              Send WhatsApp Messages ({queue.length})
+              Send WhatsApp Messages ({visibleRecords.length})
             </h2>
           </div>
           <button
@@ -1418,37 +1500,154 @@ function BulkWhatsAppPage({
           </button>
         </div>
 
-        {/* Dropdown Selector */}
-        <div className="mx-auto mt-3 max-w-4xl">
-          <select
-            value={mode}
-            onChange={(e) => onModeChange(e.target.value as 'queue' | 'bulk')}
-            className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-white px-3 text-sm font-black text-[#003399] outline-none sm:w-80"
+        {/* Mode Dropdown / Search Box + Filter Icon */}
+        <div className="mx-auto mt-3 flex max-w-4xl items-center gap-2">
+          {mode === 'search' ? (
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#003399]" size={16} />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search by policy number or name..."
+                className="h-11 w-full rounded-xl border-2 border-[#FFD700] bg-white pl-9 pr-16 text-sm font-bold text-slate-900 outline-none placeholder:text-slate-400"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchText('');
+                  onModeChange('queue');
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-black text-[#003399] hover:bg-slate-200"
+              >
+                Close
+              </button>
+            </div>
+          ) : (
+            <select
+              value={mode}
+              onChange={(e) => onModeChange(e.target.value as 'queue' | 'bulk' | 'search')}
+              className="h-11 flex-1 rounded-xl border-2 border-[#FFD700] bg-white px-3 text-sm font-black text-[#003399] outline-none sm:max-w-xs"
+            >
+              <option value="queue">One by One</option>
+              <option value="bulk">Download Contacts (.vcf)</option>
+              <option value="search">Search</option>
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setFilterOpen((v) => !v)}
+            aria-label="Filter by date"
+            className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-2 transition ${
+              filterOpen || dateFilter !== 'all' || mobileFilter !== 'all'
+                ? 'border-[#FFD700] bg-[#FFD700] text-[#003399]'
+                : 'border-[#FFD700] bg-white/10 text-white hover:bg-white/20'
+            }`}
           >
-            <option value="queue">One by One</option>
-            <option value="bulk">Download Contacts (.vcf)</option>
-          </select>
+            <Filter size={18} />
+          </button>
         </div>
+
+        {/* Filter Panel */}
+        {filterOpen && (
+          <div className="mx-auto mt-2.5 max-w-4xl rounded-2xl border-2 border-[#FFD700] bg-white p-3 text-slate-900 shadow-lg">
+            <p className="text-[11px] font-black uppercase tracking-wide text-[#003399]">Date Filter (FUP)</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['all', 'All Dates'],
+                  ['last', 'Last Month'],
+                  ['this', 'This Month'],
+                  ['next', 'Next Month'],
+                  ['custom', 'Custom Date'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setDateFilter(key)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                    dateFilter === key
+                      ? 'bg-[#003399] text-white'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-blue-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {dateFilter === 'custom' && (
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <label className="block text-[10px] font-bold text-slate-500">
+                  From Date
+                  <input
+                    type="date"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2 text-xs font-bold text-slate-900"
+                  />
+                </label>
+                <label className="block text-[10px] font-bold text-slate-500">
+                  To Date
+                  <input
+                    type="date"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2 text-xs font-bold text-slate-900"
+                  />
+                </label>
+              </div>
+            )}
+
+            {mode === 'search' && (
+              <div className="mt-3 border-t border-slate-100 pt-2.5">
+                <p className="text-[11px] font-black uppercase tracking-wide text-[#003399]">Mobile Number</p>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['with', 'With Mobile'],
+                      ['without', 'Without Mobile'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setMobileFilter(key)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                        mobileFilter === key
+                          ? 'bg-emerald-600 text-white'
+                          : 'border border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto px-4 py-4 pb-8 sm:px-6">
         <div className="mx-auto max-w-4xl">
           {mode === 'bulk' ? (
             <div className="rounded-2xl border-2 border-[#003399] bg-white p-6 text-center shadow-sm">
               <div className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-emerald-100 text-emerald-700">
                 <MessageCircle size={28} />
               </div>
-              <h3 className="text-lg font-black text-slate-950">
-                Download Contacts (.vcf)
-              </h3>
+              <h3 className="text-lg font-black text-slate-950">Download Contacts (.vcf)</h3>
               <p className="mx-auto mt-1.5 max-w-md text-xs font-semibold leading-5 text-slate-600">
-                ਫਿਲਟਰ ਕੀਤੀਆਂ ਹੋਈਆਂ <strong>{queue.length}</strong> ਪਾਲਿਸੀਆਂ (ਜਿਨ੍ਹਾਂ ਦੇ ਮੋਬਾਈਲ ਨੰਬਰ ਐਡ ਹਨ) ਦੀ .vcf ਫ਼ੋਨਬੁੱਕ ਫਾਈਲ ਡਾਊਨਲੋਡ ਕਰੋ ਅਤੇ ਫ਼ੋਨ ਵਿੱਚ ਇੰਪੋਰਟ ਕਰਕੇ WhatsApp Broadcast List ਬਣਾਓ।
+                ਫਿਲਟਰ ਕੀਤੀਆਂ ਹੋਈਆਂ <strong>{itemsWithPhone.length}</strong> ਪਾਲਿਸੀਆਂ (ਜਿਨ੍ਹਾਂ ਦੇ ਮੋਬਾਈਲ ਨੰਬਰ ਐਡ ਹਨ) ਦੀ .vcf ਫ਼ੋਨਬੁੱਕ ਫਾਈਲ ਡਾਊਨਲੋਡ ਕਰੋ।
               </p>
               <button
                 type="button"
-                disabled={!queue.length}
-                onClick={() => downloadContactsVcf(items, 'LIC_WhatsApp_Contacts.vcf')}
+                disabled={!itemsWithPhone.length}
+                onClick={() => downloadContactsVcf(itemsWithPhone, 'LIC_WhatsApp_Contacts.vcf')}
                 className="mt-5 inline-flex h-11 items-center gap-2 rounded-xl border-2 border-emerald-600 bg-emerald-600 px-6 text-sm font-black text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Download Contacts (.vcf)
@@ -1456,31 +1655,24 @@ function BulkWhatsAppPage({
             </div>
           ) : (
             <div className="space-y-3">
-              {queue.length === 0 ? (
+              {visibleRecords.length === 0 ? (
                 <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center">
                   <p className="text-sm font-black text-slate-700">
-                    ਕਿਸੇ ਵੀ ਫਿਲਟਰ ਕੀਤੀ ਪਾਲਿਸੀ ਵਿੱਚ ਮੋਬਾਈਲ ਨੰਬਰ ਨਹੀਂ ਮਿਲਿਆ।
+                    ਇਸ ਫਿਲਟਰ ਜਾਂ ਸਰਚ ਨਾਲ ਕੋਈ ਪਾਲਿਸੀ ਨਹੀਂ ਮਿਲੀ।
                   </p>
                 </div>
               ) : (
-                queue.map((item) => {
-                  const isSent = sentPolicies.includes(item.policyNumber);
-                  const badgeClass =
-                    item.statusType === 'lapsed'
-                      ? 'bg-red-100 text-red-700'
-                      : item.statusType === 'grace'
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-emerald-100 text-emerald-700';
-                  const badgeLabel =
-                    item.statusType === 'lapsed'
-                      ? 'Lapsed'
-                      : item.statusType === 'grace'
-                      ? 'Grace (30d)'
-                      : 'Upcoming';
+                visibleRecords.map(({ customer, policy }) => {
+                  const mobile = policy.mobile || customer.phone || '';
+                  const digits = mobile.replace(/\D/g, '');
+                  const hasPhone = digits.length >= 10;
+                  const waUrl = hasPhone ? buildPolicyWhatsAppUrl(mobile, policy) : '';
+                  const isSent = sentPolicies.includes(policy.number);
+                  const lapsed = policyIsLapsed(policy);
 
                   return (
                     <div
-                      key={`${item.policyNumber}-${item.phone}`}
+                      key={`${customer.id}-${policy.number}`}
                       className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 bg-white p-4 shadow-sm transition ${
                         isSent ? 'border-emerald-300 bg-emerald-50/40' : 'border-[#003399]'
                       }`}
@@ -1488,10 +1680,14 @@ function BulkWhatsAppPage({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm font-black text-[#003399]">
-                            {item.policyNumber}
+                            {policy.number}
                           </span>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${badgeClass}`}>
-                            {badgeLabel}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                              lapsed ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            {lapsed ? 'Lapsed' : 'Inforce'}
                           </span>
                           {isSent && (
                             <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-black text-white">
@@ -1500,27 +1696,43 @@ function BulkWhatsAppPage({
                           )}
                         </div>
                         <p className="mt-1 truncate text-sm font-black text-slate-900">
-                          {item.holderName}
+                          {policy.holderName || customer.name}
                         </p>
                         <p className="mt-0.5 text-xs font-bold text-slate-600">
-                          +{item.phone} · {item.mode} · FUP {item.fup}
+                          {hasPhone ? `+91 ${digits.slice(-10)}` : 'No mobile'} · {modeCodes[policy.mode] || policy.mode} · FUP {formatShortDate(policy.nextDue || policy.lpd || '')}
                         </p>
                       </div>
 
-                      <a
-                        href={item.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={() => onMarkSent(item.policyNumber)}
-                        className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-black text-white transition ${
-                          isSent
-                            ? 'bg-emerald-700 hover:bg-emerald-800'
-                            : 'bg-emerald-600 hover:bg-emerald-700'
-                        }`}
-                      >
-                        <MessageCircle size={15} />
-                        {isSent ? 'Send Again' : 'Send'}
-                      </a>
+                      {hasPhone && waUrl ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => onMarkSent(policy.number)}
+                          className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-4 text-xs font-black text-white transition ${
+                            isSent ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-emerald-600 hover:bg-emerald-700'
+                          }`}
+                        >
+                          <MessageCircle size={15} />
+                          {isSent ? 'Send Again' : 'Send'}
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddingTarget({
+                              customerId: customer.id,
+                              policyNumber: policy.number,
+                              holderName: policy.holderName || customer.name,
+                            });
+                            setNewMobile('');
+                          }}
+                          className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border-2 border-[#003399] bg-blue-50 px-3 text-xs font-black text-[#003399] hover:bg-blue-100"
+                        >
+                          <Plus size={14} />
+                          Add Number
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -1529,6 +1741,44 @@ function BulkWhatsAppPage({
           )}
         </div>
       </div>
+
+      {/* Add Mobile Number Popup */}
+      {addingTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-sm rounded-2xl border-2 border-[#FFD700] bg-white p-5 shadow-2xl">
+            <h3 className="text-base font-black text-[#003399]">Add Mobile Number</h3>
+            <p className="mt-1 text-xs font-bold text-slate-600">
+              {addingTarget.holderName} · <span className="font-mono">{addingTarget.policyNumber}</span>
+            </p>
+            <input
+              type="tel"
+              maxLength={10}
+              value={newMobile}
+              onChange={(e) => setNewMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+              placeholder="10 digit mobile number"
+              autoFocus
+              className="mt-3 h-11 w-full rounded-xl border-2 border-[#003399] px-3 text-sm font-bold text-slate-900 outline-none focus:ring-4 focus:ring-blue-100"
+            />
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={handleSaveMobile}
+                disabled={newMobile.replace(/\D/g, '').length < 10}
+                className="flex-1 rounded-xl bg-[#003399] py-2.5 text-xs font-black text-white hover:bg-[#1E3A8A] disabled:opacity-40"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingTarget(null)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
