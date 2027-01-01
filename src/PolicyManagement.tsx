@@ -1838,12 +1838,77 @@ function PolicyImportModal({
             <button
               type="button"
               onClick={() => setModeMenuOpen((open) => !open)}
-              disabled={busy}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3.5 text-xs font-black text-[#003399] transition hover:bg-blue-50 disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border-2 border-[#003399] bg-white px-3.5 text-xs font-black text-[#003399] transition hover:bg-blue-50"
             >
-              Select Mode
+             Select Mode
               <ChevronDown size={14} />
             </button>
+
+            {modeMenuOpen && (
+              <div className="absolute right-0 top-[calc(100%+6px)] z-[999] w-64 rounded-2xl border-2 border-[#003399] bg-white p-1.5 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, ['all'])}
+                  disabled={busy || !selectedRows.length}
+                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-slate-800 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Import Selected ({selectedRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, ['all', 'onlyNew'])}
+                  disabled={busy}
+                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {selectedRows.length ? `Add New Only (${selectedRows.length})` : 'Add New Only'}
+                </button>
+                <button
+                  type="button"
+                  onClick={removeSelectedRows}
+                  disabled={busy || !selectedRows.length}
+                  className="block w-full rounded-xl px-3 py-2.5 text-left text-xs font-bold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Remove Selected ({selectedRows.length})
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  onClick={() => setColumnMenuOpen((open) => !open)}
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs font-black text-[#003399] hover:bg-blue-50"
+                >
+                  <span>By Column Select</span>
+                  <ChevronRight size={14} className={`transition-transform ${columnMenuOpen ? 'rotate-90' : ''}`} />
+                </button>
+
+                {columnMenuOpen && (
+                  <div className="mt-1 space-y-1 rounded-xl border border-[#003399]/20 bg-blue-50/40 p-2">
+                    <p className="px-1 text-[10px] font-bold text-slate-500">Tick columns to update (no new accounts):</p>
+                    {fieldOptions.map((option) => (
+                      <label key={option.key} className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-blue-50">
+                        <input
+                          type="checkbox"
+                          checked={selectedFields.includes(option.key)}
+                          onChange={() => toggleField(option.key)}
+                          disabled={busy}
+                          className="h-3.5 w-3.5 accent-[#003399]"
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => void startImport(selectedRows.length ? selectedRows : undefined, selectedFields)}
+                      disabled={busy || !selectedFields.length}
+                      className="mt-2 h-9 w-full rounded-lg border-2 border-[#FFD700] bg-[#003399] text-xs font-black text-white hover:bg-[#1E3A8A] disabled:opacity-40"
+                    >
+                      {selectedRows.length
+                        ? `Update ${selectedRows.length} Selected`
+                        : `Update All (${batch.rows.length})`}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>}
