@@ -76,6 +76,7 @@ type FormState = {
   discountAmount?: string;
   discountMode?: 'cash' | 'bank';
   discountAccountId?: string;
+  roundOffDiscount?: string;
   dueFrom: string;
   dueTo: string;
 };
@@ -932,10 +933,12 @@ const closeQuickIndirect = () => {
     const extraCharges = shouldRoundOff ? Math.round(enteredExtraCharges) : enteredExtraCharges;
     const bankAmount = premiumAmount * installments + enteredLateFee + enteredExtraCharges;
 
-    // 2. Discount (Indirect Expense) ਬਿਲਕੁਲ ਵੱਖਰੀ ਐਂਟਰੀ ਰਹੇਗੀ
-    const discountAmount = enteredDiscount > 0
+   // 2. Discount (Indirect Expense) ਬਿਲਕੁਲ ਵੱਖਰੀ ਐਂਟਰੀ ਰਹੇਗੀ
+    const rawDiscountAmount = enteredDiscount > 0
       ? enteredDiscount
       : (discountWaived ? enteredLateFee + enteredExtraCharges : 0);
+    const shouldRoundOffDiscount = form.roundOffDiscount === 'true';
+    const discountAmount = shouldRoundOffDiscount ? Math.round(rawDiscountAmount) : rawDiscountAmount;
 
     if (transactionType === 'payout' && [premiumAmount, enteredLateFee, enteredExtraCharges].some((value) => !Number.isFinite(value) || value < 0)) {
       setToast('Premium, late fee, and extra charges must be non-negative amounts.');
@@ -2827,6 +2830,7 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
                 setDiscountOpen(false);
                 updateForm('discountWaived', 'false');
                 updateForm('discountAmount', '0');
+                updateForm('roundOffDiscount', 'false');
               }}
               className="rounded-lg border border-red-200 bg-white px-2 py-1 text-[11px] font-black text-red-600"
             >
@@ -2839,15 +2843,26 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <label className="text-[11px] font-bold text-slate-600">
             Discount Amount (₹)
-            <input
-              type="text"
-              inputMode="decimal"
-              value={form.discountAmount ?? ''}
-              onChange={(event) => updateForm('discountAmount', event.target.value)}
-              onBlur={(event) => updateForm('discountAmount', formatAmountInput(event.currentTarget.value))}
-              className="field mt-1 bg-white text-xs font-black text-[#003399]"
-              placeholder="0"
-            />
+            <div className="mt-1 flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={form.discountAmount ?? ''}
+                onChange={(event) => updateForm('discountAmount', event.target.value)}
+                onBlur={(event) => updateForm('discountAmount', formatAmountInput(event.currentTarget.value))}
+                className="field min-w-0 flex-1 bg-white text-xs font-black text-[#003399]"
+                placeholder="0"
+              />
+              <label className="flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-black text-[#003399] hover:bg-blue-50">
+                <input
+                  type="checkbox"
+                  checked={form.roundOffDiscount === 'true'}
+                  onChange={(event) => updateForm('roundOffDiscount', event.target.checked ? 'true' : 'false')}
+                  className="h-4 w-4 accent-[#003399]"
+                />
+                R/O
+              </label>
+            </div>
           </label>
           {form.discountMode === 'bank' && (
             <label className="text-[11px] font-bold text-slate-600">
