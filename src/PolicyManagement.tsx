@@ -676,7 +676,27 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
   const [amountError, setAmountError] = useState('');
   const [contactError, setContactError] = useState('');
   const [pinCodeError, setPinCodeError] = useState('');
-  const available = customers.flatMap((item) => item.policies.map((policy) => ({ customer: item, policy }))).filter(({ customer: item, policy }) => item.id !== customer?.id && (!mergeSearch.trim() || `${item.name} ${policyText(policy)}`.toLowerCase().includes(mergeSearch.trim().toLowerCase())));
+
+  // ਲਿੰਕ ਹੋ ਚੁੱਕੀਆਂ ਪਾਲਿਸੀਆਂ ਨੂੰ ਲੌਕ ਕਰੋ ਅਤੇ ਡਬਲ ਹੋਣ ਤੋਂ ਰੋਕੋ
+  const policyCountMap = new Map<string, number>();
+  customers.forEach((source) => {
+    source.policies.forEach((policy) => {
+      policyCountMap.set(policy.number, (policyCountMap.get(policy.number) ?? 0) + 1);
+    });
+  });
+
+  const seenAvailable = new Set<string>();
+  const available = customers
+    .flatMap((item) => item.id === customer?.id ? [] : item.policies.map((policy) => ({ customer: item, policy })))
+    .filter(({ customer: item, policy }) => {
+      if (customer?.policies.some((linked) => linked.number === policy.number)) return false;
+      if ((policyCountMap.get(policy.number) ?? 0) > 1) return false;
+      if (seenAvailable.has(policy.number)) return false;
+      if (mergeSearch.trim() && !`${item.name} ${policyText(policy)}`.toLowerCase().includes(mergeSearch.trim().toLowerCase())) return false;
+      seenAvailable.add(policy.number);
+      return true;
+    });
+
   const update = (key: keyof Omit<FamilyForm, 'policies'>, value: string) => {
     setForm((current) => {
       const next = { ...current, [key]: value };
@@ -739,10 +759,10 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     onSave(form, mergeNumbers);
   };
   const mergePicker = <>
-    <button onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Link Policy {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>
+    <button type="button" onClick={() => setMergeOpen((open) => !open)} className="mb-4 inline-flex items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 py-2.5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><UsersRound size={17} />Link Policy {mergeNumbers.length ? `(${mergeNumbers.length})` : ''}</button>
     {mergeOpen && <div className="mb-5 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4">
       <div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search by policy number or customer name" aria-label="Search available policies to merge" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div>
-      <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={policy.number} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under: {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div>
+      <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{available.map(({ customer: source, policy }) => <label key={`${source.id}-${policy.number}`} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under: {source.name}</span></span></label>)}{!available.length && <p className="py-4 text-center text-xs text-slate-500">No available policies match this search.</p>}</div>
     </div>}
   </>;
   const profileIsValid = Boolean(form.name.trim()) && (personalOnly || Boolean(form.phone.trim()));
@@ -790,12 +810,11 @@ function FamilyAccountModal({ customers, customer, onClose, onSave, inline, pers
     </div>
   </section>;
   const policyFields = <section>
-    <SectionHeading number="02" title="Link / add policies" text="Merge existing policies or add new policy details under this family." />
+    <SectionHeading number="02" title="Link existing policies" text="Select unlinked policies from Policy List to attach under this family." />
     {mergePicker}
-    <div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div>
-    <button onClick={() => setForm((current) => ({ ...current, policies: [...current.policies, emptyPolicyDraft(form.name)] }))} className="mt-4 inline-flex items-center gap-2 text-sm font-black text-[#003399] hover:underline"><Plus size={16} />Add More Policy</button>
+    {form.policies.length > 0 && <div className="space-y-4">{form.policies.map((policy, index) => <PolicyEditor key={`${policy.number}-${index}`} index={index} policy={policy} onChange={updatePolicy} onRemove={() => setForm((current) => ({ ...current, policies: current.policies.filter((_, itemIndex) => itemIndex !== index) }))} />)}</div>}
   </section>;
-  const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button type="button" disabled={!profileIsValid} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : form.policies.length ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
+  const body = <><div className="space-y-6">{personalFields}{!personalOnly && policyFields}</div>{amountError && <p role="alert" className="mt-4 text-sm font-bold text-red-600">{amountError}</p>}<div className="mt-7 flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:justify-end"><button type="button" onClick={onClose} className="rounded-xl px-5 py-3 text-sm font-bold text-slate-500 hover:bg-slate-100">Cancel</button><button type="button" disabled={!profileIsValid} onClick={save} className="rounded-xl bg-[#003399] px-5 py-3 text-sm font-black text-white transition enabled:hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:opacity-50">{personalOnly ? 'Save Profile' : (form.policies.length || mergeNumbers.length) ? 'Save Policy & Family Account' : 'Save Family Account'}</button></div></>;
   if (inline) return body;
   return <ModalShell title={customer ? 'Edit Family Account' : 'Create Family Account'} eyebrow="Family account" onClose={onClose} wide>{body}</ModalShell>;
 }
