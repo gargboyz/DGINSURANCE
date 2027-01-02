@@ -551,6 +551,28 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
       <div className="mt-4 flex flex-wrap gap-2"><button onClick={() => onOpenLedger(customer.id)} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-sm font-black text-white transition hover:bg-white/20"><ReceiptText size={16} />Open Ledger</button><button onClick={() => setShowEdit((open) => !open)} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-2 border-[#FFD700] bg-white/10 px-4 text-sm font-black text-white transition hover:bg-white/20"><Pencil size={16} />Edit Profile</button></div>
     </div>
     {showEdit && <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white shadow-sm sm:p-1"><FamilyAccountModal customers={customers} customer={customer} inline personalOnly onClose={() => setShowEdit(false)} onSave={(form, mergeNumbers) => { onSaveFamily(form, mergeNumbers); setShowEdit(false); }} /></div>}
+    {/* Transaction Type Card (Pay-In / Pay-Out directly on Family Profile) */}
+    <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-4 shadow-sm sm:p-5">
+      <div className="mb-3">
+        <p className="text-xs font-black uppercase tracking-[0.16em] text-[#003399]">Transaction Type</p>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => onStartTransaction('payin', customer.id, customer.policies[0]?.number)}
+          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"
+        >
+          Pay-In
+        </button>
+        <button
+          type="button"
+          onClick={() => onStartTransaction('payout', customer.id, customer.policies[0]?.number)}
+          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"
+        >
+          Pay-Out
+        </button>
+      </div>
+    </div>
     <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-extrabold text-slate-950">Family Policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div>
       <div className="mb-4 flex flex-wrap gap-2"><button onClick={openAddPolicy} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-blue-800"><Plus size={15} />Add Policy</button><button onClick={() => setShowMergePolicies((open) => !open)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] hover:bg-blue-50"><UsersRound size={15} />Add Policy</button></div>

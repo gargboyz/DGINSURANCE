@@ -463,9 +463,33 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
       <div className="divide-y divide-slate-100">{schedule.map((installment) => {
         const status = installment.paid ? 'PAID' : installment.dueDate < today ? 'Overdue / Lapsed' : 'Upcoming';
         const statusClass = installment.paid ? 'bg-emerald-50 text-emerald-700' : installment.dueDate < today ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800';
-        return <div key={installment.number} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[1.2fr_1fr_1fr_auto]">
-          <span><span className="block text-sm font-black text-slate-900">Installment {installment.number}</span><span className="mt-1 block text-xs text-slate-500">Due {displayDate(installment.dueDate)} · {mode}</span><span className="mt-1 block text-xs font-bold text-slate-700 sm:hidden">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</span></span>
-          <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(installment.transaction?.premiumAmount ?? policy.premium)}</strong>
+        const tx = installment.transaction;
+        const combinedCount = tx ? Math.max(1, Math.floor(tx.installments || 1)) : 1;
+        const isCombined = installment.paid && combinedCount > 1;
+        const groupNumbers = isCombined
+          ? schedule.filter((item) => item.transaction?.id === tx?.id).map((item) => item.number)
+          : [];
+        const rangeLabel = groupNumbers.length > 1
+          ? `Inst #${groupNumbers[0]}–#${groupNumbers[groupNumbers.length - 1]}`
+          : `${combinedCount} Inst.`;
+
+        return <div key={installment.number} className={`grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 sm:grid-cols-[1.2fr_1fr_1fr_auto] ${isCombined ? 'bg-blue-50/40' : ''}`}>
+          <span>
+            <span className="flex flex-wrap items-center gap-1.5 text-sm font-black text-slate-900">
+              <span>Installment {installment.number}</span>
+              {isCombined && (
+                <span className="inline-flex items-center rounded-full border border-[#FFD700] bg-[#003399] px-2 py-0.5 text-[9px] font-black uppercase tracking-wide text-[#FFD700]">
+                  Combined · {rangeLabel}
+                </span>
+              )}
+            </span>
+            <span className="mt-1 block text-xs text-slate-500">
+              Due {displayDate(installment.dueDate)} · {mode}
+              {isCombined && tx?.dueFrom && tx?.dueTo ? ` · Paid Together (${displayDate(tx.dueFrom)} → ${displayDate(tx.dueTo)})` : ''}
+            </span>
+            <span className="mt-1 block text-xs font-bold text-slate-700 sm:hidden">{currency(tx?.premiumAmount ?? policy.premium)}</span>
+          </span>
+          <strong className="hidden text-sm font-black text-slate-900 sm:block">{currency(tx?.premiumAmount ?? policy.premium)}</strong>
           <span className={`hidden w-fit rounded-full px-3 py-1 text-[10px] font-black sm:inline-flex ${statusClass}`}>{status}</span>
           {installment.paid
             ? <span className="flex items-center justify-end gap-1"><button type="button" onClick={() => onPrintInstallment(installment)} className="inline-flex h-9 items-center gap-2 rounded-lg border-2 border-[#003399] px-3 text-xs font-black text-[#003399] hover:bg-blue-50"><Printer size={14} />View Receipt</button><button type="button" onClick={() => onEditInstallment(installment)} aria-label={`Edit paid receipt for installment ${installment.number}`} title="Edit" className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-[#003399] hover:bg-blue-50"><Pencil size={14} /></button></span>

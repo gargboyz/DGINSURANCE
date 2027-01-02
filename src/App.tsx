@@ -1018,21 +1018,63 @@ const closeQuickIndirect = () => {
     const newTransaction: Transaction = transactionType === 'payin'
       ? { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? {}), id: newTransactionId, type: 'payin', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: `${form.paymentMethod} · ${form.remarks || 'Payment received'}`, paymentMethod: form.paymentMethod, paymentAccountId, paymentAccountName: accountForPayment?.name, description: form.remarks || 'Payment received', policyNumber: form.policyNumber, referenceNote: form.referenceNote || undefined, receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? new Date().toISOString() }
       : { ...(transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId) ?? savedInstallmentReceipt ?? {}), id: newTransactionId, type: 'payout', ledgerScope: homeLedgerMode, amount, date: form.date, remarks: isSelfPaid ? 'Customer Self Paid' : `${form.receiptType} · ${form.paymentMethod}`, paymentMethod: isSelfPaid ? 'Customer Self Paid' : form.paymentMethod, paymentAccountId: isSelfPaid ? undefined : paymentAccountId, paymentAccountName: isSelfPaid ? undefined : accountForPayment?.name, category: isSelfPaid ? 'customer-self-paid' : undefined, description: form.remarks || (isSelfPaid ? 'Customer Self Paid' : `${form.receiptType} · ${form.paymentMethod}`), policyNumber: form.policyNumber, transactionId, collectingBranchCode: form.collectingBranchCode.trim() || manageData.settings.defaultCollectingBranchCode, receiptType: form.receiptType, installments, premiumAmount, lateFee, extraCharges, discountAmount, taxGst: 0, paymentDateTime, referenceNote: form.referenceNote || undefined, dueFrom, dueTo, updatedFup, createdAt: transactionCustomer.transactions.find((transaction) => transaction.id === newTransactionId)?.createdAt ?? savedInstallmentReceipt?.createdAt ?? new Date().toISOString(), receiptAttachment: receiptAttachment ? { ...receiptAttachment, customName: receiptAttachment.customName.trim() || 'Receipt' } : undefined };
-    if (editingInstallmentReceipt?.calculatedOnly) {
-      setCustomers((current) => current.map((customer) => customer.id === transactionCustomer.id
-        ? {
-            ...customer,
-            policies: customer.policies.map((policy) => policy.number === editingInstallmentReceipt.policyNumber
-              ? {
-                  ...policy,
-                  installmentReceipts: { ...policy.installmentReceipts, [editingInstallmentReceipt.dueDate]: newTransaction },
-                  installmentTransactionNumbers: { ...policy.installmentTransactionNumbers, [editingInstallmentReceipt.dueDate]: transactionId },
-                }
-              : policy),
-          }
-        : customer));
+   if (editingInstallmentReceipt?.calculatedOnly) {
+      setCustomers((current) => current.map((customer) => {
+        if (customer.id !== transactionCustomer.id) return customer;
+        const nextTransactions = customer.transactions.some((tx) => tx.id === newTransaction.id)
+          ? customer.transactions.map((tx) => (tx.id === newTransaction.id ? newTransaction : tx))
+          : [newTransaction, ...customer.transactions];
+        const nextIndirectEntries = (customer.indirectEntries ?? []).filter(
+          (entry) => entry.linkedTransactionId !== newTransaction.id,
+        );
+        return {
+          ...customer,
+          transactions: nextTransactions,
+          indirectEntries: discountEntry ? [discountEntry, ...nextIndirectEntries] : nextIndirectEntries,
+          policies: customer.policies.map((policy) => policy.number === editingInstallmentReceipt.policyNumber
+            ? {
+                ...policy,
+                installmentReceipts: { ...policy.installmentReceipts, [editingInstallmentReceipt.dueDate]: newTransaction },
+                installmentTransactionNumbers: { ...policy.installmentTransactionNumbers, [editingInstallmentReceipt.dueDate]: transactionId },
+              }
+            : policy),
+        };
+      }));
+      if (paymentAccountId || discountEntry) setManageData((current) => {
+        const nextIndirectEntries = current.indirectEntries.filter((entry) => entry.linkedTransactionId !== newTransaction.id);
+        const nextAccountEntries = current.accountEntries.filter((entry) =>
+          entry.id !== `account-entry-${newTransaction.id}`
+          && entry.id !== `account-entry-discount-${newTransaction.id}`
+          && entry.id !== `legacy-${transactionCustomer.id}-${newTransaction.id}`
+        );
+        if (paymentAccountId) {
+          nextAccountEntries.push({
+            id: `account-entry-${newTransaction.id}`,
+            accountId: paymentAccountId,
+            date: form.date,
+            direction: 'debit',
+            amount: bankAmount,
+            description: `LIC Pay-Out · ${transactionCustomer.name} · Policy ${form.policyNumber}`,
+          });
+        }
+        if (discountEntry) {
+          nextAccountEntries.push({
+            id: `account-entry-discount-${newTransaction.id}`,
+            accountId: discountEntry.accountId,
+            date: discountEntry.date,
+            direction: 'debit',
+            amount: discountEntry.amount,
+            description: `${discountEntry.source} · ${discountEntry.note}`,
+          });
+        }
+        return {
+          ...current,
+          indirectEntries: discountEntry ? [discountEntry, ...nextIndirectEntries] : nextIndirectEntries,
+          accountEntries: nextAccountEntries,
+        };
+      });
       closeTransactionModal();
-      setToast('Paid installment receipt updated.');
+      setToast('Paid installment receipt updated and synced to Manage.');
       return;
     }
     setCustomers((current) => current.map((customer) => {
@@ -1856,13 +1898,7 @@ function FamilyLedgerPage({ customer, allCustomers, onBack, onStartTransaction, 
       {period === 'custom' && <><label className="flex-1 text-xs font-bold text-slate-500">From Date<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label><label className="flex-1 text-xs font-bold text-slate-500">To Date<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#003399]" /></label></>}
       <StatementActions title={`${customer.name} Account Statement`} rows={familyStatementRows} totals={[{ label: 'Opening Balance', value: openingBalance }, { label: 'Total Credit', value: payinTotal }, { label: 'Total Debit', value: payoutTotal }, { label: 'Period Closing Balance', value: closingBalance }]} />
     </div>
-    <div className="manage-print-hide mb-5 space-y-3 rounded-2xl border-2 border-[#003399] bg-white p-4">
-      <label className="block text-xs font-bold text-slate-500">Transaction Type<select value={entryType} onChange={(event) => setEntryType(event.target.value as 'policy' | 'other')} className="field mt-2"><option value="policy">By Policy</option><option value="other">By Other Transaction</option></select></label>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <button onClick={() => entryType === 'policy' ? onStartTransaction('payin', customer.id, customer.policies[0]?.number) : setOtherType('payin')} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#FFD700] bg-[#003399] px-5 text-sm font-black text-white shadow-[0_0_12px_rgba(250,204,21,0.35)] transition hover:bg-[#1E3A8A]"><ArrowDownToLine size={18} />Pay-In</button>
-        <button onClick={() => entryType === 'policy' ? onStartTransaction('payout', customer.id, customer.policies[0]?.number) : setOtherType('payout')} className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border-2 border-[#003399] bg-white px-5 text-sm font-black text-[#003399] transition hover:bg-blue-50"><ArrowUpFromLine size={18} />Pay-Out</button>
-      </div>
-    </div>
+    
     <div className="overflow-hidden rounded-3xl border-2 border-[#003399] bg-white shadow-sm">
       <div className="ledger-table-header grid grid-cols-[minmax(0,1fr)_70px_70px_92px] gap-2 border-b-2 border-[#003399] bg-blue-50 px-3 py-3 text-[9px] font-black uppercase tracking-wide text-[#003399] sm:grid-cols-[minmax(0,1fr)_110px_110px_130px] sm:px-5 sm:text-[10px]">
         <span>Description</span><span className="text-right">Credit (₹)</span><span className="text-right">Debit (₹)</span><span className="text-right">Balance (₹)</span>
@@ -2592,22 +2628,31 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
   const planTableTerm = policy ? `Plan ${policy.planNumber || policy.plan.match(/\d{3,}/)?.[0] || '—'} · ${policy.ppt ?? '—'}-${policy.term ?? '—'}` : '—';
 
   return <div>
-    {/* ਉੱਪਰਲਾ ਹੈਡਰ ਕਾਰਡ: ਖੱਬੇ ਨਾਮ (ਪਾਲਿਸੀ ਨੰਬਰ) + Self Pay-Out | ਸੱਜੇ Plan/Table-Term + Branch Code */}
-    <div className="mb-3 rounded-xl border-2 border-[#003399] bg-white px-3 py-3 sm:px-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    {/* ਉੱਪਰਲਾ ਹੈਡਰ (Compact + Always-Visible Policy Dropdown) */}
+    <div className="mb-3 rounded-xl border border-blue-200 bg-white px-3 py-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#003399]">Policyholder</p>
-          <h3 className="mt-0.5 truncate text-base font-black text-slate-950">
-            {policy?.holderName || customer.name}{' '}
-            {policy ? <span className="text-sm font-bold text-[#003399]">({policy.number})</span> : null}
-          </h3>
-          {!policy && (
-            <select value="" onChange={(event) => onPolicyChange(event.target.value)} className="field mt-2 h-9 max-w-[200px] text-xs">
-              <option value="">Choose policy</option>
-              {customer.policies.map((item) => <option key={item.number} value={item.number}>{item.number}</option>)}
+          <p className="text-[10px] font-black uppercase tracking-wider text-[#003399]">Policyholder / Policy</p>
+          {customer.policies.length > 1 ? (
+            <select
+              aria-label="Choose policy"
+              value={form.policyNumber}
+              onChange={(event) => onPolicyChange(event.target.value)}
+              className="field mt-1 h-9 w-full max-w-xs border-[#003399] bg-blue-50/40 text-xs font-black text-[#003399]"
+            >
+              {customer.policies.map((item) => (
+                <option key={item.number} value={item.number}>
+                  {item.number} · {item.holderName || customer.name} ({item.planNumber || item.plan})
+                </option>
+              ))}
             </select>
+          ) : (
+            <h3 className="mt-0.5 truncate text-sm font-black text-slate-950">
+              {policy?.holderName || customer.name}{' '}
+              {policy ? <span className="text-xs font-bold text-[#003399]">({policy.number})</span> : null}
+            </h3>
           )}
-          <label className="mt-2 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#003399] bg-blue-50 px-2.5 py-1.5 text-[11px] font-black text-[#003399]">
+          <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-black text-[#003399]">
             <input
               type="checkbox"
               checked={form.isSelfPaid === 'true'}
@@ -2617,16 +2662,16 @@ function PayoutForm({ isEditing = false, customer, form, updateForm, onSave, acc
             Policyholder Self Pay-Out
           </label>
         </div>
+
         <div className="shrink-0 text-right">
-          <p className="text-[10px] font-black uppercase tracking-[0.12em] text-slate-500">Plan / Table-Term</p>
-          <p className="mt-0.5 text-xs font-black text-[#003399]">{planTableTerm}</p>
-          <label className="mt-2 block text-[10px] font-bold text-slate-500">
-            Branch Code
+          <p className="text-[10px] font-bold text-slate-500">{planTableTerm}</p>
+          <label className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-bold text-slate-500">
+            Branch
             <input
               value={form.collectingBranchCode}
               onChange={(event) => updateForm('collectingBranchCode', event.target.value)}
               placeholder={defaultBranchCode || '172'}
-              className="field mt-1 h-8 w-20 px-2 text-center text-xs font-black text-[#003399]"
+              className="field h-7 w-16 px-1.5 text-center text-xs font-black text-[#003399]"
             />
           </label>
         </div>
