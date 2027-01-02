@@ -299,17 +299,18 @@ export function PolicyProfileView({ customer, policy, customers, manageData, onB
   const fupDate = policy.nextDue || policy.lpd || '';
   const validFup = isIsoDate(fupDate);
   const schedule = isIsoDate(policy.doc) ? Array.from({ length: totalInstallments }, (_, index) => {
-    let remaining = index;
-    let transaction: Transaction | undefined;
-    for (const item of paidTransactions) {
-      const count = Math.max(1, Math.floor(item.installments || 1));
-      if (remaining < count) {
-        transaction = item;
-        break;
-      }
-      remaining -= count;
-    }
     const dueDate = advancePolicyDueDate(policy.doc, scheduleMode, index);
+    const transaction = paidTransactions.find((item) => {
+      const from = item.dueFrom || '';
+      const to = item.dueTo || item.dueFrom || '';
+      if (isIsoDate(from) && isIsoDate(to)) {
+        return dueDate >= from && dueDate <= to;
+      }
+      if (isIsoDate(from)) {
+        return dueDate === from;
+      }
+      return false;
+    });
     return { number: index + 1, transaction, dueDate, paid: validFup && dueDate < fupDate };
   }) : [];
   const paidCount = schedule.filter((installment) => installment.paid).length;
