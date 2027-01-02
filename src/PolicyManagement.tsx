@@ -508,7 +508,23 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     setShowAddPolicy(true);
     onPageChange?.('Add New Policy', () => { setShowAddPolicy(false); returnToFamily(); });
   };
-  const availablePolicies = customers.flatMap((source) => source.id === customer.id ? [] : source.policies.map((policy) => ({ source, policy }))).filter(({ policy }) => !customer.policies.some((linked) => linked.number === policy.number));
+  const policyCountMap = new Map<string, number>();
+  customers.forEach((source) => {
+    source.policies.forEach((policy) => {
+      policyCountMap.set(policy.number, (policyCountMap.get(policy.number) ?? 0) + 1);
+    });
+  });
+
+  const seenAvailable = new Set<string>();
+  const availablePolicies = customers
+    .flatMap((source) => source.id === customer.id ? [] : source.policies.map((policy) => ({ source, policy })))
+    .filter(({ policy }) => {
+      if (customer.policies.some((linked) => linked.number === policy.number)) return false;
+      if ((policyCountMap.get(policy.number) ?? 0) > 1) return false;
+      if (seenAvailable.has(policy.number)) return false;
+      seenAvailable.add(policy.number);
+      return true;
+    });
   const filteredAvailablePolicies = availablePolicies.filter(({ source, policy }) => !mergeSearch.trim()
     || `${policy.number} ${policy.holderName || source.name} ${source.name}`.toLowerCase().includes(mergeSearch.trim().toLowerCase()));
   const mergeSelectedPolicies = () => {
@@ -575,7 +591,7 @@ function FamilyProfilePage({ customer, customers, manageData, onManageDataUpdate
     </div>
     <div className="mb-5 rounded-3xl border-2 border-[#003399] bg-white p-5 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-lg font-extrabold text-slate-950">Family Policies</h3></div><span className="rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-[#003399]">{customer.policies.length} policies</span></div>
-      <div className="mb-4 flex flex-wrap gap-2"><button onClick={openAddPolicy} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-blue-800"><Plus size={15} />Add Policy</button><button onClick={() => setShowMergePolicies((open) => !open)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#003399] bg-white px-4 text-xs font-black text-[#003399] hover:bg-blue-50"><UsersRound size={15} />Add Policy</button></div>
+      <div className="mb-4 flex flex-wrap gap-2"><button onClick={() => setShowMergePolicies((open) => !open)} className="inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#FFD700] bg-[#003399] px-4 text-xs font-black text-white hover:bg-blue-800"><UsersRound size={15} />Link Policy</button></div>
       {showMergePolicies && <div className="mb-4 rounded-2xl border-2 border-[#003399] bg-blue-50/50 p-4"><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={mergeSearch} onChange={(event) => setMergeSearch(event.target.value)} placeholder="Search by policy number or policyholder" aria-label="Search policies to link" className="h-11 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none focus:border-[#003399]" /></div><div className="mt-3 max-h-52 space-y-2 overflow-y-auto">{filteredAvailablePolicies.map(({ source, policy }) => <label key={`${source.id}-${policy.number}`} className="flex cursor-pointer items-center gap-3 rounded-xl bg-white p-3"><input type="checkbox" checked={mergeNumbers.includes(policy.number)} onChange={() => setMergeNumbers((current) => current.includes(policy.number) ? current.filter((number) => number !== policy.number) : [...current, policy.number])} className="h-4 w-4 accent-[#003399]" /><span className="min-w-0"><span className="block text-xs font-black text-slate-900">{policy.number} · {policy.holderName || source.name}</span><span className="block truncate text-[11px] text-slate-500">Currently under {source.name}</span></span></label>)}{!availablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">There are no unlinked policies.</p>}{availablePolicies.length > 0 && !filteredAvailablePolicies.length && <p className="py-4 text-center text-xs text-slate-500">No policies match your search.</p>}</div><button disabled={!mergeNumbers.length} onClick={mergeSelectedPolicies} className="mt-3 rounded-xl bg-[#003399] px-4 py-2.5 text-xs font-black text-white disabled:opacity-50">Add selected policies</button></div>}
       <div className="space-y-3">{customer.policies.map((policy) => <button key={policy.number} onClick={() => { setOpenPolicy(policy); onPageChange?.('Policy Profile', () => { setOpenPolicy(null); returnToFamily(); }); }} className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-[#003399] bg-white p-4 text-left transition hover:bg-blue-50"><span className="min-w-0"><span className="block font-mono text-sm font-black tracking-wide text-[#003399]">{policy.number}</span><span className="mt-1 block truncate text-xs font-bold text-slate-800">{policy.holderName || customer.name} · {policy.planNumber || policy.plan}</span><span className="mt-1 block text-[11px] text-slate-500">DOB: {policy.dob ? formatShortDate(policy.dob) : 'Not added'}</span></span><span className="text-right"><span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">FUP</span><span className="mt-0.5 block text-xs font-black text-[#003399]">{formatShortDate(policy.nextDue)}</span></span></button>)}{!customer.policies.length && <p className="rounded-xl border border-dashed border-slate-300 px-4 py-5 text-center text-xs text-slate-500">No policies linked yet. Add a new policy or merge an existing one.</p>}</div>
     </div>
