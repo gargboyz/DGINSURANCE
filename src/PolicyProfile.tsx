@@ -484,8 +484,9 @@ function InstallmentSummaryPage({ customer, policy, schedule, totalInstallments,
                 </span>
               )}
             </span>
-            <span className="mt-1 block text-xs text-slate-500">
+           <span className="mt-1 block text-xs text-slate-500">
               Due {displayDate(installment.dueDate)} · {mode}
+              {tx?.date ? ` · Paid ${displayDate(tx.date)}` : ''}
               {isCombined && tx?.dueFrom && tx?.dueTo ? ` · Paid Together (${displayDate(tx.dueFrom)} → ${displayDate(tx.dueTo)})` : ''}
             </span>
             <span className="mt-1 block text-xs font-bold text-slate-700 sm:hidden">{currency(tx?.premiumAmount ?? policy.premium)}</span>
